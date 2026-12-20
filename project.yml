@@ -1,0 +1,37 @@
+name: Pulse
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Pulse:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse
+        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    preBuildScripts:
+      - name: Generate AppIcon
+        script: |
+          ICON="$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          if [ ! -f "$ICON" ]; then base64 -D -i "$SRCROOT/Config/AppIcon-1024.png.b64" -o "$ICON"; fi
+    dependencies:
+      - sdk: UserNotifications.framework
+  PulseTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{target: Pulse}]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse.tests
+        GENERATE_INFOPLIST_FILE: YES
