@@ -4,6 +4,7 @@ struct Glass: ViewModifier { func body(content:Content)->some View{ content.back
 extension View{ func glass()->some View{modifier(Glass())} }
 func pct(_ v:Double?)->String{ v.map{"\(Int($0))%"} ?? "—" }
 func rate(_ v:Double?)->String{ guard let v else{return "—"}; if v>1048576{return String(format:"%.1f MB/s",v/1048576)}; if v>1024{return String(format:"%.0f KB/s",v/1024)}; return "\(Int(v)) B/s" }
+func bytes(_ v:Double?)->String{ guard let v else{return "—"}; if v>1073741824{return String(format:"%.1f GB",v/1073741824)}; if v>1048576{return String(format:"%.0f MB",v/1048576)}; if v>1024{return String(format:"%.0f KB",v/1024)}; return "\(Int(v)) B" }
 struct ContentView: View {
  @EnvironmentObject var store:ServerStore
  @State private var editing:ServerNode?; @State private var adding=false; @State private var query=""
@@ -39,6 +40,7 @@ struct ServerCard: View {
   Text(server.host.isEmpty ? server.url : server.host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
   HStack(spacing:12){ mini("CPU",metrics?.cpu); mini("内存",metrics?.memory); mini("磁盘",metrics?.disk) }
   HStack{ Label(rate(metrics?.netIn),systemImage:"arrow.down"); Label(rate(metrics?.netOut),systemImage:"arrow.up"); Spacer(); if let l=metrics?.latencyMs{Text("\(Int(l)) ms").font(.caption)} }.font(.caption).foregroundStyle(.secondary)
+  HStack{ Label(bytes(metrics?.trafficIn),systemImage:"arrow.down.circle"); Label(bytes(metrics?.trafficOut),systemImage:"arrow.up.circle"); Spacer(); Text("负载 \(metrics?.load1.map{String(format:"%.2f",$0)} ?? "—")").font(.caption) }.font(.caption).foregroundStyle(.secondary)
  }.padding().glass() }
  func mini(_ t:String,_ v:Double?)->some View{ VStack(alignment:.leading,spacing:4){ HStack{Text(t).font(.caption);Spacer();Text(pct(v)).font(.caption.bold())}; ProgressView(value:min(max((v ?? 0)/100,0),1)).tint((v ?? 0)>90 ? .red : (v ?? 0)>70 ? .orange : .green) }.frame(maxWidth:.infinity) }
 }
@@ -51,7 +53,7 @@ struct DetailView: View {
   VStack(alignment:.leading,spacing:8){
    row("状态",m?.online==true ? "在线" : "离线"); row("负载",[m?.load1,m?.load5,m?.load15].map{$0.map{String(format:"%.2f",$0)} ?? "—"}.joined(separator:" / "))
    row("系统",m?.os.isEmpty==false ? m!.os : "—"); row("运行时间",m?.uptime.map{"\(Int($0/86400)) 天 \(Int($0.truncatingRemainder(dividingBy:86400)/3600)) 小时"} ?? "—")
-   row("延迟",m?.latencyMs.map{"\(Int($0)) ms"} ?? "—"); row("信息",m?.message.isEmpty==false ? m!.message : "—")
+   row("流量",bytes(m?.trafficIn)+" ↓ / "+bytes(m?.trafficOut)+" ↑"); row("Swap",pct(m?.swap)); row("进程/连接",m?.processCount.map{"\(Int($0))"} ?? "—"); row("延迟",m?.latencyMs.map{"\(Int($0)) ms"} ?? "—"); row("信息",m?.message.isEmpty==false ? m!.message : "—")
    row("更新",m?.updatedAt.formatted(date:.omitted,time:.standard) ?? "—")
   }.padding().glass()
  }.padding() }.navigationTitle(server.name).refreshable{await store.refresh()} }
@@ -83,6 +85,7 @@ struct SettingsView: View {
  @EnvironmentObject var store:ServerStore
  var body:some View{ Form{
   Section("刷新"){ Stepper("每 \(Int(store.intervalSec)) 秒",value:$store.intervalSec,in:10...300,step:10).onChange(of:store.intervalSec){_ in store.restartTimer()} }
+  Section("开源致谢"){ Text("卡片布局与指标参考 Komari（komari-monitor/komari，MIT License，Copyright (c) 2025 Komari Moniter）。Pulse 为独立 iOS 客户端，可直连 Komari 面板 API。").font(.footnote) }
   Section("说明"){ Text("自建 Agent：服务器跑 agent/pulse-agent.py，App 类型选「自建 Agent JSON」，URL 填 http://服务器:9100/metrics。哪吒/Komari/Beszel 填面板域名和 Token 即可。详见仓库 docs/。").font(.footnote) }
  }.navigationTitle("设置") }
 }

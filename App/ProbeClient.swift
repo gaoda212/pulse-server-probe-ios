@@ -48,7 +48,7 @@ enum ProbeClient {
   var cpu=n(["cpu","cpu_percent","cpuPercent","cpu_usage"])
   if let c=cpu,c<=1 { cpu=c*100 }
   var mem=n(["memory","mem","memory_percent","memPercent","memoryPercent"])
-  if mem==nil,let used=n(["mem_used","memory_used","memUsed"]),let total=n(["mem_total","memory_total","memTotal"]),total>0 { mem=used/total*100 }
+  if mem==nil,let used=n(["mem_used","memory_used","memUsed","ram_used","used"]),let total=n(["mem_total","memory_total","memTotal","ram_total","total"]),total>0 { mem=used/total*100 }
   if let m=mem,m<=1 { mem=m*100 }
   var disk=n(["disk","disk_percent","diskPercent"])
   if disk==nil,let used=n(["disk_used","diskUsed"]),let total=n(["disk_total","diskTotal"]),total>0 { disk=used/total*100 }
@@ -60,7 +60,7 @@ enum ProbeClient {
   else { online=true }
   return Metrics(online:online,cpu:cpu,memory:mem,disk:disk,
    load1:n(["load1","load_1","load"]),load5:n(["load5","load_5"]),load15:n(["load15","load_15"]),
-   netIn:n(["net_in","network_in","netIn","rx","download","in_speed"]),netOut:n(["net_out","network_out","netOut","tx","upload","out_speed"]),
+   netIn:n(["net_in","network_in","netIn","rx","download","in_speed","down","recv_speed"]),netOut:n(["net_out","network_out","netOut","tx","upload","out_speed","up","send_speed"]),trafficIn:n(["traffic_in","total_in","net_total_in","rx_total","download_total","totalDown","traffic_down"]),trafficOut:n(["traffic_out","total_out","net_total_out","tx_total","upload_total","totalUp","traffic_up"]),swap:n(["swap","swap_percent","swapPercent"]),processCount:n(["process","process_count","processes","tcp","connections"]),
    uptime:n(["uptime","up_time"]),os:str(d,["os","platform","system"]),message:str(d,["message","msg"]))
  }
  static func collect(_ o:Any)->[[String:Any]] {
@@ -68,7 +68,7 @@ enum ProbeClient {
    for k in ["data","servers","nodes","items","result","list"] { if let v=d[k] { let r=collect(v); if !r.isEmpty { return r } } }
    // 哪吒 state/host 嵌套合并
    var merged=d
-   for k in ["state","host","info","stats","metrics"] { if let sub=d[k] as? [String:Any] { for (a,b) in sub where merged[a]==nil { merged[a]=b } } }
+   for k in ["state","host","info","stats","metrics","ram","memory_info","disk_info","network","cpu_info","load_info","swap_info"] { if let sub=d[k] as? [String:Any] { for (a,b) in sub where merged[a]==nil { merged[a]=b } } }
    return [merged]
   }
   if let a=o as? [Any] { return a.flatMap{collect($0)} }

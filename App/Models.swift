@@ -11,7 +11,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
 struct Metrics: Codable, Equatable {
  var online=false; var cpu:Double?; var memory:Double?; var disk:Double?
  var load1:Double?; var load5:Double?; var load15:Double?
- var netIn:Double?; var netOut:Double?; var uptime:Double?; var latencyMs:Double?
+ var netIn:Double?; var netOut:Double?; var trafficIn:Double?; var trafficOut:Double?; var swap:Double?; var processCount:Double?; var uptime:Double?; var latencyMs:Double?
  var os=""; var message=""; var updatedAt=Date()
 }
 struct HistoryPoint: Identifiable, Codable { var id=UUID(); var date=Date(); var cpu:Double; var memory:Double; var netIn:Double; var netOut:Double }
