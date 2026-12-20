@@ -1,0 +1,19 @@
+name: iOS Build Check (unsigned)
+on:
+  push: {branches: [main]}
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project Pulse.xcodeproj -scheme Pulse -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+          grep -E "error:|BUILD" build.log | tail -20
