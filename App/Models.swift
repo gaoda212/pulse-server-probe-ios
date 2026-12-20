@@ -1,17 +1,111 @@
 import Foundation
+
 enum ProbeKind: String, Codable, CaseIterable, Identifiable {
- case customJSON="自建 Agent JSON", nezha="哪吒面板", komari="Komari", beszel="Beszel", httpPing="HTTP 探活", tcpPing="TCP 探活"
- var id:String{rawValue}
+    case customJSON = "自建 Agent JSON", nezha = "哪吒面板", komari = "Komari", beszel = "Beszel", httpPing = "HTTP 探活", tcpPing = "TCP 探活"
+    var id: String { rawValue }
 }
+
+/// 一个站点 = 一套面板 / 一组服务器，可多站点切换。
+struct Site: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name = "默认站点"
+    var baseURL = ""
+    var token = ""
+}
+
 struct ServerNode: Identifiable, Codable, Equatable {
- var id=UUID(); var name=""; var host=""; var kind:ProbeKind = .customJSON
- var url=""; var token=""; var port=22; var group="默认"
- var cpuAlert=90.0; var memAlert=90.0; var diskAlert=90.0; var alertsEnabled=true
+    var id = UUID()
+    var siteID: UUID?
+    var name = ""
+    var host = ""
+    var kind: ProbeKind = .customJSON
+    var url = ""
+    var token = ""
+    var port = 22
+    var group = "默认"
+    var cpuAlert = 90.0
+    var memAlert = 90.0
+    var diskAlert = 90.0
+    var alertsEnabled = true
+    var sshUser = "root"
+    var sshPort = 22
+    var expiryDate: Date?
+    var expiryRemindDays = 7
+    var trafficQuotaGB = 0.0
+    var trafficResetDay = 1
+
+    var daysToExpiry: Int? {
+        guard let expiryDate else { return nil }
+        let cal = Calendar.current
+        return cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: expiryDate)).day
+    }
+    var sshTarget: String { host.isEmpty ? url : host }
+    var sshCommand: String { "ssh -p \(sshPort) \(sshUser.isEmpty ? "root" : sshUser)@\(sshTarget)" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, siteID, name, host, kind, url, token, port, group
+        case cpuAlert, memAlert, diskAlert, alertsEnabled
+        case sshUser, sshPort, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
+    }
+    init() {}
+    init(name: String) { self.name = name }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        siteID = try c.decodeIfPresent(UUID.self, forKey: .siteID)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        kind = try c.decodeIfPresent(ProbeKind.self, forKey: .kind) ?? .customJSON
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认"
+        cpuAlert = try c.decodeIfPresent(Double.self, forKey: .cpuAlert) ?? 90
+        memAlert = try c.decodeIfPresent(Double.self, forKey: .memAlert) ?? 90
+        diskAlert = try c.decodeIfPresent(Double.self, forKey: .diskAlert) ?? 90
+        alertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .alertsEnabled) ?? true
+        sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? "root"
+        sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 22
+        expiryDate = try c.decodeIfPresent(Date.self, forKey: .expiryDate)
+        expiryRemindDays = try c.decodeIfPresent(Int.self, forKey: .expiryRemindDays) ?? 7
+        trafficQuotaGB = try c.decodeIfPresent(Double.self, forKey: .trafficQuotaGB) ?? 0
+        trafficResetDay = try c.decodeIfPresent(Int.self, forKey: .trafficResetDay) ?? 1
+    }
 }
+
 struct Metrics: Codable, Equatable {
- var online=false; var cpu:Double?; var memory:Double?; var disk:Double?
- var load1:Double?; var load5:Double?; var load15:Double?
- var netIn:Double?; var netOut:Double?; var trafficIn:Double?; var trafficOut:Double?; var swap:Double?; var processCount:Double?; var uptime:Double?; var latencyMs:Double?
- var os=""; var message=""; var updatedAt=Date()
+    var online = false
+    var cpu: Double?; var memory: Double?; var disk: Double?
+    var load1: Double?; var load5: Double?; var load15: Double?
+    var netIn: Double?; var netOut: Double?
+    var trafficIn: Double?; var trafficOut: Double?
+    var swap: Double?; var processCount: Double?; var uptime: Double?; var latencyMs: Double?
+    var os = ""; var message = ""; var updatedAt = Date()
+    var trafficTotal: Double? {
+        if trafficIn == nil && trafficOut == nil { return nil }
+        return (trafficIn ?? 0) + (trafficOut ?? 0)
+    }
 }
-struct HistoryPoint: Identifiable, Codable { var id=UUID(); var date=Date(); var cpu:Double; var memory:Double; var netIn:Double; var netOut:Double }
+
+struct HistoryPoint: Identifiable, Codable {
+    var id = UUID(); var date = Date()
+    var cpu: Double; var memory: Double; var netIn: Double; var netOut: Double
+    var trafficIn: Double = 0; var trafficOut: Double = 0
+
+    enum CodingKeys: String, CodingKey { case id, date, cpu, memory, netIn, netOut, trafficIn, trafficOut }
+    init(cpu: Double, memory: Double, netIn: Double, netOut: Double, trafficIn: Double = 0, trafficOut: Double = 0) {
+        self.cpu = cpu; self.memory = memory; self.netIn = netIn; self.netOut = netOut
+        self.trafficIn = trafficIn; self.trafficOut = trafficOut
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        cpu = try c.decodeIfPresent(Double.self, forKey: .cpu) ?? 0
+        memory = try c.decodeIfPresent(Double.self, forKey: .memory) ?? 0
+        netIn = try c.decodeIfPresent(Double.self, forKey: .netIn) ?? 0
+        netOut = try c.decodeIfPresent(Double.self, forKey: .netOut) ?? 0
+        trafficIn = try c.decodeIfPresent(Double.self, forKey: .trafficIn) ?? 0
+        trafficOut = try c.decodeIfPresent(Double.self, forKey: .trafficOut) ?? 0
+    }
+}
