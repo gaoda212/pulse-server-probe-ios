@@ -56,8 +56,7 @@ enum ProbeClient {
   let online:Bool
   if let b=d["online"] as? Bool { online=b }
   else if let b=d["is_online"] as? Bool { online=b }
-  else if let st=str(d,["status"]).lowercased(),!st.isEmpty { online=["up","online","running","ok"].contains(st) }
-  else { online=true }
+  else { let st=str(d,["status"]).lowercased(); online=st.isEmpty || ["up","online","running","ok"].contains(st) }
   return Metrics(online:online,cpu:cpu,memory:mem,disk:disk,
    load1:n(["load1","load_1","load"]),load5:n(["load5","load_5"]),load15:n(["load15","load_15"]),
    netIn:n(["net_in","network_in","netIn","rx","download","in_speed","down","recv_speed"]),netOut:n(["net_out","network_out","netOut","tx","upload","out_speed","up","send_speed"]),trafficIn:n(["traffic_in","total_in","net_total_in","rx_total","download_total","totalDown","traffic_down"]),trafficOut:n(["traffic_out","total_out","net_total_out","tx_total","upload_total","totalUp","traffic_up"]),swap:n(["swap","swap_percent","swapPercent"]),processCount:n(["process","process_count","processes","tcp","connections"]),
