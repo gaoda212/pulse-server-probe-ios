@@ -118,6 +118,7 @@ enum SSHIdentity {
     private var recipientChannel: UInt32 = 0
     private var channelOpen = false
     private var rawOutput = ""
+    private var execCommand: String?
     private var keepaliveTask: Task<Void, Never>?
 
     private static let clientBanner = "SSH-2.0-Pulse_0.3"
@@ -149,6 +150,23 @@ enum SSHIdentity {
     }
 
     func sendText(_ text: String) { sendBytes(Data(text.utf8)) }
+
+    /// 一次性远程执行：exec 通道跑完返回全部输出（文件/Docker/定时命令用）。
+    func exec(server: ServerNode, password: String, command: String) async throws -> String {
+        execCommand = command
+        rawOutput = ""; output = ""
+        do {
+            try await handshake(server: server, password: password)
+            connected = true
+            try await outputLoop()
+            let result = rawOutput
+            teardown(status: "已完成")
+            return result
+        } catch {
+            teardown(status: "失败：\(error.localizedDescription)")
+            throw error
+        }
+    }
 
     func sendBytes(_ data: Data) {
         guard connected, channelOpen, !data.isEmpty else { return }
@@ -322,6 +340,17 @@ enum SSHIdentity {
         }
         channelOpen = true
 
+        if let execCommand {
+            var exec = Data([98])
+            exec += SSHWire.uint32(recipientChannel)
+            exec += SSHWire.string("exec")
+            exec += SSHWire.boolean(true)
+            exec += SSHWire.string(execCommand)
+            try sendPacket(exec)
+            try await expectChannelReply(what: "exec")
+            return
+        }
+
         var pty = Data([98])
         pty += SSHWire.uint32(recipientChannel)
         pty += SSHWire.string("pty-req")
@@ -369,7 +398,7 @@ enum SSHIdentity {
                 let type = r.string() ?? ""
                 _ = r.boolean()
                 if type == "exit-status", let code = r.uint32() {
-                    appendOutput("\n[进程退出，状态码 \(code)]\n")
+                    if execCommand == nil { appendOutput("\n[进程退出，状态码 \(code)]\n") }
                 }
             case 93: // window adjust
                 continue

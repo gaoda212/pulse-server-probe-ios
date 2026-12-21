@@ -73,6 +73,8 @@ struct ContentView: View {
                 .tabItem { Label("服务器", systemImage: "server.rack") }
             NavigationStack { TrafficView() }
                 .tabItem { Label("流量", systemImage: "chart.bar") }
+            NavigationStack { OpsView() }
+                .tabItem { Label("运维", systemImage: "wrench.and.screwdriver") }
             NavigationStack { AlertsView() }
                 .tabItem { Label("告警", systemImage: "bell.badge") }
             NavigationStack { SettingsView() }

@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import socket
+import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -139,6 +140,47 @@ def uptime_seconds():
         return None
 
 
+def gpu_info():
+    try:
+        out = subprocess.run(["nvidia-smi","--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
+        if out.returncode == 0 and out.stdout.strip():
+            parts=[x.strip() for x in out.stdout.strip().splitlines()[0].split(",")]
+            return parts[0], float(parts[1]) if len(parts)>1 else None
+    except Exception:
+        pass
+    for line in read("/proc/driver/nvidia/version").splitlines():
+        if line.strip(): return line.strip(), None
+    return "", None
+
+def cpu_temp():
+    import glob
+    for path in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try:
+            v=float(read(path).strip())
+            return round(v/1000 if v>1000 else v,1)
+        except Exception: continue
+    return None
+
+def docker_containers():
+    try:
+        out=subprocess.run(["docker","ps","-q"],capture_output=True,text=True,timeout=3)
+        if out.returncode==0: return len([x for x in out.stdout.splitlines() if x.strip()])
+    except Exception: pass
+    return None
+
+def top_processes(limit=5):
+    rows=[]
+    import os as _os
+    for name in _os.listdir("/proc"):
+        if not name.isdigit(): continue
+        stat=read(f"/proc/{name}/stat").split()
+        cmd=read(f"/proc/{name}/comm").strip()
+        if len(stat)>23 and cmd:
+            try: rows.append({"pid":int(name),"name":cmd,"rss":int(stat[23])*4096})
+            except Exception: pass
+    return sorted(rows,key=lambda r:-r["rss"])[:limit]
+
 _last_net = None  # (timestamp, rx, tx)
 
 
@@ -170,8 +212,11 @@ def collect_metrics(now=None):
     except Exception:
         os_name = ""
 
+    gpu_name, gpu_pct = gpu_info()
     return {
         "online": True,
+        "gpu": gpu_name, "gpu_percent": gpu_pct, "cpu_temp": cpu_temp(),
+        "docker_containers": docker_containers(), "top_processes": top_processes(),
         "cpu": cpu_percent(),
         "cpu_cores": os.cpu_count(),
         "cpu_model": cpu_model(),

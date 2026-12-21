@@ -166,6 +166,7 @@ import WidgetKit
         let c = UNMutableNotificationContent()
         c.title = title; c.body = body; c.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
+        OpsNotifier.send(title: title, body: body)
     }
 
     func checkAlert(_ s: ServerNode, _ m: Metrics) {
