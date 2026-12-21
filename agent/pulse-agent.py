@@ -10,6 +10,7 @@ traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、c
 import hmac
 import json
 import os
+import platform
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -94,6 +95,35 @@ def net_totals():
     return (rx, tx) if seen else (None, None)
 
 
+def cpu_model():
+    for line in read("/proc/cpuinfo").splitlines():
+        if line.lower().startswith("model name") and ":" in line:
+            return line.split(":", 1)[1].strip()
+    return platform.processor() or ""
+
+
+def virtualization():
+    for path, name in [("/sys/hypervisor/type", None), ("/proc/sys/kernel/osrelease", None)]:
+        text = read(path).strip().lower()
+        for key in ("kvm", "xen", "vmware", "hyper-v", "virtualbox", "qemu"):
+            if key in text:
+                return key
+    if os.path.exists("/.dockerenv"):
+        return "docker"
+    return ""
+
+
+def connection_count():
+    total = 0
+    seen = False
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        lines = read(path).splitlines()[1:]
+        if lines:
+            seen = True
+            total += len(lines)
+    return total if seen else None
+
+
 def process_count():
     try:
         return sum(1 for name in os.listdir("/proc") if name.isdigit())
@@ -144,6 +174,11 @@ def collect_metrics(now=None):
         "online": True,
         "cpu": cpu_percent(),
         "cpu_cores": os.cpu_count(),
+        "cpu_model": cpu_model(),
+        "kernel": platform.release(),
+        "arch": platform.machine(),
+        "virtualization": virtualization(),
+        "connections": connection_count(),
         "memory": percent(mem_used, mem_total),
         "mem_used": mem_used,
         "mem_total": mem_total,

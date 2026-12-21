@@ -54,7 +54,7 @@ import WidgetKit
         if let d = UserDefaults.standard.data(forKey: "history"),
            let v = try? JSONDecoder().decode([UUID: [HistoryPoint]].self, from: d) { history = v }
         intervalSec = UserDefaults.standard.double(forKey: "interval")
-        if intervalSec < 10 { intervalSec = 30 }
+        if intervalSec < 1 { intervalSec = 5 }
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
         }
@@ -124,7 +124,8 @@ import WidgetKit
                     h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
                                           netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
                                           trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0,
-                                          disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0))
+                                          disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0,
+                                          load1: m.load1 ?? 0, swap: m.swap ?? 0))
                     history[id] = HistoryPolicy.prune(h)
                 }
                 if let s = servers.first(where: { $0.id == id }) { checkAlert(s, m) }
@@ -237,7 +238,7 @@ import WidgetKit
             let merged = backup.merged(into: sites, servers: servers)
             sites = merged.sites
             servers = merged.servers
-            if let interval = backup.intervalSec, interval >= 10 {
+            if let interval = backup.intervalSec, interval >= 1 {
                 intervalSec = interval
                 restartTimer()
             }

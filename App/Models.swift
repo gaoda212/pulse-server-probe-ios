@@ -36,6 +36,11 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var token = ""
     var port = 22
     var group = "默认"
+    var region = ""          // Komari 式地区，如 JP / US / 香港
+    var tags = ""            // 逗号分隔标签
+    var price = 0.0          // 续费价格，0 = 未填
+    var currency = "CNY"
+    var billingCycleDays = 30
     var cpuAlert = 90.0
     var memAlert = 90.0
     var diskAlert = 90.0
@@ -65,6 +70,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
         case id, siteID, name, host, kind, url, token, port, group
         case cpuAlert, memAlert, diskAlert, alertsEnabled
         case sshUser, sshPort, sshAuthMethod, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
+        case region, tags, price, currency, billingCycleDays
         case latencyAlertMs, loadAlert, swapAlert
     }
     init() {}
@@ -94,6 +100,11 @@ struct ServerNode: Identifiable, Codable, Equatable {
         latencyAlertMs = try c.decodeIfPresent(Int.self, forKey: .latencyAlertMs) ?? 0
         loadAlert = try c.decodeIfPresent(Double.self, forKey: .loadAlert) ?? 0
         swapAlert = try c.decodeIfPresent(Double.self, forKey: .swapAlert) ?? 0
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? ""
+        tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
+        price = try c.decodeIfPresent(Double.self, forKey: .price) ?? 0
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        billingCycleDays = try c.decodeIfPresent(Int.self, forKey: .billingCycleDays) ?? 30
     }
 }
 
@@ -105,6 +116,11 @@ struct Metrics: Codable, Equatable {
     var trafficIn: Double?; var trafficOut: Double?
     var swap: Double?; var processCount: Double?; var uptime: Double?; var latencyMs: Double?
     var os = ""; var message = ""; var updatedAt = Date()
+    // Komari 式硬件信息（面板/agent 有才显示，不编造）
+    var hostname = ""; var cpuModel = ""; var cpuCores: Double?
+    var kernel = ""; var arch = ""; var virtualization = ""; var gpu = ""
+    var memUsed: Double?; var memTotal: Double?; var diskUsed: Double?; var diskTotal: Double?
+    var swapUsed: Double?; var swapTotal: Double?; var connections: Double?
     var trafficTotal: Double? {
         if trafficIn == nil && trafficOut == nil { return nil }
         return (trafficIn ?? 0) + (trafficOut ?? 0)
@@ -116,14 +132,15 @@ struct HistoryPoint: Identifiable, Codable {
     var cpu: Double; var memory: Double; var netIn: Double; var netOut: Double
     var trafficIn: Double = 0; var trafficOut: Double = 0
     var disk: Double = 0; var latencyMs: Double = 0
+    var load1: Double = 0; var swap: Double = 0
 
-    enum CodingKeys: String, CodingKey { case id, date, cpu, memory, netIn, netOut, trafficIn, trafficOut, disk, latencyMs }
+    enum CodingKeys: String, CodingKey { case id, date, cpu, memory, netIn, netOut, trafficIn, trafficOut, disk, latencyMs, load1, swap }
     init(cpu: Double, memory: Double, netIn: Double, netOut: Double, trafficIn: Double = 0, trafficOut: Double = 0,
-         disk: Double = 0, latencyMs: Double = 0, date: Date = Date()) {
+         disk: Double = 0, latencyMs: Double = 0, load1: Double = 0, swap: Double = 0, date: Date = Date()) {
         self.date = date
         self.cpu = cpu; self.memory = memory; self.netIn = netIn; self.netOut = netOut
         self.trafficIn = trafficIn; self.trafficOut = trafficOut
-        self.disk = disk; self.latencyMs = latencyMs
+        self.disk = disk; self.latencyMs = latencyMs; self.load1 = load1; self.swap = swap
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -137,5 +154,7 @@ struct HistoryPoint: Identifiable, Codable {
         trafficOut = try c.decodeIfPresent(Double.self, forKey: .trafficOut) ?? 0
         disk = try c.decodeIfPresent(Double.self, forKey: .disk) ?? 0
         latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
+        load1 = try c.decodeIfPresent(Double.self, forKey: .load1) ?? 0
+        swap = try c.decodeIfPresent(Double.self, forKey: .swap) ?? 0
     }
 }

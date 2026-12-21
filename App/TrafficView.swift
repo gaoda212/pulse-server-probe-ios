@@ -31,6 +31,11 @@ struct TrafficView: View {
                 Label(bytes(totalOut), systemImage: "arrow.up.circle.fill")
             }
             Text("合计 \(bytes(totalIn + totalOut))").foregroundStyle(.secondary).font(.caption)
+            HStack {
+                Label("实时下行 \(rate(store.siteServers.compactMap { store.metrics[$0.id]?.netIn }.reduce(0, +)))", systemImage: "arrow.down")
+                Spacer()
+                Label("实时上行 \(rate(store.siteServers.compactMap { store.metrics[$0.id]?.netOut }.reduce(0, +)))", systemImage: "arrow.up")
+            }.font(.caption).foregroundStyle(.secondary)
         }
         .padding().glass()
     }
@@ -50,13 +55,13 @@ struct TrafficView: View {
                 Label(bytes(m?.trafficIn), systemImage: "arrow.down")
                 Label(bytes(m?.trafficOut), systemImage: "arrow.up")
                 Spacer()
-                Text("每月 \(s.trafficResetDay) 日重置").font(.caption2)
+                Text("每月 \(s.trafficResetDay) 日重置 · 还有 \(s.daysToTrafficReset()) 天").font(.caption2)
             }
             .font(.caption).foregroundStyle(.secondary)
             if quota > 0 {
                 ProgressView(value: min(total / quota, 1))
                     .tint(total / quota > 0.9 ? .red : total / quota > 0.7 ? .orange : .green)
-                Text("已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(s.trafficQuotaGB)) GB")
+                Text("已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(s.trafficQuotaGB)) GB · 剩余 \(bytes(max(quota - total, 0)))")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             rateChart(store.history[s.id] ?? [])

@@ -37,7 +37,7 @@ enum ServerSearch {
     static func matches(_ s: ServerNode, query: String) -> Bool {
         let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         if tokens.isEmpty { return true }
-        let fields = [s.name, s.host, s.group, s.url, s.kind.rawValue]
+        let fields = [s.name, s.host, s.group, s.region, s.tags, s.currency, s.url, s.kind.rawValue]
         return tokens.allSatisfy { token in
             fields.contains { $0.localizedCaseInsensitiveContains(token) }
         }
@@ -251,8 +251,8 @@ struct AlertDebouncer: Codable, Equatable {
 // MARK: - 历史数据保留策略
 
 enum HistoryPolicy {
-    static let maxAgeDays = 7.0
-    static let maxPoints = 480
+    static let maxAgeDays = 30.0
+    static let maxPoints = 6000
 
     /// 按时间排序，丢掉超过保留期的点，再截到上限。离线零点由调用方不写入。
     static func prune(_ points: [HistoryPoint], now: Date = Date()) -> [HistoryPoint] {
@@ -363,8 +363,22 @@ enum MetricsParser {
                        swap: swap,
                        processCount: n(["process_count", "processes", "process", "tcp", "connections"]),
                        uptime: n(["uptime", "up_time"]),
-                       os: str(d, ["os", "platform", "system"]),
-                       message: str(d, ["message", "msg"]))
+                       os: str(d, ["os", "platform", "system", "os_name"]),
+                       message: str(d, ["message", "msg"]),
+                       hostname: str(d, ["hostname", "host_name"]),
+                       cpuModel: str(d, ["cpu_model", "cpuModel", "cpu_name", "processor"]),
+                       cpuCores: n(["cpu_cores", "cpuCores", "cores", "cpu_count"]),
+                       kernel: str(d, ["kernel", "kernel_version"]),
+                       arch: str(d, ["arch", "architecture", "machine"]),
+                       virtualization: str(d, ["virtualization", "virt", "hypervisor"]),
+                       gpu: str(d, ["gpu", "gpu_model", "gpu_name"]),
+                       memUsed: n(["mem_used", "memory_used", "memUsed", "ram_used"]),
+                       memTotal: n(["mem_total", "memory_total", "memTotal", "ram_total"]),
+                       diskUsed: n(["disk_used", "diskUsed"]),
+                       diskTotal: n(["disk_total", "diskTotal"]),
+                       swapUsed: n(["swap_used", "swapUsed"]),
+                       swapTotal: n(["swap_total", "swapTotal"]),
+                       connections: n(["connections", "tcp_connections", "conn_count"]))
     }
 
     static func collect(_ o: Any) -> [[String: Any]] {
@@ -643,6 +657,105 @@ enum PanelDiscovery {
             result.added += 1
         }
         return result
+    }
+}
+
+
+// MARK: - Komari 式历史范围 / 聚合 / 账期（纯函数，可单测）
+
+enum HistoryRange: String, CaseIterable, Identifiable {
+    case m10 = "10分钟", h1 = "1小时", h6 = "6小时", d1 = "24小时", d7 = "7天", d30 = "30天", all = "全部"
+    var id: String { rawValue }
+    var seconds: Double? {
+        switch self {
+        case .m10: return 600; case .h1: return 3600; case .h6: return 21600
+        case .d1: return 86400; case .d7: return 604800; case .d30: return 2592000; case .all: return nil
+        }
+    }
+    func filter(_ points: [HistoryPoint], now: Date = Date()) -> [HistoryPoint] {
+        guard let seconds else { return points }
+        return points.filter { $0.date >= now.addingTimeInterval(-seconds) }
+    }
+}
+
+enum ChartAggregation: String, CaseIterable, Identifiable {
+    case raw = "原始", average = "平均", p95 = "P95", ewma = "EWMA平滑"
+    var id: String { rawValue }
+}
+
+enum HistoryStats {
+    static func percentile(_ values: [Double], _ p: Double) -> Double? {
+        let v = values.sorted()
+        guard !v.isEmpty else { return nil }
+        let idx = min(v.count - 1, max(0, Int((p * Double(v.count)).rounded(.up)) - 1))
+        return v[idx]
+    }
+    /// 把点聚合到最多 maxBuckets 个桶；average/p95 按桶，ewma 逐点平滑后抽稀。
+    static func aggregate(_ points: [HistoryPoint], mode: ChartAggregation,
+                          maxBuckets: Int = 120) -> [HistoryPoint] {
+        let pts = points.sorted { $0.date < $1.date }
+        if mode == .ewma {
+            var out: [HistoryPoint] = []
+            var cpu: Double?, mem: Double?, netIn: Double?, netOut: Double?, lat: Double?
+            func smooth(_ old: Double?, _ v: Double) -> Double { old.map { $0 * 0.75 + v * 0.25 } ?? v }
+            for p in pts {
+                cpu = smooth(cpu, p.cpu); mem = smooth(mem, p.memory)
+                netIn = smooth(netIn, p.netIn); netOut = smooth(netOut, p.netOut); lat = smooth(lat, p.latencyMs)
+                out.append(HistoryPoint(cpu: cpu!, memory: mem!, netIn: netIn!, netOut: netOut!,
+                                        trafficIn: p.trafficIn, trafficOut: p.trafficOut,
+                                        disk: p.disk, latencyMs: lat!, load1: p.load1, swap: p.swap, date: p.date))
+            }
+            return downsample(out, maxBuckets: maxBuckets)
+        }
+        if mode == .raw || pts.count <= maxBuckets { return downsample(pts, maxBuckets: maxBuckets) }
+        let bucketSize = Int(ceil(Double(pts.count) / Double(maxBuckets)))
+        var out: [HistoryPoint] = []
+        for start in stride(from: 0, to: pts.count, by: bucketSize) {
+            let bucket = Array(pts[start..<min(start + bucketSize, pts.count)])
+            func pick(_ key: KeyPath<HistoryPoint, Double>) -> Double {
+                let vals = bucket.map { $0[keyPath: key] }
+                return mode == .p95 ? (percentile(vals, 0.95) ?? 0)
+                                    : vals.reduce(0, +) / Double(max(vals.count, 1))
+            }
+            let last = bucket[bucket.count - 1]
+            out.append(HistoryPoint(cpu: pick(\.cpu), memory: pick(\.memory),
+                                    netIn: pick(\.netIn), netOut: pick(\.netOut),
+                                    trafficIn: last.trafficIn, trafficOut: last.trafficOut,
+                                    disk: pick(\.disk), latencyMs: pick(\.latencyMs),
+                                    load1: pick(\.load1), swap: pick(\.swap), date: last.date))
+        }
+        return out
+    }
+    static func downsample(_ pts: [HistoryPoint], maxBuckets: Int) -> [HistoryPoint] {
+        guard pts.count > maxBuckets, maxBuckets > 1 else { return pts }
+        let step = Double(pts.count - 1) / Double(maxBuckets - 1)
+        return (0..<maxBuckets).map { pts[Int((Double($0) * step).rounded())] }
+    }
+    static func summary(_ values: [Double]) -> (min: Double, avg: Double, p95: Double, max: Double)? {
+        guard !values.isEmpty else { return nil }
+        return (values.min()!, values.reduce(0, +) / Double(values.count),
+                percentile(values, 0.95) ?? 0, values.max()!)
+    }
+}
+
+extension ServerNode {
+    /// 月均成本（按账期折算），没填价格返回 nil。
+    var monthlyCost: Double? {
+        guard price > 0, billingCycleDays > 0 else { return nil }
+        return price * 30.0 / Double(billingCycleDays)
+    }
+    var priceText: String? {
+        guard price > 0 else { return nil }
+        let cycle = billingCycleDays == 30 ? "月" : billingCycleDays == 365 ? "年" : "\(billingCycleDays)天"
+        return "\(currency) \(String(format: "%.2f", price))/\(cycle)"
+    }
+    /// 流量重置倒计时天数。
+    func daysToTrafficReset(now: Date = Date()) -> Int {
+        let cal = Calendar.current
+        let today = cal.component(.day, from: now)
+        if today < trafficResetDay { return trafficResetDay - today }
+        let range = cal.range(of: .day, in: .month, for: now)?.count ?? 30
+        return range - today + trafficResetDay
     }
 }
 

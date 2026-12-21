@@ -346,4 +346,32 @@ final class PulseTests: XCTestCase {
         let backup = try ConfigBackup.decode(from: #"{"sites":[],"servers":[]}"#)
         XCTAssertNil(backup.alertConfirmCount)
     }
+
+    func testKomariParityLogic() throws {
+        var s = ServerNode(name: "tokyo")
+        s.host = "1.2.3.4"; s.region = "JP"; s.tags = "主力,CN2"
+        s.price = 60; s.currency = "CNY"; s.billingCycleDays = 365
+        XCTAssertTrue(ServerSearch.matches(s, query: "JP CN2"))
+        XCTAssertEqual(s.monthlyCost ?? 0, 60 * 30.0 / 365.0, accuracy: 0.001)
+        XCTAssertEqual(s.priceText, "CNY 60.00/年")
+        let old = try JSONDecoder().decode(ServerNode.self, from: Data(#"{"name":"old"}"#.utf8))
+        XCTAssertEqual(old.region, ""); XCTAssertEqual(old.billingCycleDays, 30)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let points = (0..<200).map { i in
+            HistoryPoint(cpu: Double(i % 100), memory: 50, netIn: Double(i), netOut: 0,
+                         date: now.addingTimeInterval(Double(i - 200) * 60))
+        }
+        XCTAssertEqual(HistoryRange.h1.filter(points, now: now).count, 61)
+        XCTAssertLessThanOrEqual(HistoryStats.aggregate(points, mode: .average).count, 120)
+        XCTAssertLessThanOrEqual(HistoryStats.aggregate(points, mode: .p95).count, 120)
+        XCTAssertEqual(HistoryStats.percentile([1, 2, 3, 100], 0.95), 100)
+        XCTAssertEqual(HistoryPolicy.maxAgeDays, 30)
+
+        let json = #"{"online":true,"cpu":10,"cpu_model":"EPYC","cpu_cores":4,"kernel":"6.8","arch":"x86_64","virtualization":"kvm","mem_used":100,"mem_total":200,"connections":7}"#
+        let m = MetricsParser.parse(data: Data(json.utf8), kind: .komari, host: "")
+        XCTAssertEqual(m.cpuModel, "EPYC"); XCTAssertEqual(m.cpuCores, 4)
+        XCTAssertEqual(m.kernel, "6.8"); XCTAssertEqual(m.virtualization, "kvm")
+        XCTAssertEqual(m.connections, 7)
+    }
 }
