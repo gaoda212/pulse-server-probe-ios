@@ -20,6 +20,24 @@ struct SSHView: View {
 
     var body: some View {
         Form {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 44, height: 44)
+                        .background(Color.accentColor.opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(server.name).font(.headline).lineLimit(1)
+                        Text(server.sshCommand)
+                            .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    StatusPill(online: session.connected).equatable()
+                }
+                .frame(minHeight: PulseLayout.menuRowHeight)
+            }
             Section("连接") {
                 TextField("主机 / IP", text: $server.host).autocapitalization(.none)
                 TextField("用户名", text: $server.sshUser).autocapitalization(.none)
@@ -58,16 +76,21 @@ struct SSHView: View {
                 }
             }
             Section("内置终端") {
-                HStack {
+                HStack(spacing: 10) {
                     Circle().fill(session.connected ? Color.green : session.connecting ? Color.orange : Color.gray)
                         .frame(width: 9, height: 9)
                     Text(session.status).font(.footnote)
                     Spacer()
-                    if session.connected || session.connecting {
-                        Button("断开", role: .destructive) { session.disconnect() }
-                    } else {
-                        Button("连接") { connect() }.bold()
-                    }
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+                if session.connected || session.connecting {
+                    Button("断开连接", role: .destructive) { session.disconnect() }
+                        .buttonStyle(PulseSecondaryButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                } else {
+                    Button("连接") { connect() }
+                        .buttonStyle(PulsePrimaryButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 }
                 if !session.output.isEmpty || session.connected {
                     terminalOutput
@@ -80,6 +103,11 @@ struct SSHView: View {
                             .focused($inputFocused)
                             .onSubmit { submitInput() }
                         Button("发送") { submitInput() }
+                            .font(.subheadline.bold())
+                            .frame(width: 72, height: PulseLayout.iconButtonSize)
+                            .background(Color.accentColor.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
+                            .contentShape(Rectangle())
                             .disabled(!session.connected)
                     }
                 }
@@ -116,11 +144,13 @@ struct SSHView: View {
                 if !testResult.isEmpty { Text(testResult).font(.footnote) }
             }
             Section {
-                Button("保存") { save() }
+                Button("保存连接设置") { save() }
+                    .buttonStyle(PulsePrimaryButtonStyle())
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             }
         }
         .pulsePage()
-        .navigationTitle("SSH · \(server.name)")
+        .navigationTitle("SSH 终端")
         .onAppear {
             hasIdentity = SSHIdentity.privateKey(serverID: server.id) != nil
             if let saved = SSHKeychain.password(serverID: server.id) {
@@ -184,8 +214,13 @@ struct SSHView: View {
 
     func keyButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.bordered)
-            .font(.caption.monospaced())
+            .font(.caption.monospaced().bold())
+            .frame(minWidth: 56, minHeight: PulseLayout.iconButtonSize)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
+            .overlay(RoundedRectangle(cornerRadius: PulseLayout.controlRadius)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 1))
+            .contentShape(Rectangle())
             .disabled(!session.connected)
     }
 

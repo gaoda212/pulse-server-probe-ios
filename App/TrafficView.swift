@@ -1,19 +1,61 @@
 import SwiftUI
 import Charts
 
+/// 流量页：本站总览（玻璃）+ 每台流量卡（平涂、懒加载）。
+/// 排序、合计、每台曲线抽稀整页只算一次，滑动不再逐行扫历史。
 struct TrafficView: View {
     @EnvironmentObject var store: ServerStore
 
-    var totalIn: Double { store.siteServers.compactMap { store.metrics[$0.id]?.trafficIn }.reduce(0, +) }
-    var totalOut: Double { store.siteServers.compactMap { store.metrics[$0.id]?.trafficOut }.reduce(0, +) }
+    struct Row: Identifiable {
+        let server: ServerNode
+        let metrics: Metrics?
+        let chartPoints: [HistoryPoint]
+        var id: UUID { server.id }
+    }
+
+    struct Model {
+        var rows: [Row] = []
+        var totalIn = 0.0
+        var totalOut = 0.0
+        var rateIn = 0.0
+        var rateOut = 0.0
+    }
+
+    func makeModel() -> Model {
+        var model = Model()
+        let sorted = ServerSort.traffic.sorted(store.siteServers, metrics: store.metrics)
+        model.rows = sorted.map { server in
+            Row(server: server,
+                metrics: store.metrics[server.id],
+                chartPoints: Self.downsample(store.history[server.id] ?? [], limit: 48))
+        }
+        for row in model.rows {
+            model.totalIn += row.metrics?.trafficIn ?? 0
+            model.totalOut += row.metrics?.trafficOut ?? 0
+            model.rateIn += row.metrics?.netIn ?? 0
+            model.rateOut += row.metrics?.netOut ?? 0
+        }
+        return model
+    }
+
+    /// 曲线抽稀到至多 limit 个点：历史再多，Chart 绘制成本恒定。
+    static func downsample(_ points: [HistoryPoint], limit: Int) -> [HistoryPoint] {
+        guard points.count > limit, limit > 1 else { return points }
+        let step = Double(points.count - 1) / Double(limit - 1)
+        return (0..<limit).map { points[Int((Double($0) * step).rounded())] }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: PulseLayout.cardSpacing) {
-                summary
-                ForEach(ServerSort.traffic.sorted(store.siteServers, metrics: store.metrics)) { s in row(s) }
-                if store.siteServers.isEmpty {
-                    Text("当前站点还没有服务器").foregroundStyle(.secondary).padding(PulseLayout.cardPadding).plainCard()
+        let model = makeModel()
+        return ScrollView {
+            LazyVStack(spacing: PulseLayout.cardSpacing) {
+                summary(model)
+                if model.rows.isEmpty {
+                    EmptyStateCard(systemImage: "chart.bar", title: "当前站点还没有服务器",
+                                   message: "先去「指标」页添加服务器。")
+                } else {
+                    SectionHeader(title: "每台服务器", trailing: "\(model.rows.count) 台")
+                    ForEach(model.rows) { row($0) }
                 }
             }
             .padding(.horizontal, PulseLayout.page)
@@ -24,65 +66,82 @@ struct TrafficView: View {
         .refreshable { await store.refresh() }
     }
 
-    var summary: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("本站累计").font(.headline)
-            HStack {
-                Label(bytes(totalIn), systemImage: "arrow.down.circle.fill")
+    func summary(_ model: Model) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("本站累计").font(.title3.bold())
+                    Text("合计 \(bytes(model.totalIn + model.totalOut))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Label(bytes(totalOut), systemImage: "arrow.up.circle.fill")
+                StatusPill(online: store.onlineCount > 0).equatable()
             }
-            Text("合计 \(bytes(totalIn + totalOut))").foregroundStyle(.secondary).font(.caption)
-            HStack {
-                Label("实时下行 \(rate(store.siteServers.compactMap { store.metrics[$0.id]?.netIn }.reduce(0, +)))", systemImage: "arrow.down")
-                Spacer()
-                Label("实时上行 \(rate(store.siteServers.compactMap { store.metrics[$0.id]?.netOut }.reduce(0, +)))", systemImage: "arrow.up")
-            }.font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                StatTile(title: "累计下行", value: bytes(model.totalIn)).equatable()
+                StatTile(title: "累计上行", value: bytes(model.totalOut)).equatable()
+            }
+            HStack(spacing: 8) {
+                StatTile(title: "实时下行", value: rate(model.rateIn)).equatable()
+                StatTile(title: "实时上行", value: rate(model.rateOut)).equatable()
+            }
         }
-        .padding(PulseLayout.cardPadding).heroGlass()
+        .padding(PulseLayout.cardPadding)
+        .heroGlass()
     }
 
-    func row(_ s: ServerNode) -> some View {
-        let m = store.metrics[s.id]
-        let total = m?.trafficTotal ?? 0
-        let quota = s.trafficQuotaGB * 1073741824
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Circle().fill(m?.online == true ? Color.green : Color.red).frame(width: 9, height: 9)
-                Text(s.name).bold()
+    func row(_ row: Row) -> some View {
+        let server = row.server
+        let metrics = row.metrics
+        let total = metrics?.trafficTotal ?? 0
+        let quota = server.trafficQuotaGB * 1073741824
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Circle().fill(metrics?.online == true ? Color.green : Color.red)
+                    .frame(width: 9, height: 9)
+                Text(server.name).font(.headline).lineLimit(1)
                 Spacer()
-                Text(bytes(m?.trafficTotal)).font(.caption.bold())
+                Text(bytes(metrics?.trafficTotal)).font(.subheadline.bold()).monospacedDigit()
             }
-            HStack {
-                Label(bytes(m?.trafficIn), systemImage: "arrow.down")
-                Label(bytes(m?.trafficOut), systemImage: "arrow.up")
+            HStack(spacing: 12) {
+                Label(bytes(metrics?.trafficIn), systemImage: "arrow.down")
+                Label(bytes(metrics?.trafficOut), systemImage: "arrow.up")
                 Spacer()
-                Text("每月 \(s.trafficResetDay) 日重置 · 还有 \(s.daysToTrafficReset()) 天").font(.caption2)
+                Text("每月 \(server.trafficResetDay) 日重置 · 还有 \(server.daysToTrafficReset()) 天")
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             if quota > 0 {
-                ProgressView(value: min(total / quota, 1))
-                    .tint(total / quota > 0.9 ? .red : total / quota > 0.7 ? .orange : .green)
-                Text("已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(s.trafficQuotaGB)) GB · 剩余 \(bytes(max(quota - total, 0)))")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            rateChart(store.history[s.id] ?? [])
-        }
-        .padding(PulseLayout.cardPadding).plainCard()
-    }
-
-    @ViewBuilder func rateChart(_ h: [HistoryPoint]) -> some View {
-        if h.count >= 2 {
-            Chart {
-                ForEach(h) { p in
-                    LineMark(x: .value("时间", p.date), y: .value("下行", p.netIn / 1048576))
-                        .foregroundStyle(.green)
-                    LineMark(x: .value("时间", p.date), y: .value("上行", p.netOut / 1048576))
-                        .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 5) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(total / quota > 0.9 ? Color.red
+                                      : total / quota > 0.7 ? Color.orange : Color.green)
+                                .frame(width: geo.size.width * min(total / quota, 1))
+                        }
+                    }
+                    .frame(height: 6)
+                    Text("已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(server.trafficQuotaGB)) GB · 剩余 \(bytes(max(quota - total, 0)))")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            .frame(height: 90)
-            Text("速率 MB/s（绿下行 · 蓝上行）").font(.caption2).foregroundStyle(.secondary)
+            if row.chartPoints.count >= 2 {
+                Chart(row.chartPoints) { point in
+                    LineMark(x: .value("时间", point.date),
+                             y: .value("下行", point.netIn / 1048576))
+                        .foregroundStyle(.green)
+                    LineMark(x: .value("时间", point.date),
+                             y: .value("上行", point.netOut / 1048576))
+                        .foregroundStyle(.blue)
+                }
+                .frame(height: 90)
+                Text("速率 MB/s（绿下行 · 蓝上行）")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
+        .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
     }
 }

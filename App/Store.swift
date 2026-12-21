@@ -54,7 +54,8 @@ import WidgetKit
         if let d = UserDefaults.standard.data(forKey: "history"),
            let v = try? JSONDecoder().decode([UUID: [HistoryPoint]].self, from: d) { history = v }
         intervalSec = UserDefaults.standard.double(forKey: "interval")
-        if intervalSec < 1 { intervalSec = 5 }
+        // 最快 3 秒：1 秒一轮全表刷新滑动必卡，也耗电。
+        if intervalSec < 3 { intervalSec = 5 }
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
         }
@@ -115,45 +116,58 @@ import WidgetKit
 
     func restartTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: intervalSec, repeats: true) { [weak self] _ in
+        let interval = max(intervalSec, 3)
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { await self?.refresh() }
         }
+        // 给系统合并唤醒的余地，省电且不影响秒级精度需求。
+        timer?.tolerance = interval * 0.1
     }
 
     /// 前台定时与后台 BGAppRefresh 共用。后台时只刷当前站点，省电。
+    /// 整轮结果先收齐再一次性发布：逐台赋值 metrics/history 会让整个
+    /// 界面在一轮刷新里重绘 N 次，是滑动卡顿的主因之一。
     func refresh(background: Bool = false) async {
         if refreshing { return }
         refreshing = true
         defer { refreshing = false }
         let targets = background ? siteServers : servers
-        var historyChanged = false
-        await withTaskGroup(of: (UUID, Metrics).self) { g in
-            for s in targets { g.addTask { (s.id, await ProbeClient.fetch(s)) } }
-            for await (id, m) in g {
-                metrics[id] = m
-                // 离线不写零点，避免曲线被拉到 0 误导。
-                // 历史最多 15 秒写一个点：1 秒刷新时不然 6000 个点 100 分钟就写满，
-                // 还要每秒把整份历史 JSON 编码落盘，滑动和耗电都受影响。
-                if m.online {
-                    var h = history[id] ?? []
-                    if h.last.map({ Date().timeIntervalSince($0.date) >= 15 }) ?? true {
-                        h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
-                                              netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
-                                              trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0,
-                                              disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0,
-                                              load1: m.load1 ?? 0, swap: m.swap ?? 0))
-                        history[id] = HistoryPolicy.prune(h)
-                        historyChanged = true
-                    }
-                }
-                if let s = servers.first(where: { $0.id == id }) { checkAlert(s, m) }
+        var results: [UUID: Metrics] = [:]
+        await withTaskGroup(of: (UUID, Metrics).self) { group in
+            for server in targets {
+                group.addTask { (server.id, await ProbeClient.fetch(server)) }
             }
+            for await (id, metrics) in group { results[id] = metrics }
+        }
+        var newMetrics = metrics
+        var newHistory = history
+        var historyChanged = false
+        for server in targets {
+            guard let result = results[server.id] else { continue }
+            newMetrics[server.id] = result
+            // 离线不写零点，避免曲线被拉到 0 误导。
+            // 历史最多 15 秒写一个点：高频刷新时不然点数暴涨，
+            // 还要频繁把整份历史 JSON 编码落盘，滑动和耗电都受影响。
+            if result.online {
+                var points = newHistory[server.id] ?? []
+                if points.last.map({ Date().timeIntervalSince($0.date) >= 15 }) ?? true {
+                    points.append(HistoryPoint(
+                        cpu: result.cpu ?? 0, memory: result.memory ?? 0,
+                        netIn: result.netIn ?? 0, netOut: result.netOut ?? 0,
+                        trafficIn: result.trafficIn ?? 0, trafficOut: result.trafficOut ?? 0,
+                        disk: result.disk ?? 0, latencyMs: result.latencyMs ?? 0,
+                        load1: result.load1 ?? 0, swap: result.swap ?? 0))
+                    newHistory[server.id] = HistoryPolicy.prune(points)
+                    historyChanged = true
+                }
+            }
+            checkAlert(server, result)
         }
         let liveIDs = Set(servers.map(\.id))
-        history = history.filter { liveIDs.contains($0.key) }
-        metrics = metrics.filter { liveIDs.contains($0.key) }
-        if historyChanged, let d = try? JSONEncoder().encode(history) {
-            UserDefaults.standard.set(d, forKey: "history")
+        metrics = newMetrics.filter { liveIDs.contains($0.key) }
+        history = newHistory.filter { liveIDs.contains($0.key) }
+        if historyChanged, let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: "history")
         }
         lastRefreshAt = Date()
         checkExpiry()
@@ -260,7 +274,7 @@ import WidgetKit
             sites = merged.sites
             servers = merged.servers
             if let interval = backup.intervalSec, interval >= 1 {
-                intervalSec = min(interval, 300)
+                intervalSec = min(max(interval, 3), 300)
                 restartTimer()
             }
             if let bg = backup.backgroundAlerts { backgroundAlerts = bg }

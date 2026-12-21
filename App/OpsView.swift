@@ -247,34 +247,76 @@ struct OpsView: View {
     @EnvironmentObject var store: ServerStore
     @StateObject private var ops = OpsStore()
     var body: some View {
-        List {
-            Section("监控") {
-                NavigationLink { PingTasksView(ops: ops) } label: {
-                    Label("延迟任务（TCP/HTTP/DNS）", systemImage: "waveform.path.ecg")
+        ScrollView {
+            LazyVStack(spacing: PulseLayout.cardSpacing) {
+                SectionHeader(title: "监控")
+                VStack(spacing: 0) {
+                    NavigationLink { PingTasksView(ops: ops) } label: {
+                        MenuRow(title: "延迟任务",
+                                subtitle: "TCP / HTTP / DNS 延迟与丢包",
+                                systemImage: "waveform.path.ecg",
+                                trailing: ops.pingTasks.isEmpty ? nil : "\(ops.pingTasks.count) 个")
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 48)
+                    NavigationLink { UptimeView() } label: {
+                        MenuRow(title: "90 天可用率",
+                                subtitle: "按天估算在线率",
+                                systemImage: "calendar.badge.checkmark")
+                    }
+                    .buttonStyle(.plain)
                 }
-                NavigationLink { UptimeView() } label: {
-                    Label("90 天可用率", systemImage: "calendar.badge.checkmark")
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
+
+                SectionHeader(title: "远程运维（SSH）")
+                VStack(spacing: 0) {
+                    NavigationLink { RemoteFilesView() } label: {
+                        MenuRow(title: "文件",
+                                subtitle: "远程文件浏览与编辑",
+                                systemImage: "folder")
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 48)
+                    NavigationLink { DockerView() } label: {
+                        MenuRow(title: "容器",
+                                subtitle: "Docker 容器列表与资源占用",
+                                systemImage: "shippingbox")
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 48)
+                    NavigationLink { ScheduledCommandsView(ops: ops) } label: {
+                        MenuRow(title: "定时命令",
+                                subtitle: "远程命令手动 / 到期自动执行",
+                                systemImage: "terminal",
+                                trailing: ops.commands.isEmpty ? nil : "\(ops.commands.count) 个")
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
+
+                SectionHeader(title: "通知与分享")
+                VStack(spacing: 0) {
+                    NavigationLink { NotifyChannelsView() } label: {
+                        MenuRow(title: "通知渠道",
+                                subtitle: "Webhook / Telegram / Bark",
+                                systemImage: "paperplane")
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 48)
+                    NavigationLink { StatusPageView() } label: {
+                        MenuRow(title: "状态页 / Agent",
+                                subtitle: "导出状态页、复制 Agent 安装命令",
+                                systemImage: "globe")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
             }
-            Section("远程运维（SSH）") {
-                NavigationLink { RemoteFilesView() } label: {
-                    Label("远程文件管理", systemImage: "folder")
-                }
-                NavigationLink { DockerView() } label: {
-                    Label("Docker 容器", systemImage: "shippingbox")
-                }
-                NavigationLink { ScheduledCommandsView(ops: ops) } label: {
-                    Label("定时 / 远程命令", systemImage: "terminal")
-                }
-            }
-            Section("通知与分享") {
-                NavigationLink { NotifyChannelsView() } label: {
-                    Label("通知渠道（Webhook/Telegram/Bark）", systemImage: "paperplane")
-                }
-                NavigationLink { StatusPageView() } label: {
-                    Label("状态页导出 / Agent 安装", systemImage: "globe")
-                }
-            }
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
         }
         .pulsePage()
         .navigationTitle("运维")
@@ -367,11 +409,11 @@ struct PingTasksView: View {
         .pulsePage()
         .navigationTitle("延迟任务")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { Task { await ops.runAllPings() } } label: { Image(systemName: "play.fill") }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { adding = true } label: { Image(systemName: "plus") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                PulseIconButton(systemImage: "play.fill", label: "全部测一次") {
+                    Task { await ops.runAllPings() }
+                }
+                PulseIconButton(systemImage: "plus", label: "添加延迟任务") { adding = true }
             }
         }
         .fullScreenCover(isPresented: $adding) { PingEditView { ops.pingTasks.append($0) } }
@@ -399,13 +441,22 @@ struct PingEditView: View {
                 Toggle("启用", isOn: $task.enabled)
             }
             .pulsePage()
-            .navigationTitle("延迟任务")
+            .navigationTitle("添加延迟任务")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { onSave(task); dismiss() }
-                        .disabled(task.target.trimmingCharacters(in: .whitespaces).isEmpty)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .frame(minWidth: PulseLayout.iconButtonSize,
+                               minHeight: PulseLayout.iconButtonSize)
                 }
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button("添加延迟任务") { onSave(task); dismiss() }
+                    .buttonStyle(PulsePrimaryButtonStyle())
+                    .disabled(task.target.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .padding(.horizontal, PulseLayout.page)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
             }
         }
     }
@@ -416,7 +467,9 @@ struct PingDetailView: View {
     let taskID: UUID
     var task: PingTask? { ops.pingTasks.first { $0.id == taskID } }
     var body: some View {
-        List {
+        let chartPoints = Array((task?.history ?? []).suffix(120))
+        let recent = Array((task?.history ?? []).suffix(30).reversed())
+        return List {
             if let task {
                 Section("概览") {
                     LabeledContent("目标", value: "\(task.kind.rawValue) \(task.target)")
@@ -424,9 +477,10 @@ struct PingDetailView: View {
                     LabeledContent("丢包率", value: String(format: "%.1f%%", task.lossPercent))
                     LabeledContent("样本", value: "\(task.history.count)")
                     Button("立即测一次") { Task { await ops.runPing(taskID) } }
+                        .frame(minHeight: PulseLayout.iconButtonSize)
                 }
                 Section("延迟曲线") {
-                    Chart(task.history.suffix(120)) { p in
+                    Chart(chartPoints) { p in
                         if let ms = p.ms {
                             LineMark(x: .value("时间", p.date), y: .value("ms", ms))
                             PointMark(x: .value("时间", p.date), y: .value("ms", ms))
@@ -434,7 +488,7 @@ struct PingDetailView: View {
                     }.frame(height: 180)
                 }
                 Section("最近记录") {
-                    ForEach(task.history.suffix(30).reversed()) { p in
+                    ForEach(recent) { p in
                         HStack {
                             Text(p.date, style: .time).font(.caption)
                             Spacer()
@@ -452,31 +506,58 @@ struct PingDetailView: View {
 
 struct UptimeView: View {
     @EnvironmentObject var store: ServerStore
+
+    struct Row: Identifiable {
+        let server: ServerNode
+        let days: [Bool?]
+        let rate: Double?
+        var id: UUID { server.id }
+    }
+
     var body: some View {
-        List {
-            Section {
-                ForEach(store.servers) { s in
-                    let points = store.history[s.id] ?? []
-                    let days = UptimeCalculator.dailyOnline(points: points)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack { Text(s.name).bold(); Spacer()
-                            Text(UptimeCalculator.rate(points: points)
-                                 .map { String(format: "%.1f%%", $0 * 100) } ?? "暂无历史")
-                        }
-                        HStack(spacing: 2) {
-                            ForEach(0..<90, id: \.self) { i in
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(days[i] == true ? Color.green
-                                          : days[i] == false ? Color.red
-                                          : Color.gray.opacity(0.25))
-                                    .frame(height: 22)
+        // 每台 90 天格子整页只算一次，不在行渲染时反复扫历史。
+        let rows: [Row] = store.servers.map { server in
+            let points = store.history[server.id] ?? []
+            return Row(server: server,
+                       days: UptimeCalculator.dailyOnline(points: points),
+                       rate: UptimeCalculator.rate(points: points))
+        }
+        return ScrollView {
+            LazyVStack(spacing: PulseLayout.cardSpacing) {
+                if rows.isEmpty {
+                    EmptyStateCard(systemImage: "calendar.badge.checkmark",
+                                   title: "还没有服务器",
+                                   message: "先去「指标」页添加服务器。")
+                } else {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(row.server.name).font(.headline).lineLimit(1)
+                                Spacer()
+                                Text(row.rate.map { String(format: "%.1f%%", $0 * 100) }
+                                     ?? "暂无历史")
+                                    .font(.subheadline.bold()).monospacedDigit()
+                            }
+                            HStack(spacing: 2) {
+                                ForEach(0..<90, id: \.self) { index in
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(row.days[index] == true ? Color.green
+                                              : row.days[index] == false ? Color.red
+                                              : Color.gray.opacity(0.25))
+                                        .frame(height: 22)
+                                }
                             }
                         }
-                    }.padding(.vertical, 4)
+                        .padding(PulseLayout.cardPadding)
+                        .plainCard()
+                    }
+                    Text("按天估算：历史只记录在线采样，首次采样之后没有记录的天算离线，之前灰色为无数据。历史最多保留 30 天，90 天里更早的天没有数据。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } footer: {
-                Text("按天估算：历史只记录在线采样，首次采样之后没有记录的天算离线，之前灰色为无数据。历史最多保留 30 天，90 天里更早的天没有数据。")
             }
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
         }
         .pulsePage()
         .navigationTitle("90 天可用率")
@@ -502,20 +583,25 @@ struct RemoteFilesView: View {
                 Picker("服务器", selection: Binding(get: { server?.id }, set: { serverID = $0 })) {
                     ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
                 }
-                HStack {
-                    TextField("路径", text: $path).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Button("刷新") { Task { await load() } }.disabled(busy || server == nil)
-                }
-                Text(status).font(.caption).foregroundStyle(.secondary)
-                HStack {
+                TextField("路径", text: $path)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                Text(store.servers.isEmpty ? "还没有服务器，先去「指标」页添加" : status)
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
                     Button("上一级") {
                         path = (path as NSString).deletingLastPathComponent
                         if path.isEmpty { path = "/" }
                         Task { await load() }
                     }
-                    Spacer()
+                    .buttonStyle(PulseSecondaryButtonStyle())
                     Button("新建文件夹") { Task { await mkdir() } }
+                        .buttonStyle(PulseSecondaryButtonStyle())
+                    Button(busy ? "刷新中…" : "刷新") { Task { await load() } }
+                        .buttonStyle(PulseSecondaryButtonStyle())
                 }
+                .disabled(busy || server == nil)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             }
             ForEach(entries) { e in
                 Button {
@@ -537,7 +623,10 @@ struct RemoteFilesView: View {
                         Spacer()
                         if e.isDir { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
                     }
+                    .frame(minHeight: PulseLayout.menuRowHeight)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .swipeActions {
                     Button("删除", role: .destructive) { deletingEntry = e }
                 }
@@ -561,13 +650,20 @@ struct RemoteFilesView: View {
                 TextEditor(text: $fileText).font(.system(.caption, design: .monospaced))
                     .pulsePage()
                     .navigationTitle(editingFile ?? "文件")
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("保存到服务器") { Task { await saveFile() } }
-                        }
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { editingFile = nil }
+                                .frame(minWidth: PulseLayout.iconButtonSize,
+                                       minHeight: PulseLayout.iconButtonSize)
                         }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        Button("保存到服务器") { Task { await saveFile() } }
+                            .buttonStyle(PulsePrimaryButtonStyle())
+                            .padding(.horizontal, PulseLayout.page)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial)
                     }
             }
         }
@@ -629,7 +725,7 @@ struct RemoteFilesView: View {
 struct DockerView: View {
     @EnvironmentObject var store: ServerStore
     @State private var serverID: UUID?
-    @State private var output = "点刷新查看容器"
+    @State private var output = "选服务器后点「容器列表」或「资源占用」"
     @State private var busy = false
     var server: ServerNode? { store.servers.first { $0.id == serverID } ?? store.servers.first }
     var body: some View {
@@ -637,16 +733,19 @@ struct DockerView: View {
             Picker("服务器", selection: Binding(get: { server?.id }, set: { serverID = $0 })) {
                 ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
             }
-            HStack {
+            HStack(spacing: 12) {
                 Button("容器列表") { Task { await run("docker ps -a --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Ports}}'") } }
-                Spacer()
+                    .buttonStyle(PulseSecondaryButtonStyle())
                 Button("资源占用") { Task { await run("docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}'") } }
-            }.disabled(busy || server == nil)
+                    .buttonStyle(PulseSecondaryButtonStyle())
+            }
+            .disabled(busy || server == nil)
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             Section("输出") {
                 Text(output).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
-            Section("快捷操作（在定时命令里可写任意 docker 命令）") {
-                Text("重启/停止/日志：到「定时 / 远程命令」新建命令，如 docker restart 容器名、docker logs --tail 100 容器名。")
+            Section("快捷操作") {
+                Text("重启/停止/日志：到「运维 → 定时命令」新建命令，如 docker restart 容器名、docker logs --tail 100 容器名。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -675,7 +774,11 @@ struct ScheduledCommandsView: View {
                         Text(cmd.name.isEmpty ? cmd.command : cmd.name).bold().lineLimit(1)
                         Spacer()
                         Button("运行") { Task { await ops.runCommand(cmd.id, servers: store.servers) } }
-                            .buttonStyle(.bordered)
+                            .font(.subheadline.bold())
+                            .frame(width: 72, height: PulseLayout.iconButtonSize)
+                            .background(Color.accentColor.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
+                            .contentShape(Rectangle())
                     }
                     Text("\(store.servers.first { $0.id == cmd.serverID }?.name ?? "未选服务器") · 每 \(cmd.intervalHours, specifier: "%.0f") 小时\(cmd.due ? " · 已到期" : "")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -693,7 +796,11 @@ struct ScheduledCommandsView: View {
         }
         .pulsePage()
         .navigationTitle("定时命令")
-        .toolbar { Button { adding = true } label: { Image(systemName: "plus") } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                PulseIconButton(systemImage: "plus", label: "添加定时命令") { adding = true }
+            }
+        }
         .fullScreenCover(isPresented: $adding) { CommandEditView { ops.commands.append($0) } }
         .task { await ops.runDueCommands(servers: store.servers) }
     }
@@ -718,13 +825,22 @@ struct CommandEditView: View {
                 Toggle("启用自动执行", isOn: $cmd.enabled)
             }
             .pulsePage()
-            .navigationTitle("远程命令")
+            .navigationTitle("添加定时命令")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { onSave(cmd); dismiss() }
-                        .disabled(cmd.command.isEmpty || cmd.serverID == nil)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .frame(minWidth: PulseLayout.iconButtonSize,
+                               minHeight: PulseLayout.iconButtonSize)
                 }
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button("添加定时命令") { onSave(cmd); dismiss() }
+                    .buttonStyle(PulsePrimaryButtonStyle())
+                    .disabled(cmd.command.isEmpty || cmd.serverID == nil)
+                    .padding(.horizontal, PulseLayout.page)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
             }
         }
     }
@@ -757,6 +873,7 @@ struct NotifyChannelsView: View {
                 OpsNotifier.send(title: "Pulse 测试", body: "通知渠道已接通")
                 sent = true
             }
+            .frame(minHeight: PulseLayout.iconButtonSize)
             Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。Token/Key 只存本机钥匙串。")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -783,7 +900,14 @@ struct StatusPageView: View {
             Section("公开状态页") {
                 Text("生成一个静态 HTML 状态页（服务器在线/CPU/内存/到期），可分享或放到任意静态托管。")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("生成并分享状态页") { shareURL = makeStatusPage() }
+                Button("生成状态页") { shareURL = makeStatusPage() }
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                if let shareURL {
+                    ShareLink(item: shareURL) {
+                        Label("分享状态页", systemImage: "square.and.arrow.up")
+                    }
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                }
             }
             Section("Agent 安装") {
                 Text("在服务器上运行自带 agent（纯 Python 标准库）：")
@@ -800,9 +924,6 @@ struct StatusPageView: View {
         }
         .pulsePage()
         .navigationTitle("状态页 / Agent")
-        .fullScreenCover(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
-            if let shareURL { ShareSheet(items: [shareURL]) }
-        }
     }
     func makeStatusPage() -> URL? {
         func esc(_ text: String) -> String {
@@ -827,14 +948,6 @@ struct StatusPageView: View {
             return url
         } catch { return nil }
     }
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    var items: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
 final class OnceBox {

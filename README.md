@@ -1,6 +1,6 @@
 # Pulse · Server Probe
 
-Pulse is an iOS server monitoring app with a native Liquid Glass interface: server list, CPU / memory / disk / network / load / online status, history charts, and alerts. For learning and personal use only.
+Pulse is an iOS server monitoring app with a native Liquid Glass interface (system glass on iOS 26, material fallback below): a NeoServer-style metrics home with an all-servers overview card, CPU / Memory / Disk rings and a Network / I/O chart, per-server cards, and bottom tabs for Metrics, Terminal, Files, Containers and More. Full-screen pages, one-level menus whose entries match page titles, and unified buttons throughout. For learning and personal use only.
 
 Pulse only uses its own connections: a self-hosted agent (`agent/pulse-agent.py` running on your server), HTTP probes, and TCP probes. It does not connect to any third-party monitoring panel. If you enter only a host, it connects to your agent at `http://<host>:9100/metrics`.
 
