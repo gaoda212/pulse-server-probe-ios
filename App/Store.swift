@@ -96,9 +96,21 @@ import WidgetKit
     }
     func deleteSite(_ site: Site) {
         guard sites.count > 1 else { return }
+        // 站点下的服务器一起删，历史/告警/小组件选择/到期通知也要清干净，
+        // 否则删掉的服务器还会弹到期提醒。
+        for server in servers where server.siteID == site.id {
+            metrics[server.id] = nil
+            history[server.id] = nil
+            debouncers[server.id] = nil
+            widgetServerIDs.removeAll { $0 == server.id }
+            UNUserNotificationCenter.current()
+                .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
+        }
         servers.removeAll { $0.siteID == site.id }
         sites.removeAll { $0.id == site.id }
         if currentSiteID == site.id { currentSiteID = sites.first?.id }
+        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        publishSnapshot()
     }
 
     func restartTimer() {
@@ -114,19 +126,25 @@ import WidgetKit
         refreshing = true
         defer { refreshing = false }
         let targets = background ? siteServers : servers
+        var historyChanged = false
         await withTaskGroup(of: (UUID, Metrics).self) { g in
             for s in targets { g.addTask { (s.id, await ProbeClient.fetch(s)) } }
             for await (id, m) in g {
                 metrics[id] = m
-                // 离线不写零点，避免曲线被拉到 0 误导
+                // 离线不写零点，避免曲线被拉到 0 误导。
+                // 历史最多 15 秒写一个点：1 秒刷新时不然 6000 个点 100 分钟就写满，
+                // 还要每秒把整份历史 JSON 编码落盘，滑动和耗电都受影响。
                 if m.online {
                     var h = history[id] ?? []
-                    h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
-                                          netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
-                                          trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0,
-                                          disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0,
-                                          load1: m.load1 ?? 0, swap: m.swap ?? 0))
-                    history[id] = HistoryPolicy.prune(h)
+                    if h.last.map({ Date().timeIntervalSince($0.date) >= 15 }) ?? true {
+                        h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
+                                              netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
+                                              trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0,
+                                              disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0,
+                                              load1: m.load1 ?? 0, swap: m.swap ?? 0))
+                        history[id] = HistoryPolicy.prune(h)
+                        historyChanged = true
+                    }
                 }
                 if let s = servers.first(where: { $0.id == id }) { checkAlert(s, m) }
             }
@@ -134,7 +152,9 @@ import WidgetKit
         let liveIDs = Set(servers.map(\.id))
         history = history.filter { liveIDs.contains($0.key) }
         metrics = metrics.filter { liveIDs.contains($0.key) }
-        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        if historyChanged, let d = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(d, forKey: "history")
+        }
         lastRefreshAt = Date()
         checkExpiry()
         publishSnapshot()
@@ -240,7 +260,7 @@ import WidgetKit
             sites = merged.sites
             servers = merged.servers
             if let interval = backup.intervalSec, interval >= 1 {
-                intervalSec = interval
+                intervalSec = min(interval, 300)
                 restartTimer()
             }
             if let bg = backup.backgroundAlerts { backgroundAlerts = bg }
@@ -290,7 +310,16 @@ import WidgetKit
             center.removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(s.id.uuidString)"])
             guard s.alertsEnabled, let date = s.expiryDate, date > Date() else { continue }
             let remind = Calendar.current.date(byAdding: .day, value: -max(s.expiryRemindDays, 0), to: date) ?? date
-            let fire = max(remind, Date().addingTimeInterval(60))
+            // 提醒日上午 9 点触发；已经过了提醒日就不再排（checkExpiry 每天提醒一次），
+            // 否则每次打开 App 都会在 1 分钟后又弹一次。
+            var fire = Calendar.current.startOfDay(for: remind).addingTimeInterval(9 * 3600)
+            if fire <= Date() {
+                // 提醒日是今天但 9 点已过、且到期日还没到：今天稍后提醒一次即可，
+                // 用固定时刻避免每次启动都重排到 1 分钟后。
+                let todayFire = Calendar.current.startOfDay(for: Date()).addingTimeInterval(20 * 3600)
+                guard Calendar.current.isDateInToday(remind), todayFire > Date() else { continue }
+                fire = todayFire
+            }
             let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
             let c = UNMutableNotificationContent()
             c.title = "\(s.name) 到期提醒"

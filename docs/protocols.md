@@ -5,12 +5,16 @@
 {"online":true,"cpu":42,"cpu_cores":4,"memory":61,"mem_used":123,"mem_total":456,"swap":8.5,"disk":70,"disk_used":123,"disk_total":456,"load1":0.5,"load5":0.4,"load15":0.3,"net_in":1024,"net_out":2048,"traffic_in":1073741824,"traffic_out":2147483648,"process_count":123,"uptime":86400,"hostname":"vps1","os":"Linux 6.1"}
 ```
 `net_in/net_out` 为速率（B/s），`traffic_in/traffic_out` 为累计字节（流量配额靠它）。
+百分比字段（cpu/memory/disk/swap）是 0–100 的百分数，0.8 就是 0.8%。
+累计流量只统计物理网卡，容器网桥/veth/VPN 隧道不重复计。agent 多线程，CPU 用两次请求差值算、不睡眠采样。
+没设 `PULSE_TOKEN` 时任何人都能读指标，启动时会打印警告。
 读不到的指标返回 `null`。`GET /healthz` 无需鉴权，只回 `{"ok":true}`。
 可选环境变量：`PULSE_TOKEN`（App 里填同一 Token，Bearer 或 X-API-Key 均可）、
 `PULSE_PORT`（默认 9100）、`PULSE_DISK_PATH`（统计磁盘的路径，默认 `/`）。
 agent 测试：`python3 agent/test_pulse_agent.py`。
 ## 探活
 HTTP 探活看状态码；TCP 探活连主机端口。无指标，只有在线与延迟。
+添加服务器时只填主机、类型选自建 Agent，App 会按 `http://主机:9100/metrics` 拼地址；URL 没写协议时自建 Agent 默认 http。
 ## 配置备份
 设置页可导出配置 JSON（分享/复制，含 Token，妥善保管），粘贴 JSON 可合并导入：
 站点按名称+地址、服务器按名称+主机+URL+类型去重，重复的跳过，不覆盖现有配置。

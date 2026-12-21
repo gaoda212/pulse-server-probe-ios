@@ -142,7 +142,9 @@ struct RingGauge: View {
                     .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
                     .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                Text(pct(value)).font(.subheadline.bold()).monospacedDigit()
+                Text(pct(value))
+                    .font(size < 52 ? .caption2.bold() : .subheadline.bold())
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             }
             .frame(width: size, height: size)
             Text(title).font(.caption).foregroundStyle(.secondary)

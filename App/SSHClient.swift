@@ -119,6 +119,9 @@ enum SSHIdentity {
     private var channelOpen = false
     private var rawOutput = ""
     private var execCommand: String?
+    private var execExitCode: Int?
+    /// 交互终端可以弹指纹确认；后台 exec（文件/Docker/命令）没界面，必须直接报错而不是挂死等确认。
+    private var interactiveHostKeyPrompt = true
     private var keepaliveTask: Task<Void, Never>?
 
     private static let clientBanner = "SSH-2.0-Pulse_0.3"
@@ -127,6 +130,8 @@ enum SSHIdentity {
 
     func connect(server: ServerNode, password: String) {
         guard !connecting && !connected else { return }
+        interactiveHostKeyPrompt = true
+        execCommand = nil
         generation += 1
         let gen = generation
         userDisconnected = false
@@ -152,17 +157,35 @@ enum SSHIdentity {
     func sendText(_ text: String) { sendBytes(Data(text.utf8)) }
 
     /// 一次性远程执行：exec 通道跑完返回全部输出（文件/Docker/定时命令用）。
-    func exec(server: ServerNode, password: String, command: String) async throws -> String {
+    /// stdin 走通道数据分片发送（文件保存用），不拼进命令里，避免大文件撑爆单个 SSH 包。
+    /// 远程命令退出码非 0 时抛错，调用方不会把失败当成功。
+    func exec(server: ServerNode, password: String, command: String,
+              stdin: Data? = nil) async throws -> String {
         execCommand = command
+        execExitCode = nil
+        interactiveHostKeyPrompt = false
         rawOutput = ""; output = ""
         do {
             try await handshake(server: server, password: password)
             connected = true
+            if let stdin {
+                sendBytes(stdin)
+                try? sendPacket(Data([96]) + SSHWire.uint32(recipientChannel)) // EOF
+            }
             try await outputLoop()
             let result = rawOutput
+            let code = execExitCode
+            execCommand = nil
             teardown(status: "已完成")
+            if let code, code != 0 {
+                let tail = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SSHError.message(tail.isEmpty
+                    ? "远程命令失败（退出码 \(code)）"
+                    : "远程命令失败（退出码 \(code)）：\(String(tail.suffix(300)))")
+            }
             return result
         } catch {
+            execCommand = nil
             teardown(status: "失败：\(error.localizedDescription)")
             throw error
         }
@@ -233,6 +256,9 @@ enum SSHIdentity {
     private func handshake(server: ServerNode, password: String) async throws {
         let host = server.sshTarget.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty else { throw SSHError.message("主机为空，先填主机 / IP") }
+        guard (1...65535).contains(server.sshPort) else {
+            throw SSHError.message("SSH 端口不对（\(server.sshPort)），要在 1–65535")
+        }
         let conn = NWConnection(host: NWEndpoint.Host(host),
                                 port: NWEndpoint.Port(rawValue: UInt16(clamping: server.sshPort)) ?? 22,
                                 using: .tcp)
@@ -246,7 +272,8 @@ enum SSHIdentity {
         for _ in 0..<50 {
             let line = try await readLine()
             if line.hasPrefix("SSH-") { serverBanner = line; break }
-            if !line.isEmpty { appendOutput(line + "\n") }
+            // exec 模式下 banner 不能混进命令输出（会污染文件列表/文件内容解析）。
+            if !line.isEmpty && execCommand == nil { appendOutput(line + "\n") }
         }
         guard serverBanner.hasPrefix("SSH-2") || serverBanner.hasPrefix("SSH-1.99") else {
             throw SSHError.message("对方不是 SSH-2 服务：\(serverBanner)")
@@ -398,6 +425,7 @@ enum SSHIdentity {
                 let type = r.string() ?? ""
                 _ = r.boolean()
                 if type == "exit-status", let code = r.uint32() {
+                    execExitCode = Int(code)
                     if execCommand == nil { appendOutput("\n[进程退出，状态码 \(code)]\n") }
                 }
             case 93: // window adjust
@@ -506,7 +534,7 @@ enum SSHIdentity {
                 case 60: // info request：每个提示都回密码（常见单提示 PAM）
                     var r = SSHReader(data: msg)
                     _ = r.byte(); _ = r.string(); _ = r.string(); _ = r.string()
-                    let prompts = Int(r.uint32() ?? 0)
+                    let prompts = min(Int(r.uint32() ?? 0), 10)
                     var response = Data([61]) + SSHWire.uint32(UInt32(prompts))
                     for _ in 0..<prompts {
                         _ = r.string(); _ = r.boolean()
@@ -534,6 +562,7 @@ enum SSHIdentity {
     }
 
     private func showBanner(_ msg: Data) {
+        guard execCommand == nil else { return }
         var r = SSHReader(data: msg)
         _ = r.byte()
         if let text = r.string(), !text.isEmpty { appendOutput(text) }
@@ -583,8 +612,13 @@ enum SSHIdentity {
         guard let hostKey = pick(["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"], lists[1]) else {
             throw SSHError.message("服务器主机密钥算法不受支持")
         }
-        guard let cipher = pick(["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"], lists[2]) else {
+        // 双向都要同一种 aes-gcm（收发共用一种算法派生密钥）。
+        guard let cipher = ["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"]
+            .first(where: { lists[2].contains($0) && lists[3].contains($0) }) else {
             throw SSHError.message("服务器不支持 aes-gcm 加密（内置终端只做这一种）")
+        }
+        guard lists[6].contains("none") && lists[7].contains("none") else {
+            throw SSHError.message("服务器要求压缩，内置终端暂不支持")
         }
         // 猜测包按客户端首选算法发的；服务器首选与客户端首选不一致即猜错，要丢弃
         let guessedWrong = lists[0].first != "curve25519-sha256" || lists[1].first != "ssh-ed25519"
@@ -601,6 +635,11 @@ enum SSHIdentity {
         guard let signature = sigReader.stringData() else {
             throw SSHError.message("主机签名格式不对")
         }
+        // 实际主机密钥类型必须和协商结果一致（RSA 协商名是 rsa-sha2-*，密钥 blob 里仍是 ssh-rsa）。
+        let expectedKeyAlgorithm = negotiatedHostKey.hasPrefix("rsa-sha2-") ? "ssh-rsa" : negotiatedHostKey
+        guard keyAlgorithm == expectedKeyAlgorithm else {
+            throw SSHError.message("主机密钥类型与协商不一致，已断开")
+        }
         switch keyAlgorithm {
         case "ssh-ed25519":
             guard sigAlgorithm == "ssh-ed25519",
@@ -610,6 +649,9 @@ enum SSHIdentity {
                 throw SSHError.message("主机密钥签名校验失败，可能被中间人攻击，已断开")
             }
         case "ecdsa-sha2-nistp256":
+            guard sigAlgorithm == "ecdsa-sha2-nistp256" else {
+                throw SSHError.message("主机签名算法不一致，已断开")
+            }
             _ = keyReader.string() // 曲线名
             guard let point = keyReader.stringData(),
                   let publicKey = try? P256.Signing.PublicKey(x963Representation: point) else {
@@ -644,6 +686,9 @@ enum SSHIdentity {
                 throw SSHError.message("主机指纹变了（已固定 \(pin)，现在 \(fingerprint)），可能被中间人攻击或服务器换了密钥。确认无误后在 SSH 页重置指纹再连。")
             }
             return
+        }
+        guard interactiveHostKeyPrompt else {
+            throw SSHError.message("还没确认过这台主机的指纹（\(fingerprint)）。先到该服务器的 SSH 页连接一次并确认指纹，再用文件/Docker/命令。")
         }
         pendingHostKey = "\(algorithm)\n\(fingerprint)"
         let accept = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
@@ -724,13 +769,13 @@ enum SSHIdentity {
             let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
             let plain = try AES.GCM.open(box, using: recvKey, authenticating: lengthField)
             incrementIV(&recvIV)
-            guard let pad = plain.first, Int(pad) < plain.count else {
+            guard let pad = plain.first, Int(pad) < plain.count - 1 else {
                 throw SSHError.message("SSH 包 padding 异常")
             }
             return Data(plain.dropFirst().dropLast(Int(pad)))
         }
         let body = try await readExact(packetLength)
-        guard let pad = body.first, Int(pad) < body.count else {
+        guard let pad = body.first, Int(pad) < body.count - 1 else {
             throw SSHError.message("SSH 包 padding 异常")
         }
         return Data(body.dropFirst().dropLast(Int(pad)))

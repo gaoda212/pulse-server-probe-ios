@@ -205,6 +205,10 @@ struct SSHView: View {
     }
 
     func save() {
+        // 点「保存」也要存密码，不能只有点「连接」时才存。
+        if server.sshAuthMethod == "password" {
+            SSHKeychain.setPassword(savePassword ? password : nil, serverID: server.id)
+        }
         if let i = store.servers.firstIndex(where: { $0.id == server.id }) {
             store.servers[i].host = server.host
             store.servers[i].sshUser = server.sshUser
@@ -216,7 +220,10 @@ struct SSHView: View {
     func openSSH() {
         save()
         let user = server.sshUser.isEmpty ? "root" : server.sshUser
-        let text = "ssh://\(user)@\(server.sshTarget):\(server.sshPort)"
+        // IPv6 主机在 URL 里要加方括号。
+        let target = server.sshTarget.contains(":") && !server.sshTarget.hasPrefix("[")
+            ? "[\(server.sshTarget)]" : server.sshTarget
+        let text = "ssh://\(user)@\(target):\(server.sshPort)"
         if let url = URL(string: text) {
             UIApplication.shared.open(url)
         }

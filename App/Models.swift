@@ -70,7 +70,15 @@ struct ServerNode: Identifiable, Codable, Equatable {
         let cal = Calendar.current
         return cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: expiryDate)).day
     }
-    var sshTarget: String { host.isEmpty ? url : host }
+    /// SSH 目标主机：优先填的主机；只填了 Agent URL 时从 URL 里取主机，
+    /// 不能把整条 http://…/metrics 当主机名去连。
+    var sshTarget: String {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        if !h.isEmpty { return h }
+        var text = url.trimmingCharacters(in: .whitespaces)
+        if !text.contains("://") { text = "http://" + text }
+        return URL(string: text)?.host ?? url
+    }
     var sshCommand: String { "ssh -p \(sshPort) \(sshUser.isEmpty ? "root" : sshUser)@\(sshTarget)" }
 
     enum CodingKeys: String, CodingKey {
@@ -128,6 +136,7 @@ struct Metrics: Codable, Equatable {
     var kernel = ""; var arch = ""; var virtualization = ""; var gpu = ""
     var memUsed: Double?; var memTotal: Double?; var diskUsed: Double?; var diskTotal: Double?
     var swapUsed: Double?; var swapTotal: Double?; var connections: Double?
+    var cpuTemp: Double?; var gpuPercent: Double?; var dockerContainers: Double?
     var trafficTotal: Double? {
         if trafficIn == nil && trafficOut == nil { return nil }
         return (trafficIn ?? 0) + (trafficOut ?? 0)

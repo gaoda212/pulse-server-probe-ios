@@ -158,6 +158,10 @@ struct ContentView: View {
             Text("历史曲线和到期提醒会一起删掉，不能恢复。")
         }
         .refreshable { await store.refresh() }
+        .onChange(of: groupNames) { names in
+            // 分组被改名/删除后筛选还停在旧分组，列表会空着且芯片也选不回来。
+            if groupFilter != "全部" && !names.contains(groupFilter) { groupFilter = "全部" }
+        }
     }
 
     var groupChips: some View {
@@ -270,27 +274,34 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 statTile("离线", "\(store.siteServers.count - store.onlineCount) 台")
                 statTile("分组", "\(groupNames.count) 组")
-                statTile("累计流量", bytes(ms.compactMap(\.trafficTotal).reduce(0, +)))
-                statTile("即将到期", "\(store.siteServers.filter { ($0.daysToExpiry ?? 999) <= $0.expiryRemindDays }.count) 台")
+                statTile("累计流量", ms.isEmpty ? "—" : bytes(ms.compactMap(\.trafficTotal).reduce(0, +)))
+                statTile("即将到期", "\(store.siteServers.filter { let d = $0.daysToExpiry ?? 999; return d >= 0 && d <= $0.expiryRemindDays }.count) 台")
             }
         }
         .padding(PulseLayout.cardPadding).heroGlass()
     }
 
-    /// 全站网络曲线：各台历史按分钟聚合求和。
+    /// 全站网络曲线：先把每台同一分钟的多个采样取平均，再跨台求和。
+    /// 直接把每分钟所有点相加会按刷新频率放大（5 秒刷新 = 放大 12 倍）。
     var networkChart: some View {
         let cutoff = Date().addingTimeInterval(-3600)
-        var buckets: [Date: (inRate: Double, outRate: Double)] = [:]
+        var perServer: [Date: [UUID: (inSum: Double, outSum: Double, count: Double)]] = [:]
         for server in store.siteServers {
             for point in store.history[server.id] ?? [] where point.date >= cutoff {
                 let minute = Calendar.current.dateInterval(of: .minute, for: point.date)?.start ?? point.date
-                var bucket = buckets[minute] ?? (0, 0)
-                bucket.inRate += point.netIn
-                bucket.outRate += point.netOut
-                buckets[minute] = bucket
+                var bucket = perServer[minute]?[server.id] ?? (0, 0, 0)
+                bucket.inSum += point.netIn
+                bucket.outSum += point.netOut
+                bucket.count += 1
+                perServer[minute, default: [:]][server.id] = bucket
             }
         }
-        let points = buckets.sorted { $0.key < $1.key }
+        let points: [(key: Date, value: (inRate: Double, outRate: Double))] =
+            perServer.map { minute, servers in
+                (key: minute, value: (
+                    inRate: servers.values.reduce(0) { $0 + $1.inSum / max($1.count, 1) },
+                    outRate: servers.values.reduce(0) { $0 + $1.outSum / max($1.count, 1) }))
+            }.sorted { $0.key < $1.key }
         return Group {
             if points.count < 2 {
                 Text("刷新两次后显示 Network 曲线")
@@ -374,10 +385,11 @@ struct ServerCard: View {
                 Label(m.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red).lineLimit(2)
             }
-            HStack(spacing: 8) {
-                RingGauge(title: "CPU", value: metrics?.cpu, size: compact ? 56 : 68)
-                RingGauge(title: "Memory", value: metrics?.memory, size: compact ? 56 : 68)
-                RingGauge(title: "Disk", value: metrics?.disk, size: compact ? 56 : 68)
+            HStack(spacing: compact ? 4 : 8) {
+                // 网格半宽卡内宽约 130pt，三环必须小一号才不溢出裁切。
+                RingGauge(title: "CPU", value: metrics?.cpu, size: compact ? 40 : 68)
+                RingGauge(title: "Memory", value: metrics?.memory, size: compact ? 40 : 68)
+                RingGauge(title: "Disk", value: metrics?.disk, size: compact ? 40 : 68)
             }
             .padding(.vertical, 4)
             HStack(spacing: 14) {
@@ -513,6 +525,9 @@ struct DetailView: View {
                 row("Swap 用量", "\(bytes(used)) / \(bytes(total))")
             }
             if let conn = m?.connections { row("连接数", "\(Int(conn))") }
+            if let temp = m?.cpuTemp { row("CPU 温度", String(format: "%.0f°C", temp)) }
+            if let gpuPct = m?.gpuPercent { row("GPU 占用", pct(gpuPct)) }
+            if let docker = m?.dockerContainers { row("Docker 容器", "\(Int(docker)) 个") }
             if !live.region.isEmpty { row("地区", live.region) }
             if let price = live.priceText {
                 row("价格", price + (live.monthlyCost.map { " · 月均 \(live.currency) \(String(format: "%.2f", $0))" } ?? ""))
@@ -524,7 +539,7 @@ struct DetailView: View {
             }
             row("到期", expiryText(live) ?? "未设置")
             row("Swap", pct(m?.swap))
-            row("进程/连接", m?.processCount.map { "\(Int($0))" } ?? "—")
+            row("进程数", m?.processCount.map { "\(Int($0))" } ?? "—")
             row("延迟", m?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
             row("信息", m?.message.isEmpty == false ? m!.message : "—")
             row("更新", m?.updatedAt.formatted(date: .omitted, time: .standard) ?? "—")
@@ -641,9 +656,14 @@ struct EditView: View {
                     }
                 }
                 Section("接口") {
-                    TextField(server.kind == .customJSON ? "Agent URL（如 http://服务器:9100/metrics）" : "探活 URL", text: $server.url).autocapitalization(.none)
-                    SecureField("Token / API Key（可选）", text: $server.token)
-                    Stepper("TCP 端口 \(server.port)", value: $server.port, in: 1...65535)
+                    if server.kind == .tcpPing {
+                        Stepper("TCP 端口 \(server.port)", value: $server.port, in: 1...65535)
+                    } else {
+                        TextField(server.kind == .customJSON
+                                  ? "Agent URL（如 http://服务器:9100/metrics，只填主机也可）"
+                                  : "探活 URL", text: $server.url).autocapitalization(.none)
+                        SecureField("Token / API Key（可选）", text: $server.token)
+                    }
                 }
                 Section("SSH") {
                     TextField("用户名", text: $server.sshUser).autocapitalization(.none)
@@ -852,18 +872,12 @@ struct SettingsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("刷新与后台") {
-                Picker("实时刷新", selection: $store.intervalSec) {
-                    Text("1 秒").tag(1.0); Text("2 秒").tag(2.0); Text("3 秒").tag(3.0)
-                    Text("5 秒").tag(5.0); Text("10 秒").tag(10.0); Text("30 秒").tag(30.0)
-                    Text("60 秒").tag(60.0)
-                }
-                .onChange(of: store.intervalSec) { _ in store.restartTimer() }
-                Stepper("自定义每 \(Int(store.intervalSec)) 秒", value: $store.intervalSec, in: 1...300, step: 1)
+                Stepper("实时刷新：每 \(Int(store.intervalSec)) 秒", value: $store.intervalSec, in: 1...300, step: 1)
                     .onChange(of: store.intervalSec) { _ in store.restartTimer() }
                 Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
                 Stepper("告警防抖：连续 \(store.alertConfirmCount) 次才通知",
                         value: $store.alertConfirmCount, in: 1...10)
-                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(store.intervalSec) * 3) 秒确认。")
+                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(store.intervalSec) * store.alertConfirmCount) 秒确认。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值/到期会发通知。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -926,7 +940,7 @@ struct SettingsView: View {
                 }
             }
             Section("小组件") {
-                Text("长按桌面添加 Pulse 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（最多 8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
+                Text("长按桌面添加 Pulse 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
                     .font(.footnote)
                 if store.servers.isEmpty {
                     Text("还没有服务器").foregroundStyle(.secondary)

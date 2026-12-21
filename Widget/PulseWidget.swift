@@ -27,7 +27,9 @@ struct PulseWidgetView: View {
     var entry: PulseEntry
 
     var body: some View {
-        if let snap = entry.snapshot, snap.totalCount > 0 {
+        // 当前站点为空但选中了别的站点的服务器时也要显示选中的，不能只看 totalCount。
+        if let snap = entry.snapshot,
+           !snap.displayServers(selection: entry.selection).isEmpty {
             content(snap)
         } else {
             VStack(spacing: 6) {
@@ -38,6 +40,28 @@ struct PulseWidgetView: View {
     }
 
     @ViewBuilder func content(_ snap: PulseSnapshot) -> some View {
+        // 锁屏小组件空间小，单独布局，不能把桌面列表硬塞进去。
+        if family == .accessoryCircular {
+            let shown = snap.displayServers(selection: entry.selection)
+            let online = shown.filter(\.online).count
+            VStack(spacing: 1) {
+                Image(systemName: "waveform.path.ecg")
+                Text("\(online)/\(shown.count)").font(.caption.bold())
+            }
+        } else if family == .accessoryRectangular {
+            let shown = snap.displayServers(selection: entry.selection)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pulse \(shown.filter(\.online).count)/\(shown.count) 在线")
+                    .font(.caption.bold()).lineLimit(1)
+                ForEach(Array(shown.prefix(2))) { s in row(s) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            desktopContent(snap)
+        }
+    }
+
+    @ViewBuilder func desktopContent(_ snap: PulseSnapshot) -> some View {
         let picked = snap.pickedServers(selection: entry.selection)
         let shown = snap.displayServers(selection: entry.selection)
         let online = picked.isEmpty ? snap.onlineCount : picked.filter(\.online).count

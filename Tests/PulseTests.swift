@@ -22,10 +22,13 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(m.trafficTotal, 3221225472)
         XCTAssertEqual(m.load15, 0.3)
     }
-    func testParseSwapFractionAndUsedTotal() {
-        let frac = MetricsParser.parse(data: #"{"swap":0.25}"#.data(using: .utf8)!,
+    func testParseSwapPercentAndUsedTotal() {
+        // 自己的 Agent 返回 0–100 百分比：0.25 是 0.25%，不能放大成 25%
+        let frac = MetricsParser.parse(data: #"{"swap":0.25,"cpu":0.8,"memory":1}"#.data(using: .utf8)!,
                                        kind: .customJSON, host: "")
-        XCTAssertEqual(frac.swap, 25)
+        XCTAssertEqual(frac.swap, 0.25)
+        XCTAssertEqual(frac.cpu, 0.8)
+        XCTAssertEqual(frac.memory, 1)
         let ratio = MetricsParser.parse(data: #"{"swap_used":30,"swap_total":120}"#.data(using: .utf8)!,
                                         kind: .customJSON, host: "")
         XCTAssertEqual(ratio.swap, 25)
@@ -78,7 +81,25 @@ final class PulseTests: XCTestCase {
     func testOwnAgentURLTrailingSlash() throws {
         var s = ServerNode(name: "agent")
         s.url = "example.com:9100/metrics/"
-        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "https://example.com:9100/metrics")
+        // 自己的 agent 是明文 HTTP，没写协议时默认 http，不能默认 https 连不上
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://example.com:9100/metrics")
+        // 只填主机：按 agent 默认 9100/metrics 拼
+        s.url = ""
+        s.host = "1.2.3.4"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics")
+        s.host = "1.2.3.4:9200"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9200/metrics")
+        // query 里的尾斜杠不能截
+        s.url = "http://1.2.3.4:9100/metrics?token=abc/"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics?token=abc/")
+        // SSH 目标只取主机，不拿整条 URL
+        s.host = ""
+        XCTAssertEqual(s.sshTarget, "1.2.3.4")
+        XCTAssertEqual(s.sshCommand, "ssh -p 22 root@1.2.3.4")
+        // 非 JSON 响应算离线并给出可操作提示，不能装在线
+        let notJSON = MetricsParser.parse(data: Data("<html>hi</html>".utf8),
+                                          kind: .customJSON, host: "")
+        XCTAssertFalse(notJSON.online)
         // 旧第三方类型迁移为自建 Agent，不丢服务器
         let old = try JSONDecoder().decode(ServerNode.self, from: Data(#"{"name":"old","kind":"旧面板"}"#.utf8))
         XCTAssertEqual(old.kind, .customJSON)
@@ -142,16 +163,17 @@ final class PulseTests: XCTestCase {
         XCTAssertTrue(AlertEngine.messages(server: s, metrics: hot).isEmpty)
     }
     func testHistoryPrune() {
+        // 保留策略：30 天 / 最多 6000 点（与 UI、README 一致）
         let now = Date()
         let old = HistoryPoint(cpu: 1, memory: 1, netIn: 0, netOut: 0,
-                               date: now.addingTimeInterval(-8 * 86400))
+                               date: now.addingTimeInterval(-31 * 86400))
         let fresh = HistoryPoint(cpu: 2, memory: 2, netIn: 0, netOut: 0, date: now)
         XCTAssertEqual(HistoryPolicy.prune([old, fresh], now: now).count, 1)
-        let many = (0..<600).map {
+        let many = (0..<6120).map {
             HistoryPoint(cpu: Double($0), memory: 0, netIn: 0, netOut: 0,
                          date: now.addingTimeInterval(Double($0)))
         }
-        let pruned = HistoryPolicy.prune(many, now: now.addingTimeInterval(600))
+        let pruned = HistoryPolicy.prune(many, now: now.addingTimeInterval(6120))
         XCTAssertEqual(pruned.count, HistoryPolicy.maxPoints)
         XCTAssertEqual(pruned.first?.cpu, 120)
     }
@@ -337,5 +359,24 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(m.cpuModel, "EPYC"); XCTAssertEqual(m.cpuCores, 4)
         XCTAssertEqual(m.kernel, "6.8"); XCTAssertEqual(m.virtualization, "kvm")
         XCTAssertEqual(m.connections, 7)
+    }
+
+    func testUptimeDailyOnline() {
+        let cal = Calendar.current
+        let now = cal.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        func point(daysAgo: Int) -> HistoryPoint {
+            HistoryPoint(cpu: 1, memory: 1, netIn: 0, netOut: 0,
+                         date: cal.date(byAdding: .day, value: -daysAgo, to: now)!)
+        }
+        // 3 天前开始采样、昨天没采样：可用率 2/3，不是只数有点的天恒 100%
+        let points = [point(daysAgo: 2), point(daysAgo: 0)]
+        let daily = UptimeCalculator.dailyOnline(points: points, days: 90, now: now)
+        XCTAssertEqual(daily.count, 90)
+        XCTAssertNil(daily[0])          // 首次采样之前无数据
+        XCTAssertEqual(daily[87], true)
+        XCTAssertEqual(daily[88], false)
+        XCTAssertEqual(daily[89], true)
+        XCTAssertEqual(UptimeCalculator.rate(points: points, now: now) ?? 0, 2.0 / 3.0, accuracy: 0.001)
+        XCTAssertNil(UptimeCalculator.rate(points: [], now: now))
     }
 }

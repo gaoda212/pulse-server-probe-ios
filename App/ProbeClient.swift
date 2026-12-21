@@ -16,11 +16,15 @@ enum ProbeClient {
             case .httpPing:
                 var r = URLRequest(url: try url(s))
                 r.timeoutInterval = 10
+                if !s.token.isEmpty {
+                    r.setValue("Bearer \(s.token)", forHTTPHeaderField: "Authorization")
+                    r.setValue(s.token, forHTTPHeaderField: "X-API-Key")
+                }
                 let (_, resp) = try await URLSession.shared.data(for: r)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 return Metrics(online: (200..<500).contains(code),
                                latencyMs: Date().timeIntervalSince(start) * 1000,
-                               message: FriendlyError.httpStatus(code),
+                               message: code >= 400 ? FriendlyError.httpStatus(code) : "",
                                updatedAt: Date())
             default:
                 var r = URLRequest(url: try url(s))
@@ -50,6 +54,7 @@ enum ProbeClient {
     static func url(_ s: ServerNode) throws -> URL { try ProbeURL.build(s) }
 
     static func tcp(host: String, port: Int) async throws {
+        guard (1...65535).contains(port) else { throw URLError(.badURL) }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             let conn = NWConnection(host: NWEndpoint.Host(host),
                                     port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 22,

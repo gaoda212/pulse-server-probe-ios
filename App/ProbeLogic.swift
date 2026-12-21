@@ -301,7 +301,7 @@ enum FriendlyError {
 enum MetricsParser {
     static func parse(data: Data, kind: ProbeKind, host: String) -> Metrics {
         guard let obj = try? JSONSerialization.jsonObject(with: data) else {
-            return Metrics(online: true, message: "已连通（非 JSON）")
+            return Metrics(online: false, message: "响应不是 Agent JSON，检查 Agent URL 是否填到 /metrics")
         }
         let dicts = collect(obj)
         let d = dicts.first {
@@ -310,9 +310,9 @@ enum MetricsParser {
         } ?? dicts.first ?? [:]
         func n(_ keys: [String]) -> Double? { num(d, keys) }
         func percent(_ value: Double?) -> Double? {
-            guard let value else { return nil }
-            // 0–1 小数视为比例；恰好 1 视为 100%（与旧行为一致）
-            return value <= 1 ? value * 100 : value
+            guard let value, value.isFinite else { return nil }
+            // 自己的 Agent 返回的就是 0–100 百分比：0.8 是 0.8%，不能当比例放大成 80%。
+            return min(max(value, 0), 100)
         }
         func ratioPercent(usedKeys: [String], totalKeys: [String]) -> Double? {
             guard let used = n(usedKeys), let total = n(totalKeys), total > 0 else { return nil }
@@ -322,8 +322,8 @@ enum MetricsParser {
         let cpu = percent(n(["cpu", "cpu_percent", "cpuPercent", "cpu_usage"]))
         var mem = percent(n(["memory", "mem", "memory_percent", "memPercent", "memoryPercent"]))
         if mem == nil {
-            mem = ratioPercent(usedKeys: ["mem_used", "memory_used", "memUsed", "ram_used", "used"],
-                               totalKeys: ["mem_total", "memory_total", "memTotal", "ram_total", "total"])
+            mem = ratioPercent(usedKeys: ["mem_used", "memory_used", "memUsed", "ram_used"],
+                               totalKeys: ["mem_total", "memory_total", "memTotal", "ram_total"])
         }
         var disk = percent(n(["disk", "disk_percent", "diskPercent"]))
         if disk == nil {
@@ -378,7 +378,10 @@ enum MetricsParser {
                        diskTotal: n(["disk_total", "diskTotal"]),
                        swapUsed: n(["swap_used", "swapUsed"]),
                        swapTotal: n(["swap_total", "swapTotal"]),
-                       connections: n(["connections", "tcp_connections", "conn_count"]))
+                       connections: n(["connections", "tcp_connections", "conn_count"]),
+                       cpuTemp: n(["cpu_temp", "cpuTemp"]),
+                       gpuPercent: percent(n(["gpu_percent", "gpuPercent"])),
+                       dockerContainers: n(["docker_containers", "dockerContainers"]))
     }
 
     static func collect(_ o: Any) -> [[String: Any]] {
@@ -525,9 +528,25 @@ enum ProbeURL {
 
     static func build(kind: ProbeKind, urlText: String, host: String) throws -> URL {
         var text = urlText.trimmingCharacters(in: .whitespaces)
-        if text.isEmpty { text = "https://\(host.trimmingCharacters(in: .whitespaces))" }
-        if !text.contains("://") { text = "https://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
+        let cleanHost = host.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty {
+            // 只填主机时：自建 Agent 按默认 9100/metrics 拼（自己的 agent 是明文 HTTP），
+            // HTTP 探活按 https 首页拼。
+            if kind == .customJSON {
+                text = cleanHost.contains(":") ? "http://\(cleanHost)/metrics"
+                                               : "http://\(cleanHost):9100/metrics"
+            } else {
+                text = "https://\(cleanHost)"
+            }
+        }
+        if !text.contains("://") {
+            // 没写协议时自建 Agent 默认 http（agent 无 TLS，写 https 必失败），探活默认 https。
+            text = (kind == .customJSON ? "http://" : "https://") + text
+        }
+        // 去尾斜杠只在没有 query 时做，避免把 ?token=abc/ 的值截掉。
+        if !text.contains("?") {
+            while text.hasSuffix("/") { text.removeLast() }
+        }
         guard let u = URL(string: text), u.host != nil else { throw URLError(.badURL) }
         return u
     }
@@ -548,7 +567,8 @@ enum HistoryCSV {
     }
 
     private static func num(_ v: Double) -> String {
-        v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : String(format: "%.3f", v)
+        guard v.isFinite else { return "0" }
+        return v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : String(format: "%.3f", v)
     }
 
     /// 一台或多台服务器的历史合并成一张表，按时间排序。
@@ -780,5 +800,35 @@ enum ANSITerminal {
         }
         chars = out
         return String(chars)
+    }
+}
+
+
+// MARK: - 可用率（按天，纯函数可单测）
+
+enum UptimeCalculator {
+    /// 最近 days 天（旧→新）每天是否有在线采样。
+    /// 历史只写在线点：首次采样之前的天返回 nil（无数据），之后没采样的天算离线 false，
+    /// 不能只数有点的天，否则可用率永远是 100%。
+    static func dailyOnline(points: [HistoryPoint], days: Int = 90,
+                            now: Date = Date(), calendar: Calendar = .current) -> [Bool?] {
+        guard days > 0 else { return [] }
+        let today = calendar.startOfDay(for: now)
+        let sampledDays = Set(points.map { calendar.startOfDay(for: $0.date) })
+        let firstDay = sampledDays.min()
+        return (0..<days).map { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset - (days - 1), to: today) else { return nil }
+            if sampledDays.contains(day) { return true }
+            guard let firstDay, day >= firstDay else { return nil }
+            return false
+        }
+    }
+
+    /// 有数据天数里的在线占比；完全没数据返回 nil。
+    static func rate(points: [HistoryPoint], days: Int = 90,
+                     now: Date = Date(), calendar: Calendar = .current) -> Double? {
+        let daily = dailyOnline(points: points, days: days, now: now, calendar: calendar).compactMap { $0 }
+        guard !daily.isEmpty else { return nil }
+        return Double(daily.filter { $0 }.count) / Double(daily.count)
     }
 }

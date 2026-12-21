@@ -38,6 +38,28 @@ class TestAgent(unittest.TestCase):
         self.assertGreaterEqual(m["net_in"], 0)
         self.assertGreaterEqual(m["net_out"], 0)
 
+    def test_parse_net_dev_excludes_virtual(self):
+        text = (
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+            "    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0\n"
+            "  eth0: 5000 10 0 0 0 0 0 0 6000 10 0 0 0 0 0 0\n"
+            "docker0: 5000 10 0 0 0 0 0 0 6000 10 0 0 0 0 0 0\n"
+            " veth1: 5000 10 0 0 0 0 0 0 6000 10 0 0 0 0 0 0\n"
+        )
+        # 只算物理口 eth0，容器网桥/veth/lo 不重复计
+        self.assertEqual(agent.parse_net_dev(text), (5000, 6000))
+
+    def test_cpu_percent_no_sleep_and_bounded(self):
+        agent._last_cpu = None
+        agent._last_cpu_value = None
+        first = agent.cpu_percent()  # 第一次只有采样点
+        second = agent.cpu_percent()
+        for value in (first, second):
+            if value is not None:
+                self.assertGreaterEqual(value, 0)
+                self.assertLessEqual(value, 100)
+
     def test_net_rate_never_negative(self):
         agent._last_net = (1000.0, 10**12, 10**12)  # 模拟计数器重置
         m = agent.collect_metrics(now=1001.0)

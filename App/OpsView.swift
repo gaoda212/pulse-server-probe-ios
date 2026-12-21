@@ -35,6 +35,7 @@ struct ScheduledCommand: Codable, Identifiable {
     @Published var commands: [ScheduledCommand] = [] { didSet { save("schedCmds", commands) } }
     @Published var running = false
     private var timer: Timer?
+    private var ticking = false
     init() {
         if let d = UserDefaults.standard.data(forKey: "pingTasks"),
            let v = try? JSONDecoder().decode([PingTask].self, from: d) { pingTasks = v }
@@ -48,6 +49,9 @@ struct ScheduledCommand: Codable, Identifiable {
         if let d = try? JSONEncoder().encode(v) { UserDefaults.standard.set(d, forKey: key) }
     }
     func tick() async {
+        guard !ticking else { return }
+        ticking = true
+        defer { ticking = false }
         for task in pingTasks where task.enabled {
             let last = task.history.last?.date
             if last == nil || Date().timeIntervalSince(last!) >= Double(task.intervalSec) {
@@ -66,6 +70,26 @@ struct ScheduledCommand: Codable, Identifiable {
     func runAllPings() async {
         running = true; defer { running = false }
         for t in pingTasks where t.enabled { await runPing(t.id) }
+    }
+    /// 到期命令自动执行（打开运维页时调用）。失败不记 lastRun，下次还会重试，
+    /// 不能一次网络抖动就等满一个周期。
+    func runDueCommands(servers: [ServerNode]) async {
+        for cmd in commands where cmd.due {
+            await runCommand(cmd.id, servers: servers)
+        }
+    }
+    func runCommand(_ id: UUID, servers: [ServerNode]) async {
+        guard let i = commands.firstIndex(where: { $0.id == id }),
+              let server = servers.first(where: { $0.id == commands[i].serverID }) else { return }
+        do {
+            let out = try await RemoteExec.run(server: server, command: commands[i].command)
+            guard let j = commands.firstIndex(where: { $0.id == id }) else { return }
+            commands[j].lastOutput = String(out.prefix(4000))
+            commands[j].lastRun = Date()
+        } catch {
+            guard let j = commands.firstIndex(where: { $0.id == id }) else { return }
+            commands[j].lastOutput = "失败：\(error.localizedDescription)"
+        }
     }
 }
 
@@ -89,15 +113,18 @@ enum PingRunner {
         return Date().timeIntervalSince(start) * 1000
     }
     static func tcpConnect(host: String, port: Int) async -> Bool {
-        await withCheckedContinuation { cont in
+        guard (1...65535).contains(port), !host.isEmpty else { return false }
+        return await withCheckedContinuation { cont in
             let box = OnceBox()
             let conn = NWConnection(host: NWEndpoint.Host(host),
-                                    port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 443, using: .tcp)
+                                    port: NWEndpoint.Port(rawValue: UInt16(port)) ?? 443, using: .tcp)
             conn.stateUpdateHandler = { state in
                 switch state {
-                case .ready: _ = box.tryResume(); conn.cancel(); cont.resume(returning: true)
-                case .failed, .cancelled:
-                    if box.tryResume() { cont.resume(returning: false) }
+                case .ready:
+                    // 超时已先 resume 时不能再 resume，CheckedContinuation 二次 resume 会崩。
+                    if box.tryResume() { conn.cancel(); cont.resume(returning: true) }
+                case .failed, .cancelled, .waiting:
+                    if box.tryResume() { conn.cancel(); cont.resume(returning: false) }
                 default: break
                 }
             }
@@ -121,7 +148,12 @@ enum PingRunner {
                 if case .ready = state {
                     conn.send(content: Data(packet), completion: .contentProcessed { _ in })
                     conn.receiveMessage { data, _, _, _ in
-                        if box.tryResume() { conn.cancel(); cont.resume(returning: data != nil) }
+                        // 校验是自己那条查询的响应：ID 一致且 QR 位为响应。
+                        let ok = data.map { d in
+                            d.count >= 12 && d[d.startIndex] == 0x12 && d[d.startIndex + 1] == 0x34
+                                && (d[d.startIndex + 2] & 0x80) != 0
+                        } ?? false
+                        if box.tryResume() { conn.cancel(); cont.resume(returning: ok) }
                     }
                 } else if case .failed = state {
                     if box.tryResume() { cont.resume(returning: false) }
@@ -138,24 +170,42 @@ enum PingRunner {
 // MARK: - 通知渠道（Webhook / Telegram / Bark，告警同步转发）
 
 enum OpsNotifier {
+    /// 通知渠道含 Bot Token / Bark Key，只存钥匙串；旧版本存 UserDefaults 的读到就迁移并删掉明文。
+    static func secret(_ key: String) -> String {
+        if let data = SSHKeychain.get(account: "notify:\(key)") {
+            return String(decoding: data, as: UTF8.self)
+        }
+        if let legacy = UserDefaults.standard.string(forKey: key), !legacy.isEmpty {
+            SSHKeychain.set(Data(legacy.utf8), account: "notify:\(key)")
+            UserDefaults.standard.removeObject(forKey: key)
+            return legacy
+        }
+        return ""
+    }
+    static func setSecret(_ key: String, _ value: String) {
+        SSHKeychain.set(value.isEmpty ? nil : Data(value.utf8), account: "notify:\(key)")
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
     static func send(title: String, body: String) {
-        let d = UserDefaults.standard
         let text = "\(title)\n\(body)"
-        if let hook = d.string(forKey: "notifyWebhook"), let url = URL(string: hook), !hook.isEmpty {
+        let hook = secret("notifyWebhook")
+        if let url = URL(string: hook), !hook.isEmpty {
             var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["title": title, "body": body, "text": text])
             URLSession.shared.dataTask(with: req).resume()
         }
-        if let token = d.string(forKey: "notifyTgToken"), let chat = d.string(forKey: "notifyTgChat"),
-           !token.isEmpty, !chat.isEmpty,
+        let token = secret("notifyTgToken"), chat = secret("notifyTgChat")
+        if !token.isEmpty, !chat.isEmpty,
            let url = URL(string: "https://api.telegram.org/bot\(token)/sendMessage") {
             var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["chat_id": chat, "text": text])
             URLSession.shared.dataTask(with: req).resume()
         }
-        if let bark = d.string(forKey: "notifyBark"), !bark.isEmpty {
+        let bark = secret("notifyBark")
+        if !bark.isEmpty {
             let t = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
             let b = body.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? body
             if let url = URL(string: bark.hasSuffix("/") ? bark + "\(t)/\(b)" : bark + "/\(t)/\(b)") {
@@ -168,10 +218,10 @@ enum OpsNotifier {
 // MARK: - SSH 远程执行（文件 / Docker / 命令共用）
 
 @MainActor enum RemoteExec {
-    static func run(server: ServerNode, command: String) async throws -> String {
+    static func run(server: ServerNode, command: String, stdin: Data? = nil) async throws -> String {
         let password = SSHKeychain.password(serverID: server.id) ?? ""
         let session = SSHSession()
-        return try await session.exec(server: server, password: password, command: command)
+        return try await session.exec(server: server, password: password, command: command, stdin: stdin)
     }
     static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
@@ -228,7 +278,10 @@ struct OpsView: View {
         }
         .pulsePage()
         .navigationTitle("运维")
-        .task { await ops.tick() }
+        .task {
+            await ops.tick()
+            await ops.runDueCommands(servers: store.servers)
+        }
     }
 }
 
@@ -243,8 +296,10 @@ struct PingTasksView: View {
                         HStack {
                             Text(task.name.isEmpty ? task.target : task.name).bold()
                             Spacer()
-                            Text(task.history.last?.ms.map { String(format: "%.0f ms", $0) } ?? "丢包")
-                                .foregroundStyle(task.history.last?.ms == nil ? .red : .green)
+                            Text(task.history.isEmpty ? "未测"
+                                 : task.history.last?.ms.map { String(format: "%.0f ms", $0) } ?? "丢包")
+                                .foregroundStyle(task.history.isEmpty ? .secondary
+                                                 : task.history.last?.ms == nil ? .red : .green)
                         }
                         Text("\(task.kind.rawValue) · \(task.target)\(task.kind == .tcp ? ":\(task.port)" : "") · 每 \(task.intervalSec)s · 平均 \(task.avgMs.map { String(format: "%.0f ms", $0) } ?? "—") · 丢包 \(String(format: "%.1f%%", task.lossPercent))")
                             .font(.caption).foregroundStyle(.secondary)
@@ -346,33 +401,33 @@ struct PingDetailView: View {
 struct UptimeView: View {
     @EnvironmentObject var store: ServerStore
     var body: some View {
-        List(store.servers) { s in
-            let days = uptimeDays(s)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack { Text(s.name).bold(); Spacer()
-                    Text(days.isEmpty ? "暂无历史" : String(format: "%.1f%%", days.reduce(0, +) / Double(days.count) * 100))
+        List {
+            Section {
+                ForEach(store.servers) { s in
+                    let points = store.history[s.id] ?? []
+                    let days = UptimeCalculator.dailyOnline(points: points)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack { Text(s.name).bold(); Spacer()
+                            Text(UptimeCalculator.rate(points: points)
+                                 .map { String(format: "%.1f%%", $0 * 100) } ?? "暂无历史")
+                        }
+                        HStack(spacing: 2) {
+                            ForEach(0..<90, id: \.self) { i in
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(days[i] == true ? Color.green
+                                          : days[i] == false ? Color.red
+                                          : Color.gray.opacity(0.25))
+                                    .frame(height: 22)
+                            }
+                        }
+                    }.padding(.vertical, 4)
                 }
-                HStack(spacing: 2) {
-                    ForEach(0..<90, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(i < days.count ? (days[i] > 0.99 ? Color.green : days[i] > 0.9 ? .yellow : .red) : Color.gray.opacity(0.25))
-                            .frame(height: 22)
-                    }
-                }
-            }.padding(.vertical, 4)
+            } footer: {
+                Text("按天估算：历史只记录在线采样，首次采样之后没有记录的天算离线，之前灰色为无数据。历史最多保留 30 天，90 天里更早的天没有数据。")
+            }
         }
         .pulsePage()
         .navigationTitle("90 天可用率")
-    }
-    func uptimeDays(_ s: ServerNode) -> [Double] {
-        let hist = store.history[s.id] ?? []
-        guard !hist.isEmpty else { return [] }
-        let cal = Calendar.current
-        let grouped = Dictionary(grouping: hist) { cal.startOfDay(for: $0.date) }
-        return grouped.keys.sorted().suffix(90).map { day in
-            let pts = grouped[day] ?? []
-            return pts.isEmpty ? 0 : 1.0 // 有采样点即当日在线采样，离线不写点
-        }
     }
 }
 
@@ -387,6 +442,7 @@ struct RemoteFilesView: View {
     @State private var editingFile: String?
     @State private var fileText = ""
     @State private var busy = false
+    @State private var deletingEntry: RemoteEntry?
     var server: ServerNode? { store.servers.first { $0.id == serverID } ?? store.servers.first }
     var body: some View {
         List {
@@ -415,7 +471,7 @@ struct RemoteFilesView: View {
                         path = path.hasSuffix("/") ? path + e.name : path + "/" + e.name
                         Task { await load() }
                     } else {
-                        Task { await openFile(e.name) }
+                        Task { await openFile(e) }
                     }
                 } label: {
                     HStack {
@@ -431,12 +487,23 @@ struct RemoteFilesView: View {
                     }
                 }
                 .swipeActions {
-                    Button("删除", role: .destructive) { Task { await remove(e) } }
+                    Button("删除", role: .destructive) { deletingEntry = e }
                 }
             }
         }
         .pulsePage()
         .navigationTitle("文件")
+        .confirmationDialog("删除 \(deletingEntry?.name ?? "")？", isPresented: Binding(
+            get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let deletingEntry { Task { await remove(deletingEntry) } }
+                deletingEntry = nil
+            }
+            Button("取消", role: .cancel) { deletingEntry = nil }
+        } message: {
+            Text("在服务器上直接删除，不能恢复。")
+        }
         .fullScreenCover(isPresented: Binding(get: { editingFile != nil }, set: { if !$0 { editingFile = nil } })) {
             NavigationStack {
                 TextEditor(text: $fileText).font(.system(.caption, design: .monospaced))
@@ -456,17 +523,24 @@ struct RemoteFilesView: View {
     func load() async {
         guard let server else { return }
         busy = true; defer { busy = false }
-        let cmd = "cd \(RemoteExec.shellQuote(path)) && for f in .* *; do [ -e \"$f\" ] || continue; [ \"$f\" = . ] && continue; if [ -d \"$f\" ]; then t=d; else t=f; fi; printf '%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$(stat -c%s \"$f\" 2>/dev/null || stat -f%z \"$f\")\" \"$(stat -c%y \"$f\" 2>/dev/null | cut -c1-16 || stat -f%Sm \"$f\")\" \"$f\"; done"
+        // 排除 . 和 ..（.. 能点进去还能删，后果是删上级目录）；stat 先 GNU 后 BSD，
+        // 不能写成 stat|cut || fallback，管道退出码是 cut 的，fallback 永远不走。
+        let cmd = "cd \(RemoteExec.shellQuote(path)) && for f in .* *; do [ -e \"$f\" ] || continue; [ \"$f\" = . ] && continue; [ \"$f\" = .. ] && continue; if [ -d \"$f\" ]; then t=d; else t=f; fi; sz=$(stat -c%s \"$f\" 2>/dev/null || stat -f%z \"$f\" 2>/dev/null); mt=$(stat -c%y \"$f\" 2>/dev/null); [ -n \"$mt\" ] || mt=$(stat -f%Sm \"$f\" 2>/dev/null); mt=$(printf %s \"$mt\" | cut -c1-16); printf '%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$sz\" \"$mt\" \"$f\"; done"
         do {
             let out = try await RemoteExec.run(server: server, command: cmd)
             entries = RemoteEntry.parse(out)
             status = "\(entries.count) 项 · \(path)"
         } catch { status = "失败：\(error.localizedDescription)（先在详情 SSH 页存密码/密钥）" }
     }
-    func openFile(_ name: String) async {
+    func openFile(_ entry: RemoteEntry) async {
         guard let server else { return }
+        // 超过 256KB 只读前段再保存会把文件截断，直接拒绝编辑。
+        guard entry.size <= 262144 else {
+            status = "\(entry.name) 有 \(entry.size) 字节，超过 256KB 不在 App 里编辑，避免保存时截断"
+            return
+        }
         busy = true; defer { busy = false }
-        let full = path.hasSuffix("/") ? path + name : path + "/" + name
+        let full = path.hasSuffix("/") ? path + entry.name : path + "/" + entry.name
         do {
             fileText = try await RemoteExec.run(server: server,
                 command: "head -c 262144 \(RemoteExec.shellQuote(full))")
@@ -475,10 +549,11 @@ struct RemoteFilesView: View {
     }
     func saveFile() async {
         guard let server, let full = editingFile else { return }
-        let b64 = Data(fileText.utf8).base64EncodedString()
         do {
+            // 内容走 SSH 通道 stdin 分片发送，不拼进命令（大文件 base64 拼命令会撑爆 SSH 包）。
             _ = try await RemoteExec.run(server: server,
-                command: "printf %s \(RemoteExec.shellQuote(b64)) | base64 -d > \(RemoteExec.shellQuote(full)) && echo OK")
+                command: "cat > \(RemoteExec.shellQuote(full))",
+                stdin: Data(fileText.utf8))
             status = "已保存 \(full)"; editingFile = nil
         } catch { status = "保存失败：\(error.localizedDescription)" }
     }
@@ -547,7 +622,8 @@ struct ScheduledCommandsView: View {
                     HStack {
                         Text(cmd.name.isEmpty ? cmd.command : cmd.name).bold().lineLimit(1)
                         Spacer()
-                        Button("运行") { Task { await run(cmd.id) } }.buttonStyle(.bordered)
+                        Button("运行") { Task { await ops.runCommand(cmd.id, servers: store.servers) } }
+                            .buttonStyle(.bordered)
                     }
                     Text("\(store.servers.first { $0.id == cmd.serverID }?.name ?? "未选服务器") · 每 \(cmd.intervalHours, specifier: "%.0f") 小时\(cmd.due ? " · 已到期" : "")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -559,7 +635,7 @@ struct ScheduledCommandsView: View {
             }
             .onDelete { ops.commands.remove(atOffsets: $0) }
             if ops.commands.isEmpty {
-                Text("还没有命令。新建后可手动运行；到期命令在打开 App 时自动执行（如备份、重启服务、docker 操作）。")
+                Text("还没有命令。新建后可手动运行；到期命令在打开运维页时自动执行（如备份、重启服务、docker 操作）。")
                     .foregroundStyle(.secondary)
             }
         }
@@ -567,20 +643,7 @@ struct ScheduledCommandsView: View {
         .navigationTitle("定时命令")
         .toolbar { Button { adding = true } label: { Image(systemName: "plus") } }
         .fullScreenCover(isPresented: $adding) { CommandEditView { ops.commands.append($0) } }
-        .task {
-            for cmd in ops.commands where cmd.due { await run(cmd.id) }
-        }
-    }
-    func run(_ id: UUID) async {
-        guard let i = ops.commands.firstIndex(where: { $0.id == id }),
-              let server = store.servers.first(where: { $0.id == ops.commands[i].serverID }) else { return }
-        do {
-            let out = try await RemoteExec.run(server: server, command: ops.commands[i].command)
-            ops.commands[i].lastOutput = String(out.prefix(4000))
-        } catch {
-            ops.commands[i].lastOutput = "失败：\(error.localizedDescription)"
-        }
-        ops.commands[i].lastRun = Date()
+        .task { await ops.runDueCommands(servers: store.servers) }
     }
 }
 
@@ -618,10 +681,11 @@ struct CommandEditView: View {
 // MARK: - 通知渠道 / 状态页
 
 struct NotifyChannelsView: View {
-    @AppStorage("notifyWebhook") private var webhook = ""
-    @AppStorage("notifyTgToken") private var tgToken = ""
-    @AppStorage("notifyTgChat") private var tgChat = ""
-    @AppStorage("notifyBark") private var bark = ""
+    // 含 Token/Key，只存钥匙串（OpsNotifier.secret/setSecret），不明文存 UserDefaults。
+    @State private var webhook = ""
+    @State private var tgToken = ""
+    @State private var tgChat = ""
+    @State private var bark = ""
     @State private var sent = false
     var body: some View {
         Form {
@@ -641,11 +705,21 @@ struct NotifyChannelsView: View {
                 OpsNotifier.send(title: "Pulse 测试", body: "通知渠道已接通")
                 sent = true
             }
-            Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。")
+            Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。Token/Key 只存本机钥匙串。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .pulsePage()
         .navigationTitle("通知渠道")
+        .onAppear {
+            webhook = OpsNotifier.secret("notifyWebhook")
+            tgToken = OpsNotifier.secret("notifyTgToken")
+            tgChat = OpsNotifier.secret("notifyTgChat")
+            bark = OpsNotifier.secret("notifyBark")
+        }
+        .onChange(of: webhook) { OpsNotifier.setSecret("notifyWebhook", $0) }
+        .onChange(of: tgToken) { OpsNotifier.setSecret("notifyTgToken", $0) }
+        .onChange(of: tgChat) { OpsNotifier.setSecret("notifyTgChat", $0) }
+        .onChange(of: bark) { OpsNotifier.setSecret("notifyBark", $0) }
     }
 }
 
@@ -668,7 +742,7 @@ struct StatusPageView: View {
                     UIPasteboard.general.string =
                         "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=你的令牌 nohup python3 pulse-agent.py >/tmp/pulse.log 2>&1 &"
                 }
-                Text("然后在 Pulse 添加服务器，类型选「自建 Agent JSON」，地址填 http://服务器IP:9100/metrics，Token 填同一令牌。")
+                Text("然后在 Pulse 添加服务器，类型选「自建 Agent」，地址填 http://服务器IP:9100/metrics，Token 填同一令牌。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -679,10 +753,16 @@ struct StatusPageView: View {
         }
     }
     func makeStatusPage() -> URL? {
+        func esc(_ text: String) -> String {
+            text.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+        }
         let rows = store.servers.map { s -> String in
             let m = store.metrics[s.id]
             let online = m?.online == true
-            return "<tr><td>\(s.name)</td><td>\(online ? "🟢 在线" : "🔴 离线")</td><td>\(m?.cpu.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(m?.memory.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(expiryText(s) ?? "—")</td></tr>"
+            return "<tr><td>\(esc(s.name))</td><td>\(online ? "🟢 在线" : "🔴 离线")</td><td>\(m?.cpu.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(m?.memory.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(esc(expiryText(s) ?? "—"))</td></tr>"
         }.joined()
         let html = """
         <!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -690,8 +770,10 @@ struct StatusPageView: View {
         <body><h1>服务器状态</h1><p>更新于 \(Date())</p><table><tr><th>服务器</th><th>状态</th><th>CPU</th><th>内存</th><th>到期</th></tr>\(rows)</table></body></html>
         """
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-status.html")
-        try? html.write(to: url, atomically: true, encoding: .utf8)
-        return url
+        do {
+            try html.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch { return nil }
     }
 }
 
