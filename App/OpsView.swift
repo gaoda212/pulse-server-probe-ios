@@ -169,7 +169,7 @@ enum OpsNotifier {
 
 @MainActor enum RemoteExec {
     static func run(server: ServerNode, command: String) async throws -> String {
-        let password = SSHIdentity.password(serverID: server.id) ?? ""
+        let password = SSHKeychain.password(serverID: server.id) ?? ""
         let session = SSHSession()
         return try await session.exec(server: server, password: password, command: command)
     }
