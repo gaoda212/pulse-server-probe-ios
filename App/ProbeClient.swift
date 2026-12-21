@@ -7,8 +7,7 @@ enum ProbeClient {
         do {
             switch s.kind {
             case .tcpPing:
-                let host = s.host.trimmingCharacters(in: .whitespaces)
-                guard !host.isEmpty else { throw URLError(.badURL) }
+                guard let host = ProbeURL.hostOnly(s.host) else { throw URLError(.badURL) }
                 try await tcp(host: host, port: s.port)
                 return Metrics(online: true,
                                latencyMs: Date().timeIntervalSince(start) * 1000,

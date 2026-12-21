@@ -5,7 +5,7 @@ import Security
 
 // 内置 SSH 终端：纯 Swift 实现的 SSH-2 客户端子集（无第三方库）。
 // 支持：curve25519-sha256 密钥交换、aes128/256-gcm@openssh.com 加密、
-// ed25519 / ecdsa-nistp256 主机密钥验签（RSA 主机密钥只做指纹 TOFU 固定，不验签）、
+// ed25519 / ecdsa-nistp256 / RSA 主机密钥验签（指纹 TOFU 固定 + 签名校验缺一不可）、
 // 密码 / keyboard-interactive / ed25519 公钥认证、PTY shell 通道。
 // 不支持：跳板机、Agent 转发、SFTP/端口转发、rekey（长时间大流量会话会被要求断开重连）、
 // 完整 VT 模拟（输出做 ANSI 简化渲染，全屏程序会花屏）。限制在 UI 里如实标注。
@@ -118,13 +118,23 @@ enum SSHIdentity {
     private var recipientChannel: UInt32 = 0
     private var channelOpen = false
     private var rawOutput = ""
+    /// exec 的 stdout/stderr 分开收集（Data 累积、最后统一解码，
+    /// 避免多字节 UTF-8 被包边界切断、stderr 警告污染文件内容）。
+    private var execStdout = Data()
+    private var execStderr = Data()
+    private var execTruncated = false
+    private var recipientWindow: UInt32 = 0
+    private var recipientMaxPacket: UInt32 = 32768
+    private var pendingSend = Data()
+    private var lastSanitizeAt = Date.distantPast
+    private var sanitizeTask: Task<Void, Never>?
     private var execCommand: String?
     private var execExitCode: Int?
     /// 交互终端可以弹指纹确认；后台 exec（文件/Docker/命令）没界面，必须直接报错而不是挂死等确认。
     private var interactiveHostKeyPrompt = true
     private var keepaliveTask: Task<Void, Never>?
 
-    private static let clientBanner = "SSH-2.0-Pulse_0.3"
+    private static let clientBanner = "SSH-2.0-Pulse"
 
     // MARK: 对外接口
 
@@ -160,28 +170,47 @@ enum SSHIdentity {
     /// stdin 走通道数据分片发送（文件保存用），不拼进命令里，避免大文件撑爆单个 SSH 包。
     /// 远程命令退出码非 0 时抛错，调用方不会把失败当成功。
     func exec(server: ServerNode, password: String, command: String,
-              stdin: Data? = nil) async throws -> String {
+              stdin: Data? = nil, timeout: TimeInterval = 90) async throws -> String {
         execCommand = command
         execExitCode = nil
         interactiveHostKeyPrompt = false
         rawOutput = ""; output = ""
+        execStdout = Data(); execStderr = Data(); execTruncated = false
+        generation += 1
+        let gen = generation
+        // 远程命令挂死（等输入、网络卡住）不能让界面永远转圈：
+        // 超时直接断开，本轮 exec 随之抛错。
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.generation == gen,
+                  self.execCommand != nil else { return }
+            self.teardown(status: "远程命令超时（\(Int(timeout)) 秒），已断开")
+        }
+        defer { watchdog.cancel() }
         do {
             try await handshake(server: server, password: password)
             connected = true
             if let stdin {
-                sendBytes(stdin)
+                await sendBytesAwaitingWindow(stdin)
                 try? sendPacket(Data([96]) + SSHWire.uint32(recipientChannel)) // EOF
             }
             try await outputLoop()
-            let result = rawOutput
+            let result = String(decoding: execStdout, as: UTF8.self)
+            let stderrText = String(decoding: execStderr, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let code = execExitCode
+            let truncated = execTruncated
             execCommand = nil
             teardown(status: "已完成")
+            if truncated {
+                throw SSHError.message("远程输出超过 2MB，已截断，未当作完整结果返回")
+            }
             if let code, code != 0 {
-                let tail = result.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw SSHError.message(tail.isEmpty
+                let detail = stderrText.isEmpty
+                    ? result.trimmingCharacters(in: .whitespacesAndNewlines) : stderrText
+                throw SSHError.message(detail.isEmpty
                     ? "远程命令失败（退出码 \(code)）"
-                    : "远程命令失败（退出码 \(code)）：\(String(tail.suffix(300)))")
+                    : "远程命令失败（退出码 \(code)）：\(String(detail.suffix(300)))")
             }
             return result
         } catch {
@@ -193,13 +222,32 @@ enum SSHIdentity {
 
     func sendBytes(_ data: Data) {
         guard connected, channelOpen, !data.isEmpty else { return }
-        let chunkSize = 16384
-        var offset = 0
-        while offset < data.count {
-            let chunk = data.dropFirst(offset).prefix(chunkSize)
-            offset += chunk.count
-            let payload = Data([94]) + SSHWire.uint32(recipientChannel) + SSHWire.string(Data(chunk))
+        pendingSend += data
+        flushPendingSend()
+    }
+
+    /// 按服务器通告的窗口/最大包发送，窗口不够的先排队，
+    /// 收到 window adjust 再续发——一次把大文件全塞出去会被服务器断开。
+    private func flushPendingSend() {
+        while !pendingSend.isEmpty, recipientWindow > 0 {
+            let limit = max(min(Int(recipientMaxPacket) - 64, 16384), 1024)
+            let count = min(pendingSend.count, limit, Int(recipientWindow))
+            let chunk = pendingSend.prefix(count)
+            pendingSend = Data(pendingSend.dropFirst(count))
+            recipientWindow -= UInt32(count)
+            let payload = Data([94]) + SSHWire.uint32(recipientChannel)
+                + SSHWire.string(Data(chunk))
             try? sendPacket(payload)
+        }
+    }
+
+    private func sendBytesAwaitingWindow(_ data: Data) async {
+        sendBytes(data)
+        var waited = 0
+        while !pendingSend.isEmpty, connected, waited < 600 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            waited += 1
+            flushPendingSend()
         }
     }
 
@@ -244,6 +292,8 @@ enum SSHIdentity {
         connected = false
         connecting = false
         channelOpen = false
+        pendingSend = Data()
+        recipientWindow = 0
         sendKey = nil; recvKey = nil
         buffer = Data()
         let pending = waiters
@@ -360,6 +410,8 @@ enum SSHIdentity {
             if type == 91 {
                 _ = r.uint32() // 本地通道号
                 recipientChannel = r.uint32() ?? 0
+                recipientWindow = r.uint32() ?? 0
+                recipientMaxPacket = r.uint32() ?? 32768
                 break
             }
             if type == 92 { throw SSHError.message("服务器拒绝打开 shell 通道") }
@@ -440,9 +492,23 @@ enum SSHIdentity {
         var r = SSHReader(data: msg)
         let type = r.byte()
         _ = r.uint32()
-        if type == 95 { _ = r.uint32() } // extended data 类型
+        let extendedType = type == 95 ? (r.uint32() ?? 0) : 0
         guard let data = r.stringData() else { return }
-        appendOutput(String(decoding: data, as: UTF8.self))
+        if execCommand != nil {
+            // 上限 2MB：超了明确标记截断并在 exec 返回时报错，
+            // 不能静默截断后让文件保存把原文件写坏。
+            let cap = 2_097_152
+            if extendedType == 1 {
+                if execStderr.count < cap { execStderr += data.prefix(cap - execStderr.count) }
+            } else if execStdout.count + data.count <= cap {
+                execStdout += data
+            } else {
+                execStdout += data.prefix(max(cap - execStdout.count, 0))
+                execTruncated = true
+            }
+        } else {
+            appendOutput(String(decoding: data, as: UTF8.self))
+        }
         // 补窗口，免得服务器发满 2MB 后停住
         let adjust = Data([93]) + SSHWire.uint32(recipientChannel) + SSHWire.uint32(UInt32(data.count))
         try? sendPacket(adjust)
@@ -450,21 +516,38 @@ enum SSHIdentity {
 
     private func appendOutput(_ text: String) {
         rawOutput += text
-        if rawOutput.count > 200_000 { rawOutput = String(rawOutput.suffix(200_000)) }
-        output = ANSITerminal.sanitize(rawOutput)
+        if rawOutput.count > 120_000 { rawOutput = String(rawOutput.suffix(120_000)) }
+        // 每包都全量 sanitize 是 O(n²)，主线程必卡；最多 10 次/秒，
+        // 且只渲染尾部 3 万字（终端本来也只看最近输出）。
+        let now = Date()
+        if now.timeIntervalSince(lastSanitizeAt) < 0.1 {
+            // 节流期间的最后一包也要刷出来，排一个延迟刷新。
+            if sanitizeTask == nil {
+                sanitizeTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.sanitizeTask = nil
+                    self.lastSanitizeAt = Date()
+                    self.output = ANSITerminal.sanitize(String(self.rawOutput.suffix(30_000)))
+                }
+            }
+            return
+        }
+        lastSanitizeAt = now
+        output = ANSITerminal.sanitize(String(rawOutput.suffix(30_000)))
     }
 
     // MARK: 认证
 
     private func authenticate(server: ServerNode, password: String) async throws {
         let user = server.sshUser.isEmpty ? "root" : server.sshUser
+        // 严格按用户选的认证方式：选密钥就不用保存的密码偷偷登录，
+        // 选密码也不拿密钥试（行为可预期，也少触发服务器登录失败锁定）。
         var methods: [String] = []
-        if server.sshAuthMethod == "key", SSHIdentity.privateKey(serverID: server.id) != nil {
-            methods.append("publickey")
-        }
-        if !password.isEmpty { methods.append(contentsOf: ["password", "keyboard-interactive"]) }
-        if server.sshAuthMethod != "key", SSHIdentity.privateKey(serverID: server.id) != nil {
-            methods.append("publickey")
+        if server.sshAuthMethod == "key" {
+            if SSHIdentity.privateKey(serverID: server.id) != nil { methods.append("publickey") }
+        } else if !password.isEmpty {
+            methods.append(contentsOf: ["password", "keyboard-interactive"])
         }
         guard !methods.isEmpty else {
             throw SSHError.message("没有可用的认证方式：填密码，或先生成密钥并把公钥加到服务器")
@@ -606,7 +689,7 @@ enum SSHIdentity {
         func pick(_ client: [String], _ server: [String]) -> String? {
             client.first { server.contains($0) }
         }
-        guard pick(["curve25519-sha256", "curve25519-sha256@libssh.org"], lists[0]) != nil else {
+        guard let chosenKex = pick(["curve25519-sha256", "curve25519-sha256@libssh.org"], lists[0]) else {
             throw SSHError.message("服务器不支持 curve25519-sha256 密钥交换")
         }
         guard let hostKey = pick(["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"], lists[1]) else {
@@ -620,8 +703,10 @@ enum SSHIdentity {
         guard lists[6].contains("none") && lists[7].contains("none") else {
             throw SSHError.message("服务器要求压缩，内置终端暂不支持")
         }
-        // 猜测包按客户端首选算法发的；服务器首选与客户端首选不一致即猜错，要丢弃
-        let guessedWrong = lists[0].first != "curve25519-sha256" || lists[1].first != "ssh-ed25519"
+        // 猜测包按客户端首选算法发的；协商结果（客户端列表里第一个服务器
+        // 也支持的）与首选不一致才算猜错要丢弃——看服务器列表顺序会把
+        // 正常的 KEX 回复误丢，导致连接挂死。
+        let guessedWrong = chosenKex != "curve25519-sha256" || hostKey != "ssh-ed25519"
         return Negotiated(hostKey: hostKey, cipher: cipher,
                           discardGuessedPacket: follows && guessedWrong)
     }
@@ -671,9 +756,17 @@ enum SSHIdentity {
                   publicKey.isValidSignature(sig, for: exchangeHash) else {
                 throw SSHError.message("主机密钥签名校验失败，可能被中间人攻击，已断开")
             }
+        case "ssh-rsa":
+            // 只固定指纹不验签挡不住冒充：公钥是公开的，攻击者可以原样
+            // 呈现已固定的主机公钥。必须用 Security 框架验 RSA 签名。
+            guard SSHRSAVerify.verify(hostKeyBlob: hostKeyBlob,
+                                      signatureAlgorithm: sigAlgorithm,
+                                      signature: signature,
+                                      message: exchangeHash) else {
+                throw SSHError.message("主机密钥签名校验失败，可能被中间人攻击，已断开")
+            }
         default:
-            // RSA 等：CryptoKit 无 RSA 验签，靠指纹 TOFU 固定（UI 已标注）。
-            break
+            throw SSHError.message("不支持的主机密钥类型 \(keyAlgorithm)，已断开")
         }
     }
 
@@ -726,6 +819,14 @@ enum SSHIdentity {
                 if r.boolean() { try? sendPacket(Data([82])) }
                 continue
             case 81, 82:
+                continue
+            case 93: // window adjust：补发送窗口并续发排队数据
+                var r = SSHReader(data: payload)
+                _ = r.byte(); _ = r.uint32()
+                if let add = r.uint32() {
+                    recipientWindow = recipientWindow &+ add
+                    flushPendingSend()
+                }
                 continue
             default:
                 return payload
@@ -824,6 +925,12 @@ enum SSHIdentity {
                 guard let self, self.connection === conn else { return }
                 if let data, !data.isEmpty {
                     self.buffer += data
+                    // 对端只发不读时缓冲不能无限涨。
+                    if self.buffer.count > 8_388_608 {
+                        self.failWaiters(SSHError.message("服务器发送数据异常过多，已断开"))
+                        self.connection?.cancel()
+                        return
+                    }
                     self.fulfillWaiters()
                 }
                 if let error {
@@ -878,6 +985,62 @@ enum SSHIdentity {
 
     private func sendRaw(_ data: Data) throws {
         guard let connection else { throw SSHError.message("连接已断开") }
-        connection.send(content: data, completion: .contentProcessed { _ in })
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            if let error {
+                Task { @MainActor in self?.failWaiters(error) }
+            }
+        })
+    }
+}
+
+// MARK: - RSA 主机签名校验
+
+enum SSHRSAVerify {
+    /// ssh-rsa 主机密钥 blob（string 算法名 + mpint e + mpint n）转
+    /// PKCS#1 RSAPublicKey DER，交给 SecKey 验 PKCS#1 v1.5 签名。
+    static func verify(hostKeyBlob: Data, signatureAlgorithm: String,
+                       signature: Data, message: Data) -> Bool {
+        var reader = SSHReader(data: hostKeyBlob)
+        guard reader.string() == "ssh-rsa",
+              let e = reader.stringData(), let n = reader.stringData(),
+              !e.isEmpty, !n.isEmpty else { return false }
+        let algorithm: SecKeyAlgorithm
+        switch signatureAlgorithm {
+        case "rsa-sha2-512": algorithm = .rsaSignatureMessagePKCS1v15SHA512
+        case "rsa-sha2-256": algorithm = .rsaSignatureMessagePKCS1v15SHA256
+        case "ssh-rsa": algorithm = .rsaSignatureMessagePKCS1v15SHA1
+        default: return false
+        }
+        let der = derSequence(derInteger(n) + derInteger(e))
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+        ]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &error),
+              SecKeyIsAlgorithmSupported(key, .verify, algorithm) else { return false }
+        return SecKeyVerifySignature(key, algorithm, message as CFData,
+                                     signature as CFData, &error)
+    }
+
+    static func derLength(_ length: Int) -> Data {
+        if length < 128 { return Data([UInt8(length)]) }
+        var bytes: [UInt8] = []
+        var value = length
+        while value > 0 { bytes.insert(UInt8(value & 0xff), at: 0); value >>= 8 }
+        return Data([UInt8(0x80 | bytes.count)] + bytes)
+    }
+
+    /// mpint 本身就是二补数大端表示，与 DER INTEGER 内容一致（最高位为 1
+    /// 时已有 0x00 前缀）；只需去掉多余前导零后加 tag/length。
+    static func derInteger(_ mpint: Data) -> Data {
+        var bytes = [UInt8](mpint)
+        while bytes.count > 1, bytes[0] == 0, bytes[1] & 0x80 == 0 { bytes.removeFirst() }
+        if bytes.isEmpty { bytes = [0] }
+        return Data([0x02]) + derLength(bytes.count) + Data(bytes)
+    }
+
+    static func derSequence(_ content: Data) -> Data {
+        Data([0x30]) + derLength(content.count) + content
     }
 }

@@ -1,3 +1,3 @@
 # Third-party notices
 
-Pulse 只用自己的连接方式（自建 Agent、HTTP/TCP 探活），未打包第三方探针面板代码。
+Pulse only uses its own connections (self-hosted agent, HTTP/TCP probes) and does not bundle any third-party monitoring panel code.

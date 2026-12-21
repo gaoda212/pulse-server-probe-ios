@@ -1,29 +1,37 @@
-# 探针协议
-## 自建 Agent（自己的连接）
-服务器运行 `agent/pulse-agent.py`（纯 Python 标准库，读 /proc），`GET /metrics` 返回：
+# Probe protocol
+
+## Self-hosted agent (your own connection)
+
+Run `agent/pulse-agent.py` on the server (pure Python standard library, reads `/proc`). `GET /metrics` returns:
+
 ```json
 {"online":true,"cpu":42,"cpu_cores":4,"memory":61,"mem_used":123,"mem_total":456,"swap":8.5,"disk":70,"disk_used":123,"disk_total":456,"load1":0.5,"load5":0.4,"load15":0.3,"net_in":1024,"net_out":2048,"traffic_in":1073741824,"traffic_out":2147483648,"process_count":123,"uptime":86400,"hostname":"vps1","os":"Linux 6.1"}
 ```
-`net_in/net_out` 为速率（B/s），`traffic_in/traffic_out` 为累计字节（流量配额靠它）。
-百分比字段（cpu/memory/disk/swap）是 0–100 的百分数，0.8 就是 0.8%。
-累计流量只统计物理网卡，容器网桥/veth/VPN 隧道不重复计。agent 多线程，CPU 用两次请求差值算、不睡眠采样。
-没设 `PULSE_TOKEN` 时任何人都能读指标，启动时会打印警告。
-读不到的指标返回 `null`。`GET /healthz` 无需鉴权，只回 `{"ok":true}`。
-可选环境变量：`PULSE_TOKEN`（App 里填同一 Token，Bearer 或 X-API-Key 均可）、
-`PULSE_PORT`（默认 9100）、`PULSE_DISK_PATH`（统计磁盘的路径，默认 `/`）。
-agent 测试：`python3 agent/test_pulse_agent.py`。
-## 探活
-HTTP 探活看状态码；TCP 探活连主机端口。无指标，只有在线与延迟。
-添加服务器时只填主机、类型选自建 Agent，App 会按 `http://主机:9100/metrics` 拼地址；URL 没写协议时自建 Agent 默认 http。
-## 配置备份
-设置页可导出配置 JSON（分享/复制，含 Token，妥善保管），粘贴 JSON 可合并导入：
-站点按名称+地址、服务器按名称+主机+URL+类型去重，重复的跳过，不覆盖现有配置。
 
-## 告警防抖
-设置页可调「连续 N 次才通知」（默认 3，1 = 立即）。离线与阈值告警连续命中 N 次才发通知，恢复也要连续 N 次正常才发恢复通知；状态持久化，后台巡检接着计数。
-## 历史 CSV
-服务器详情页导出单台、设置页导出全部：`timestamp_iso8601,server,cpu_percent,memory_percent,disk_percent,net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms`。
-## 小组件选机
-设置页「小组件」区勾选最多 8 台（可跨站点），小组件只显示选中的；不选则显示当前站点总览。
-## 内置 SSH 终端
-纯 Swift 实现的 SSH-2 子集，无第三方库：curve25519-sha256 密钥交换、aes128/256-gcm@openssh.com、ed25519/ecdsa-nistp256 主机验签（RSA 主机只做指纹 TOFU 固定）、密码 / keyboard-interactive / App 内生成 ed25519 密钥（公钥加到服务器 authorized_keys）认证、80×24 PTY shell。密码、私钥、主机指纹只存 iOS Keychain。限制：输出为 ANSI 简化渲染（全屏程序花屏）、不支持跳板机/SFTP/端口转发/rekey。
+`net_in`/`net_out` are rates (B/s); `traffic_in`/`traffic_out` are cumulative bytes since boot. Traffic quotas are computed per billing cycle: the app subtracts the cumulative total at the start of the cycle (from its history) instead of comparing the since-boot total against a monthly quota. Percent fields (cpu/memory/disk/swap) are 0–100 percentages, so 0.8 means 0.8%. Cumulative traffic counts physical interfaces only; container bridges, veth pairs and VPN tunnels are not double-counted. The agent is multi-threaded and derives CPU from the delta between requests, without sleep sampling. Without `PULSE_TOKEN` anyone can read the metrics, and the agent prints a warning at startup. Unreadable metrics are returned as `null`. `GET /healthz` needs no auth and returns `{"ok":true}`.
+
+Optional environment variables: `PULSE_TOKEN` (enter the same token in the app; Bearer or X-API-Key), `PULSE_PORT` (default 9100), `PULSE_HOST` (listen address, default `0.0.0.0`; use `::` for IPv6), `PULSE_DISK_PATH` (default `/`). Agent tests: `python3 agent/test_pulse_agent.py`.
+
+## Probes
+
+HTTP probes check the status code; TCP probes connect to a host/port. They report only online state and latency, no metrics. If you enter only a host and choose the self-hosted agent, the app builds `http://<host>:9100/metrics`; without a scheme, agent URLs default to http.
+
+## Config backup
+
+Settings can export the config as JSON (share/copy; it contains tokens, keep it safe). Pasting JSON merges it in: sites are de-duplicated by name+address, servers by name+host+URL+type; duplicates are skipped and existing config is never overwritten. Imported values are clamped to valid ranges.
+
+## Alert debouncing
+
+Settings can require N consecutive hits before notifying (default 3, 1 = immediate). Offline and threshold alerts notify after N consecutive hits, and recovery after N consecutive healthy checks. State is persisted so background checks continue the count.
+
+## History CSV
+
+Export one server from its detail page or all servers from Settings: `timestamp_iso8601,server,cpu_percent,memory_percent,disk_percent,net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms`.
+
+## Widget server selection
+
+In Settings → Widgets, pick up to 8 servers (across sites) for the widget to show; with none picked it shows the current site overview.
+
+## Built-in SSH terminal
+
+A pure-Swift SSH-2 subset with no third-party libraries: curve25519-sha256 key exchange, aes128/256-gcm@openssh.com, ed25519 / ecdsa-nistp256 / RSA host-key signature verification plus fingerprint pinning (TOFU), password / keyboard-interactive / in-app ed25519 key authentication (add the public key to the server's `authorized_keys`), and an 80×24 PTY shell. Passwords, private keys and host fingerprints live only in the iOS Keychain. Limitations: simplified ANSI rendering (full-screen programs will look garbled), no jump hosts, SFTP, port forwarding or rekey.

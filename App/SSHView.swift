@@ -16,6 +16,7 @@ struct SSHView: View {
     @State private var copiedKey = false
     @State private var hasIdentity = false
     @State private var confirmingResetPin = false
+    @State private var confirmingDeleteKey = false
     @FocusState private var inputFocused: Bool
 
     var body: some View {
@@ -63,10 +64,7 @@ struct SSHView: View {
                         }
                         Text("把公钥加到服务器 ~/.ssh/authorized_keys 后再连接。私钥只存本机钥匙串，不导出。")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Button("删除密钥", role: .destructive) {
-                            SSHIdentity.delete(serverID: server.id)
-                            hasIdentity = false
-                        }
+                        Button("删除密钥", role: .destructive) { confirmingDeleteKey = true }
                     } else {
                         Button("生成 ed25519 密钥") {
                             SSHIdentity.generate(serverID: server.id)
@@ -90,6 +88,7 @@ struct SSHView: View {
                 } else {
                     Button("连接") { connect() }
                         .buttonStyle(PulsePrimaryButtonStyle())
+                        .disabled(server.sshTarget.trimmingCharacters(in: .whitespaces).isEmpty)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 }
                 if !session.output.isEmpty || session.connected {
@@ -111,7 +110,7 @@ struct SSHView: View {
                             .disabled(!session.connected)
                     }
                 }
-                Text("内置终端是纯 Swift 实现的 SSH 子集：curve25519 + AES-GCM、密码/键盘交互/ed25519 密钥登录、80×24 PTY。输出为 ANSI 简化渲染，vim/htop 等全屏程序会花屏；不支持跳板机、SFTP、端口转发和 rekey（长会话断开重连即可）。RSA 主机密钥只固定指纹不验签，ed25519/ecdsa 主机会验签。")
+                Text("内置终端是纯 Swift 实现的 SSH 子集：curve25519 + AES-GCM、密码/键盘交互/ed25519 密钥登录、80×24 PTY。输出为 ANSI 简化渲染，vim/htop 等全屏程序会花屏；不支持跳板机、SFTP、端口转发和 rekey（长会话断开重连即可）。ed25519/ecdsa/RSA 主机密钥都会验签并固定指纹。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let pin = SSHKeychain.hostPin(host: server.sshTarget, port: server.sshPort) {
                     HStack {
@@ -167,6 +166,16 @@ struct SSHView: View {
             Button("取消", role: .cancel) { session.confirmHostKey(accept: false) }
         } message: {
             Text("首次连接，主机指纹如下。最好和服务器上 ssh-keygen -lf 的结果核对一致再信任，之后指纹变化会被拦截。\n\n\(session.pendingHostKey ?? "")")
+        }
+        .confirmationDialog("删除这台服务器的密钥？", isPresented: $confirmingDeleteKey,
+                            titleVisibility: .visible) {
+            Button("删除密钥", role: .destructive) {
+                SSHIdentity.delete(serverID: server.id)
+                hasIdentity = false
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("私钥删掉不能恢复；服务器 authorized_keys 里的旧公钥也要手动移除，之后需重新生成并添加。")
         }
         .confirmationDialog("重置主机指纹？", isPresented: $confirmingResetPin, titleVisibility: .visible) {
             Button("重置", role: .destructive) {

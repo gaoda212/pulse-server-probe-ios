@@ -73,8 +73,10 @@ struct ServerNode: Identifiable, Codable, Equatable {
     /// SSH 目标主机：优先填的主机；只填了 Agent URL 时从 URL 里取主机，
     /// 不能把整条 http://…/metrics 当主机名去连。
     var sshTarget: String {
+        // 主机字段可能带 Agent 端口（1.2.3.4:9200）或 IPv6 方括号，
+        // SSH 要的是纯主机，不能把端口/括号一起拿去连。
         let h = host.trimmingCharacters(in: .whitespaces)
-        if !h.isEmpty { return h }
+        if !h.isEmpty { return ProbeURL.hostOnly(h) ?? h }
         var text = url.trimmingCharacters(in: .whitespaces)
         if !text.contains("://") { text = "http://" + text }
         return URL(string: text)?.host ?? url

@@ -60,6 +60,22 @@ class TestAgent(unittest.TestCase):
                 self.assertGreaterEqual(value, 0)
                 self.assertLessEqual(value, 100)
 
+    def test_percent_none_used(self):
+        # SwapTotal 有、SwapFree 缺失时 used=None，不能崩掉整个请求
+        self.assertIsNone(agent.percent(None, 100))
+
+    def test_authorized_non_ascii(self):
+        self.assertTrue(agent.authorized(
+            FakeHeaders({"Authorization": "Bearer tökén"}), "tökén"))
+        self.assertFalse(agent.authorized(
+            FakeHeaders({"Authorization": "Bearer wrong"}), "tökén"))
+
+    def test_parse_net_dev_bond_only_fallback(self):
+        text = ("h\nh\n"
+                " bond0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n"
+                "    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n")
+        self.assertEqual(agent.parse_net_dev(text), (1000, 2000))
+
     def test_net_rate_never_negative(self):
         agent._last_net = (1000.0, 10**12, 10**12)  # 模拟计数器重置
         m = agent.collect_metrics(now=1001.0)

@@ -69,19 +69,23 @@ enum ServerSort: String, CaseIterable, Identifiable {
             }
         case .cpu, .memory, .disk, .traffic:
             func value(_ s: ServerNode) -> Double {
-                let m = metrics[s.id]
+                guard let m = metrics[s.id], m.online else { return -1 }
                 switch self {
-                case .cpu: return m?.cpu ?? -1
-                case .memory: return m?.memory ?? -1
-                case .disk: return m?.disk ?? -1
-                default: return m?.trafficTotal ?? -1
+                case .cpu: return m.cpu ?? -1
+                case .memory: return m.memory ?? -1
+                case .disk: return m.disk ?? -1
+                default: return m.trafficTotal ?? -1
                 }
             }
             return servers.sorted { value($0) == value($1) ? byName($0, $1) : value($0) > value($1) }
         case .latency:
             return servers.sorted {
-                let a = metrics[$0.id]?.latencyMs ?? .greatestFiniteMagnitude
-                let b = metrics[$1.id]?.latencyMs ?? .greatestFiniteMagnitude
+                // 离线/未测的延迟是失败耗时，不能排到最前面冒充最快。
+                func value(_ s: ServerNode) -> Double {
+                    guard let m = metrics[s.id], m.online else { return .greatestFiniteMagnitude }
+                    return m.latencyMs ?? .greatestFiniteMagnitude
+                }
+                let a = value($0), b = value($1)
                 return a == b ? byName($0, $1) : a < b
             }
         case .expiry:
@@ -128,14 +132,20 @@ extension ServerNode {
         case .httpPing, .customJSON:
             if !hasHost && !hasURL { issues.append("主机 / IP 与 URL 至少填一个") }
         }
-        if hasURL {
-            var text = url.trimmingCharacters(in: .whitespaces)
-            if !text.contains("://") { text = "https://" + text }
-            if URL(string: text)?.host == nil { issues.append("URL 格式不对") }
+        if hasURL || hasHost {
+            // 与实际请求走同一套拼装校验，避免存进去才发现连不上；
+            // 只允许 http/https，ftp:// 之类存了也请求不了。
+            if (try? ProbeURL.build(self)) == nil { issues.append("URL / 主机格式不对") }
+        }
+        if kind == .tcpPing, hasHost, ProbeURL.hostOnly(host) == nil {
+            issues.append("主机 / IP 格式不对")
         }
         if !(1...65535).contains(port) { issues.append("TCP 端口要在 1–65535") }
         if !(1...65535).contains(sshPort) { issues.append("SSH 端口要在 1–65535") }
-        if trafficQuotaGB < 0 { issues.append("流量配额不能为负") }
+        if trafficQuotaGB < 0 || !trafficQuotaGB.isFinite { issues.append("流量配额不能为负") }
+        if price < 0 || !price.isFinite { issues.append("续费价格不能为负") }
+        if !(1...31).contains(trafficResetDay) { issues.append("流量重置日要在 1–31") }
+        if billingCycleDays <= 0 { issues.append("账期不对") }
         return issues
     }
 }
@@ -164,7 +174,10 @@ struct AlertIssue: Equatable {
 
 enum AlertEngine {
     /// 当前命中的告警；离线时只报离线，不叠加阈值噪音。
-    static func issues(server s: ServerNode, metrics m: Metrics) -> [AlertIssue] {
+    /// trafficUsageGB 是本账期已用流量（由调用方按历史基线算，见 TrafficQuota）；
+    /// 传 nil 时退回累计流量。不能直接拿开机累计量比月配额，跑久了必误报。
+    static func issues(server s: ServerNode, metrics m: Metrics,
+                       trafficUsageGB: Double? = nil) -> [AlertIssue] {
         guard s.alertsEnabled else { return [] }
         if !m.online { return [AlertIssue(key: "offline", message: "离线")] }
         var out: [AlertIssue] = []
@@ -178,8 +191,8 @@ enum AlertEngine {
         if s.latencyAlertMs > 0, let v = m.latencyMs, v > Double(s.latencyAlertMs) {
             out.append(.init(key: "latency", message: "延迟 \(Int(v)) ms"))
         }
-        if s.trafficQuotaGB > 0, let total = m.trafficTotal {
-            let usedGB = total / 1073741824
+        if s.trafficQuotaGB > 0, let usedGB = trafficUsageGB
+            ?? m.trafficTotal.map({ $0 / 1073741824 }) {
             if usedGB > s.trafficQuotaGB {
                 out.append(.init(key: "traffic",
                                  message: "流量超额 \(String(format: "%.1f", usedGB))/\(Int(s.trafficQuotaGB)) GB"))
@@ -190,8 +203,9 @@ enum AlertEngine {
         return out
     }
 
-    static func messages(server s: ServerNode, metrics m: Metrics) -> [String] {
-        issues(server: s, metrics: m).map(\.message)
+    static func messages(server s: ServerNode, metrics m: Metrics,
+                         trafficUsageGB: Double? = nil) -> [String] {
+        issues(server: s, metrics: m, trafficUsageGB: trafficUsageGB).map(\.message)
     }
 }
 
@@ -308,7 +322,11 @@ enum MetricsParser {
             !host.isEmpty && str($0, ["name", "host", "hostname", "ipv4", "ip"])
                 .localizedCaseInsensitiveContains(host)
         } ?? dicts.first ?? [:]
-        func n(_ keys: [String]) -> Double? { num(d, keys) }
+        func n(_ keys: [String]) -> Double? {
+            guard let v = num(d, keys), v.isFinite else { return nil }
+            return v
+        }
+        func nonNegative(_ keys: [String]) -> Double? { n(keys).map { max($0, 0) } }
         func percent(_ value: Double?) -> Double? {
             guard let value, value.isFinite else { return nil }
             // 自己的 Agent 返回的就是 0–100 百分比：0.8 是 0.8%，不能当比例放大成 80%。
@@ -345,6 +363,7 @@ enum MetricsParser {
             if values.count > 2 { load15 = values[2] }
         }
         if load1 == nil { load1 = n(["load"]) }
+        load1 = load1.map { max($0, 0) }; load5 = load5.map { max($0, 0) }; load15 = load15.map { max($0, 0) }
 
         let online: Bool
         if let b = d["online"] as? Bool { online = b }
@@ -356,18 +375,18 @@ enum MetricsParser {
         }
         return Metrics(online: online, cpu: cpu, memory: mem, disk: disk,
                        load1: load1, load5: load5, load15: load15,
-                       netIn: n(["net_in", "network_in", "netIn", "rx", "download", "in_speed", "down", "recv_speed"]),
-                       netOut: n(["net_out", "network_out", "netOut", "tx", "upload", "out_speed", "up", "send_speed"]),
-                       trafficIn: n(["traffic_in", "total_in", "net_total_in", "rx_total", "download_total", "totalDown", "traffic_down"]),
-                       trafficOut: n(["traffic_out", "total_out", "net_total_out", "tx_total", "upload_total", "totalUp", "traffic_up"]),
+                       netIn: nonNegative(["net_in", "network_in", "netIn", "rx", "download", "in_speed", "down", "recv_speed"]),
+                       netOut: nonNegative(["net_out", "network_out", "netOut", "tx", "upload", "out_speed", "up", "send_speed"]),
+                       trafficIn: nonNegative(["traffic_in", "total_in", "net_total_in", "rx_total", "download_total", "totalDown", "traffic_down"]),
+                       trafficOut: nonNegative(["traffic_out", "total_out", "net_total_out", "tx_total", "upload_total", "totalUp", "traffic_up"]),
                        swap: swap,
-                       processCount: n(["process_count", "processes", "process", "tcp", "connections"]),
-                       uptime: n(["uptime", "up_time"]),
+                       processCount: nonNegative(["process_count", "processes", "process", "tcp", "connections"]),
+                       uptime: nonNegative(["uptime", "up_time"]),
                        os: str(d, ["os", "platform", "system", "os_name"]),
                        message: str(d, ["message", "msg"]),
                        hostname: str(d, ["hostname", "host_name"]),
                        cpuModel: str(d, ["cpu_model", "cpuModel", "cpu_name", "processor"]),
-                       cpuCores: n(["cpu_cores", "cpuCores", "cores", "cpu_count"]),
+                       cpuCores: nonNegative(["cpu_cores", "cpuCores", "cores", "cpu_count"]),
                        kernel: str(d, ["kernel", "kernel_version"]),
                        arch: str(d, ["arch", "architecture", "machine"]),
                        virtualization: str(d, ["virtualization", "virt", "hypervisor"]),
@@ -378,10 +397,10 @@ enum MetricsParser {
                        diskTotal: n(["disk_total", "diskTotal"]),
                        swapUsed: n(["swap_used", "swapUsed"]),
                        swapTotal: n(["swap_total", "swapTotal"]),
-                       connections: n(["connections", "tcp_connections", "conn_count"]),
+                       connections: nonNegative(["connections", "tcp_connections", "conn_count"]),
                        cpuTemp: n(["cpu_temp", "cpuTemp"]),
                        gpuPercent: percent(n(["gpu_percent", "gpuPercent"])),
-                       dockerContainers: n(["docker_containers", "dockerContainers"]))
+                       dockerContainers: nonNegative(["docker_containers", "dockerContainers"]))
     }
 
     static func collect(_ o: Any) -> [[String: Any]] {
@@ -526,31 +545,76 @@ enum ProbeURL {
         try build(kind: s.kind, urlText: s.url, host: s.host)
     }
 
+    /// 把主机字段规范成 URL 里能用的 authority：IPv6 裸地址加方括号，
+    /// host:port 原样保留。含空格/斜杠/协议头的返回 nil。
+    static func authority(_ raw: String) -> String? {
+        let host = raw.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !host.contains(where: { $0.isWhitespace }),
+              !host.contains("/"), !host.contains("://") else { return nil }
+        if host.hasPrefix("[") {
+            guard host.contains("]") else { return nil }
+            return host
+        }
+        let colons = host.filter { $0 == ":" }.count
+        if colons >= 2 { return "[\(host)]" }  // 裸 IPv6
+        if colons == 1 {
+            let parts = host.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty,
+                  let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
+        }
+        return host
+    }
+
+    /// 主机字段去掉端口/方括号后的纯主机（TCP 探活、SSH 用）；
+    /// 填了整条 URL 或带路径的返回 nil。
+    static func hostOnly(_ raw: String) -> String? {
+        let host = raw.trimmingCharacters(in: .whitespaces)
+        guard let auth = authority(host) else { return nil }
+        if auth.hasPrefix("[") {
+            guard let end = auth.firstIndex(of: "]") else { return nil }
+            return String(auth[auth.index(after: auth.startIndex)..<end])
+        }
+        if let colon = auth.firstIndex(of: ":") {
+            return String(auth[..<colon])
+        }
+        return auth
+    }
+
     static func build(kind: ProbeKind, urlText: String, host: String) throws -> URL {
         var text = urlText.trimmingCharacters(in: .whitespaces)
         let cleanHost = host.trimmingCharacters(in: .whitespaces)
         if text.isEmpty {
             // 只填主机时：自建 Agent 按默认 9100/metrics 拼（自己的 agent 是明文 HTTP），
-            // HTTP 探活按 https 首页拼。
+            // HTTP 探活按 https 首页拼。主机自带端口时不再补 9100。
+            guard let auth = authority(cleanHost) else { throw URLError(.badURL) }
             if kind == .customJSON {
-                text = cleanHost.contains(":") ? "http://\(cleanHost)/metrics"
-                                               : "http://\(cleanHost):9100/metrics"
+                let hasPort = auth.hasPrefix("[")
+                    ? auth.contains("]:")
+                    : auth.contains(":")
+                text = hasPort ? "http://\(auth)/metrics" : "http://\(auth):9100/metrics"
             } else {
-                text = "https://\(cleanHost)"
+                text = "https://\(auth)"
             }
         }
         if !text.contains("://") {
             // 没写协议时自建 Agent 默认 http（agent 无 TLS，写 https 必失败），探活默认 https。
+            // 形如 [::1]:9100/metrics 或 example.com/metrics 的主机段先规范化（IPv6 加括号）。
+            let head = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
+            if let auth = authority(head), auth != head {
+                text = auth + String(text.dropFirst(head.count))
+            }
             text = (kind == .customJSON ? "http://" : "https://") + text
         }
         // 去尾斜杠只在没有 query 时做，避免把 ?token=abc/ 的值截掉。
         if !text.contains("?") {
             while text.hasSuffix("/") { text.removeLast() }
         }
-        guard let u = URL(string: text), u.host != nil else { throw URLError(.badURL) }
+        guard let u = URL(string: text), let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", u.host != nil else {
+            throw URLError(.badURL)
+        }
         return u
     }
-
 }
 
 // MARK: - 历史 CSV 导出
@@ -679,13 +743,12 @@ extension ServerNode {
         let cycle = billingCycleDays == 30 ? "月" : billingCycleDays == 365 ? "年" : "\(billingCycleDays)天"
         return "\(currency) \(String(format: "%.2f", price))/\(cycle)"
     }
-    /// 流量重置倒计时天数。
-    func daysToTrafficReset(now: Date = Date()) -> Int {
-        let cal = Calendar.current
-        let today = cal.component(.day, from: now)
-        if today < trafficResetDay { return trafficResetDay - today }
-        let range = cal.range(of: .day, in: .month, for: now)?.count ?? 30
-        return range - today + trafficResetDay
+    /// 流量重置倒计时天数。重置日超过当月天数时按当月最后一天算
+    /// （如每月 31 日重置，2 月在 28/29 日重置），不能算出不存在的日期。
+    func daysToTrafficReset(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let next = TrafficQuota.nextReset(resetDay: trafficResetDay, now: now, calendar: calendar)
+        return max(calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: next)).day ?? 0, 0)
     }
 }
 
@@ -830,5 +893,58 @@ enum UptimeCalculator {
         let daily = dailyOnline(points: points, days: days, now: now, calendar: calendar).compactMap { $0 }
         guard !daily.isEmpty else { return nil }
         return Double(daily.filter { $0 }.count) / Double(daily.count)
+    }
+}
+
+// MARK: - 流量账期（纯函数，可单测）
+
+enum TrafficQuota {
+    /// 某月重置日对应的日期（超过当月天数钳到月末），当天 00:00。
+    static func resetDate(resetDay: Int, year: Int, month: Int,
+                          calendar: Calendar = .current) -> Date {
+        var comps = DateComponents(year: year, month: month, day: 1)
+        let first = calendar.date(from: comps) ?? Date()
+        let daysInMonth = calendar.range(of: .day, in: .month, for: first)?.count ?? 30
+        comps.day = min(max(resetDay, 1), daysInMonth)
+        return calendar.date(from: comps) ?? first
+    }
+
+    /// 当前账期开始时刻（最近一次重置日 00:00）。
+    static func cycleStart(resetDay: Int, now: Date = Date(),
+                           calendar: Calendar = .current) -> Date {
+        let year = calendar.component(.year, from: now)
+        let month = calendar.component(.month, from: now)
+        let thisMonth = resetDate(resetDay: resetDay, year: year, month: month, calendar: calendar)
+        if now >= thisMonth { return thisMonth }
+        let prev = calendar.date(byAdding: .month, value: -1, to: thisMonth) ?? thisMonth
+        return resetDate(resetDay: resetDay, year: calendar.component(.year, from: prev),
+                         month: calendar.component(.month, from: prev), calendar: calendar)
+    }
+
+    static func nextReset(resetDay: Int, now: Date = Date(),
+                          calendar: Calendar = .current) -> Date {
+        let start = cycleStart(resetDay: resetDay, now: now, calendar: calendar)
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: start) ?? start
+        let candidate = resetDate(resetDay: resetDay,
+                                  year: calendar.component(.year, from: nextMonth),
+                                  month: calendar.component(.month, from: nextMonth),
+                                  calendar: calendar)
+        return candidate > now ? candidate : nextMonth
+    }
+
+    /// 本账期已用流量（字节）。Agent 报的是开机累计量，必须减掉账期开始时的
+    /// 基线（历史里账期开始前最后一个点）；没有基线返回 nil（数据不足，
+    /// 调用方不要拿累计量冒充本期用量）。计数器因重启变小则按当前累计量算。
+    static func cycleUsage(currentTotal: Double?, history: [HistoryPoint],
+                           resetDay: Int, now: Date = Date(),
+                           calendar: Calendar = .current) -> Double? {
+        guard let currentTotal, currentTotal.isFinite else { return nil }
+        let start = cycleStart(resetDay: resetDay, now: now, calendar: calendar)
+        let baseline = history.filter { $0.date <= start }
+            .max { $0.date < $1.date }
+        guard let baseline else { return nil }
+        let baseTotal = baseline.trafficIn + baseline.trafficOut
+        if currentTotal < baseTotal { return currentTotal }
+        return currentTotal - baseTotal
     }
 }

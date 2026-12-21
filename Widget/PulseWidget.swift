@@ -72,6 +72,8 @@ struct PulseWidgetView: View {
                 Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Pulse" : snap.siteName) : "Pulse 选中")
                     .font(.caption.bold()).lineLimit(1)
                 Spacer()
+                Text(snap.updatedAt.formatted(date: .omitted, time: .shortened))
+                    .font(.caption2).foregroundStyle(.secondary)
                 Text("\(online)/\(total)").font(.caption.bold())
             }
             if family == .systemSmall {

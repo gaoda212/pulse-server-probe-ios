@@ -46,6 +46,7 @@ struct HomeModel {
     var groups: [ServerGroup] = []
     var groupNames: [String] = []
     var onlineCount = 0
+    var knownCount = 0
     var avgCPU: Double?
     var avgMemory: Double?
     var avgDisk: Double?
@@ -77,6 +78,7 @@ struct HomeModel {
 
         let online = siteServers.compactMap { store.metrics[$0.id] }.filter(\.online)
         model.onlineCount = online.count
+        model.knownCount = siteServers.filter { store.metrics[$0.id] != nil }.count
         func avg(_ key: KeyPath<Metrics, Double?>) -> Double? {
             let values = online.compactMap { $0[keyPath: key] }
             return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
@@ -163,6 +165,8 @@ struct ContentView: View {
             EditView(server: newServer(), isNew: true) {
                 store.servers.append($0)
                 store.scheduleExpiryReminders()
+                store.requestNotificationAuthorization()
+                Task { await store.refresh() }
             }
         }
         .fullScreenCover(item: $editing) { server in
@@ -274,9 +278,10 @@ struct ContentView: View {
         } else if model.list.isEmpty {
             EmptyStateCard(
                 systemImage: "magnifyingglass",
-                title: "没搜到「\(debouncedQuery)」",
+                title: debouncedQuery.isEmpty ? "「\(groupFilter)」分组里没有服务器"
+                    : "没搜到「\(debouncedQuery)」",
                 message: "可按名称、主机、分组、地区、标签、URL、类型搜，多个词用空格分开。",
-                actionTitle: "清除搜索") { query = ""; debouncedQuery = "" }
+                actionTitle: "清除筛选") { query = ""; debouncedQuery = ""; groupFilter = "全部" }
         } else if viewMode == .grid {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
                                 GridItem(.flexible(), spacing: 12)], spacing: 12) {
@@ -336,7 +341,8 @@ struct ContentView: View {
         let metrics = store.metrics[server.id]
         return NavigationLink { DetailView(server: server) } label: {
             HStack(spacing: 8) {
-                Circle().fill(metrics?.online == true ? Color.green : Color.red)
+                Circle().fill(metrics == nil ? Color.gray
+                              : metrics?.online == true ? Color.green : Color.red)
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).bold().lineLimit(1)
@@ -410,7 +416,8 @@ struct ContentView: View {
             networkChart(model.networkPoints)
             HStack(spacing: 8) {
                 StatTile(title: "离线",
-                         value: "\(store.siteServers.count - model.onlineCount) 台").equatable()
+                         value: model.knownCount == 0 ? "—"
+                            : "\(model.knownCount - model.onlineCount) 台").equatable()
                 StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
                 StatTile(title: "累计流量", value: bytes(model.trafficTotal)).equatable()
                 StatTile(title: "即将到期", value: "\(model.expiringCount) 台").equatable()
@@ -544,6 +551,7 @@ struct DetailView: View {
     @State private var csvURL: URL?
     @State private var range: HistoryRange = .h1
     @State private var aggregation: ChartAggregation = .raw
+    @State private var editing = false
     let server: ServerNode
 
     var metrics: Metrics? { store.metrics[server.id] }
@@ -621,9 +629,42 @@ struct DetailView: View {
         }
         .pulsePage()
         .navigationTitle(live.name)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                PulseIconButton(systemImage: "pencil", label: "编辑服务器") { editing = true }
+            }
+        }
+        .fullScreenCover(isPresented: $editing) {
+            EditView(server: live, isNew: false) { value in
+                if let i = store.servers.firstIndex(where: { $0.id == value.id }) {
+                    store.servers[i] = value
+                }
+                store.scheduleExpiryReminders()
+                Task { await store.refresh() }
+            }
+        }
         .refreshable { await store.refresh() }
-        // CSV 只在进页面时生成一次；之前每次刷新都写一遍文件，滑动必卡。
-        .onAppear { csvURL = store.exportHistoryCSVFile(server: live) }
+        // CSV 随历史点数变化在后台重生成：只在进页面生成一次的话，
+        // 停留期间的新数据导不出去；同步写文件又会卡滑动。
+        .task(id: pointCount) {
+            let server = live
+            let history = store.history[server.id] ?? []
+            csvURL = await Task.detached(priority: .utility) {
+                guard !history.isEmpty else { return nil }
+                let stamp = ISO8601DateFormatter().string(from: Date())
+                    .replacingOccurrences(of: ":", with: "-")
+                let safe = server.name
+                    .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
+                    .joined(separator: "-")
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pulse-history-\(safe)-\(stamp).csv")
+                do {
+                    try HistoryCSV.make(rows: [(serverName: server.name, points: history)])
+                        .write(to: url, atomically: true, encoding: .utf8)
+                    return url
+                } catch { return nil }
+            }.value
+        }
     }
 
     var header: some View {
@@ -729,7 +770,7 @@ struct DetailView: View {
             InfoRow(label: "负载", value: [m?.load1, m?.load5, m?.load15]
                 .map { $0.map { String(format: "%.2f", $0) } ?? "—" }
                 .joined(separator: " / "))
-            InfoRow(label: "系统", value: m?.os.isEmpty == false ? m!.os : "—")
+            InfoRow(label: "系统", value: (m?.os.isEmpty == false ? m?.os : nil) ?? "—")
             if let m, !m.hostname.isEmpty { InfoRow(label: "主机名", value: m.hostname) }
             if let m, !m.cpuModel.isEmpty {
                 InfoRow(label: "CPU",
@@ -774,14 +815,19 @@ struct DetailView: View {
             InfoRow(label: "流量",
                     value: bytes(m?.trafficIn) + " ↓ / " + bytes(m?.trafficOut) + " ↑")
             if live.trafficQuotaGB > 0 {
+                let usage = TrafficQuota.cycleUsage(
+                    currentTotal: m?.trafficTotal,
+                    history: store.history[live.id] ?? [],
+                    resetDay: live.trafficResetDay)
                 InfoRow(label: "流量配额",
-                        value: "\(bytes(m?.trafficTotal)) / \(Int(live.trafficQuotaGB)) GB · 每月 \(live.trafficResetDay) 日重置")
+                        value: (usage.map { "本期 \(bytes($0))" } ?? "本期数据不足")
+                            + " / \(Int(live.trafficQuotaGB)) GB · 每月 \(live.trafficResetDay) 日重置")
             }
             InfoRow(label: "到期", value: expiryText(live) ?? "未设置")
             InfoRow(label: "Swap", value: pct(m?.swap))
             InfoRow(label: "进程数", value: m?.processCount.map { "\(Int($0))" } ?? "—")
             InfoRow(label: "延迟", value: m?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
-            InfoRow(label: "信息", value: m?.message.isEmpty == false ? m!.message : "—")
+            InfoRow(label: "信息", value: (m?.message.isEmpty == false ? m?.message : nil) ?? "—")
             InfoRow(label: "更新",
                     value: m?.updatedAt.formatted(date: .omitted, time: .standard) ?? "—")
         }
@@ -798,6 +844,8 @@ struct EditView: View {
     @State var server: ServerNode
     @State private var hasExpiry = false
     @State private var expiry = Date()
+    @State private var testing = false
+    @State private var testResult = ""
     let isNew: Bool
     let save: (ServerNode) -> Void
 
@@ -844,6 +892,25 @@ struct EditView: View {
                 } footer: {
                     Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
                 }
+                Section {
+                    Button(testing ? "测试中…" : "测试连接") {
+                        testing = true
+                        testResult = ""
+                        Task {
+                            let m = await ProbeClient.fetch(server)
+                            testResult = m.online
+                                ? "连接成功\(m.latencyMs.map { "，延迟 \(Int($0)) ms" } ?? "")\(m.cpu.map { "，CPU \(Int($0))%" } ?? "")"
+                                : "连接失败：\(m.message.isEmpty ? "离线" : m.message)"
+                            testing = false
+                        }
+                    }
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                    .disabled(testing || !server.validationIssues.isEmpty)
+                    if !testResult.isEmpty {
+                        Text(testResult).font(.footnote)
+                            .foregroundStyle(testResult.hasPrefix("连接成功") ? .green : .red)
+                    }
+                }
                 Section("SSH") {
                     TextField("用户名", text: $server.sshUser)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -856,10 +923,15 @@ struct EditView: View {
                         Stepper("提前 \(server.expiryRemindDays) 天提醒",
                                 value: $server.expiryRemindDays, in: 0...90)
                     }
-                    Stepper("流量配额 \(Int(server.trafficQuotaGB)) GB（0 不限）",
-                            value: $server.trafficQuotaGB, in: 0...100000, step: 100)
+                    HStack {
+                        Text("流量配额 GB（0 不限）")
+                        Spacer()
+                        TextField("0", value: $server.trafficQuotaGB, format: .number)
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                    }
                     Stepper("每月 \(server.trafficResetDay) 日重置",
-                            value: $server.trafficResetDay, in: 1...28)
+                            value: $server.trafficResetDay, in: 1...31)
                     HStack {
                         Text("续费价格")
                         TextField("0", value: $server.price, format: .number)
@@ -931,7 +1003,12 @@ struct AlertsView: View {
         // 当前问题 / 到期列表整页只算一次。
         let issues: [(server: ServerNode, messages: [String])] = store.servers.compactMap { server in
             guard let metrics = store.metrics[server.id] else { return nil }
-            let messages = AlertEngine.messages(server: server, metrics: metrics)
+            let usageGB = TrafficQuota.cycleUsage(
+                currentTotal: metrics.trafficTotal,
+                history: store.history[server.id] ?? [],
+                resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+            let messages = AlertEngine.messages(server: server, metrics: metrics,
+                                                trafficUsageGB: usageGB)
             return messages.isEmpty ? nil : (server: server, messages: messages)
         }
         let expiring = store.servers.filter { $0.daysToExpiry != nil }
@@ -1016,10 +1093,13 @@ struct AlertsView: View {
                     ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
                         if index > 0 { Divider().padding(.leading, 48) }
                         HStack(spacing: 12) {
-                            Image(systemName: store.metrics[server.id]?.online == true
-                                  ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(store.metrics[server.id]?.online == true
-                                                 ? .green : .red)
+                            Image(systemName: store.metrics[server.id] == nil
+                                  ? "questionmark.circle"
+                                  : store.metrics[server.id]?.online == true
+                                    ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(store.metrics[server.id] == nil ? .secondary
+                                                 : store.metrics[server.id]?.online == true
+                                                   ? .green : .red)
                                 .frame(width: 36, height: 36)
                                 .background(Color.primary.opacity(0.05),
                                             in: RoundedRectangle(cornerRadius: 10))
@@ -1154,6 +1234,7 @@ struct SettingsView: View {
 struct SitesSettingsView: View {
     @EnvironmentObject var store: ServerStore
     @State private var newSiteName = ""
+    @State private var deletingSite: Site?
 
     var body: some View {
         Form {
@@ -1176,7 +1257,8 @@ struct SitesSettingsView: View {
                     }
                     .swipeActions {
                         if store.sites.count > 1 {
-                            Button("删除", role: .destructive) { store.deleteSite(site) }
+                            // 删站点会连带删掉站内所有服务器，必须先确认。
+                            Button("删除", role: .destructive) { deletingSite = site }
                         }
                     }
                 }
@@ -1192,6 +1274,19 @@ struct SitesSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("站点")
+        .confirmationDialog("删除站点「\(deletingSite?.name ?? "")」？",
+                            isPresented: Binding(
+                                get: { deletingSite != nil },
+                                set: { if !$0 { deletingSite = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除站点和站内服务器", role: .destructive) {
+                if let deletingSite { store.deleteSite(deletingSite) }
+                deletingSite = nil
+            }
+            Button("取消", role: .cancel) { deletingSite = nil }
+        } message: {
+            Text("站内 \(deletingSite.map { site in store.servers.filter { $0.siteID == site.id }.count } ?? 0) 台服务器和它们的历史曲线会一起删掉，不能恢复。")
+        }
     }
 }
 
@@ -1245,6 +1340,9 @@ struct RefreshSettingsView: View {
                         value: $store.intervalSec, in: 3...300, step: 1)
                     .onChange(of: store.intervalSec) { _ in store.restartTimer() }
                 Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
+                    .onChange(of: store.backgroundAlerts) { on in
+                        if on { store.requestNotificationAuthorization() }
+                    }
                 Stepper("告警防抖：连续 \(store.alertConfirmCount) 次才通知",
                         value: $store.alertConfirmCount, in: 1...10)
             } footer: {
@@ -1433,6 +1531,14 @@ struct AboutSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .plainCard()
                 VStack(alignment: .leading, spacing: 10) {
+                    Text("版本").font(.headline)
+                    Text("Pulse \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")（\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")）")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(PulseLayout.cardPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .plainCard()
+                VStack(alignment: .leading, spacing: 10) {
                     Text("Agent 安装").font(.headline)
                     Text("安装命令在「更多 → 运维 → 状态页 / Agent」里可一键复制。")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -1469,8 +1575,9 @@ struct TerminalTabView: View {
                                 MenuRow(title: server.name,
                                         subtitle: server.sshCommand,
                                         systemImage: "terminal.fill",
-                                        trailing: store.metrics[server.id]?.online == true
-                                            ? "在线" : "离线")
+                                        trailing: store.metrics[server.id] == nil ? "未测"
+                                            : store.metrics[server.id]?.online == true
+                                              ? "在线" : "离线")
                             }
                             .buttonStyle(.plain)
                         }

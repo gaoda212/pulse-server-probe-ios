@@ -16,7 +16,8 @@ enum BackgroundRefresh {
                 if store.backgroundAlerts {
                     await store.refresh(background: true)
                 }
-                refreshTask.setTaskCompleted(success: true)
+                // 过期被取消时也要回报完成，否则系统会记一次未完成任务。
+                refreshTask.setTaskCompleted(success: !Task.isCancelled)
             }
             refreshTask.expirationHandler = { work.cancel() }
         }

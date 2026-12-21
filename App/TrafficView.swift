@@ -32,8 +32,11 @@ struct TrafficView: View {
         for row in model.rows {
             model.totalIn += row.metrics?.trafficIn ?? 0
             model.totalOut += row.metrics?.trafficOut ?? 0
-            model.rateIn += row.metrics?.netIn ?? 0
-            model.rateOut += row.metrics?.netOut ?? 0
+            // 实时速率只算在线的，离线台的旧速率不能冒充当前流量。
+            if row.metrics?.online == true {
+                model.rateIn += row.metrics?.netIn ?? 0
+                model.rateOut += row.metrics?.netOut ?? 0
+            }
         }
         return model
     }
@@ -55,7 +58,12 @@ struct TrafficView: View {
                                    message: "先去「指标」页添加服务器。")
                 } else {
                     SectionHeader(title: "每台服务器", trailing: "\(model.rows.count) 台")
-                    ForEach(model.rows) { row($0) }
+                    ForEach(model.rows) { item in
+                        NavigationLink { DetailView(server: item.server) } label: {
+                            row(item)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .padding(.horizontal, PulseLayout.page)
@@ -93,11 +101,18 @@ struct TrafficView: View {
     func row(_ row: Row) -> some View {
         let server = row.server
         let metrics = row.metrics
-        let total = metrics?.trafficTotal ?? 0
+        // 配额比的是本账期用量，不是开机累计量；没基线时 total 为 nil，
+        // 进度条不画、文字如实说数据不足。
+        let cycleTotal = TrafficQuota.cycleUsage(
+            currentTotal: metrics?.trafficTotal,
+            history: store.history[server.id] ?? [],
+            resetDay: server.trafficResetDay)
+        let total = cycleTotal ?? 0
         let quota = server.trafficQuotaGB * 1073741824
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Circle().fill(metrics?.online == true ? Color.green : Color.red)
+                Circle().fill(metrics == nil ? Color.gray
+                              : metrics?.online == true ? Color.green : Color.red)
                     .frame(width: 9, height: 9)
                 Text(server.name).font(.headline).lineLimit(1)
                 Spacer()
@@ -110,7 +125,7 @@ struct TrafficView: View {
                 Text("每月 \(server.trafficResetDay) 日重置 · 还有 \(server.daysToTrafficReset()) 天")
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
-            if quota > 0 {
+            if quota > 0, cycleTotal != nil {
                 VStack(alignment: .leading, spacing: 5) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
@@ -122,9 +137,12 @@ struct TrafficView: View {
                         }
                     }
                     .frame(height: 6)
-                    Text("已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(server.trafficQuotaGB)) GB · 剩余 \(bytes(max(quota - total, 0)))")
+                    Text("本期已用 \(String(format: "%.1f", total / 1073741824)) / \(Int(server.trafficQuotaGB)) GB · 剩余 \(bytes(max(quota - total, 0)))")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
+            } else if quota > 0 {
+                Text("配额 \(Int(server.trafficQuotaGB)) GB · 本期用量数据不足（需要账期开始前的历史基线）")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             if row.chartPoints.count >= 2 {
                 Chart(row.chartPoints) { point in

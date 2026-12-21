@@ -379,4 +379,92 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(UptimeCalculator.rate(points: points, now: now) ?? 0, 2.0 / 3.0, accuracy: 0.001)
         XCTAssertNil(UptimeCalculator.rate(points: [], now: now))
     }
+
+    // MARK: - IPv6 / URL / 排序 / 流量账期 / RSA 验签
+
+    func testIPv6AndHostPortURLs() throws {
+        var s = ServerNode(name: "v6")
+        s.host = "2001:db8::1"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString,
+                       "http://[2001:db8::1]:9100/metrics")
+        XCTAssertEqual(s.sshTarget, "2001:db8::1")
+        s.host = "[2001:db8::1]:9200"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString,
+                       "http://[2001:db8::1]:9200/metrics")
+        XCTAssertEqual(s.sshTarget, "2001:db8::1")
+        // 主机带 Agent 端口时 SSH 不能把端口当主机名
+        s.host = "1.2.3.4:9200"
+        XCTAssertEqual(s.sshTarget, "1.2.3.4")
+        XCTAssertEqual(ProbeURL.hostOnly("example.com:443"), "example.com")
+        XCTAssertNil(ProbeURL.hostOnly("example.com/path"))
+        XCTAssertNil(ProbeURL.authority("bad host"))
+        // 非 http(s) 协议存不进去
+        s.host = ""; s.url = "ftp://example.com/metrics"
+        XCTAssertFalse(s.validationIssues.isEmpty)
+        XCTAssertThrowsError(try ProbeClient.url(s))
+    }
+
+    func testSortOfflineLast() {
+        var a = ServerNode(name: "a"), b = ServerNode(name: "b")
+        a.host = "a.example.com"; b.host = "b.example.com"
+        // a 离线但留着旧的高 CPU/低延迟，不能排前面
+        let metrics: [UUID: Metrics] = [
+            a.id: Metrics(online: false, cpu: 99, latencyMs: 1),
+            b.id: Metrics(online: true, cpu: 10, latencyMs: 300),
+        ]
+        XCTAssertEqual(ServerSort.cpu.sorted([a, b], metrics: metrics).first?.name, "b")
+        XCTAssertEqual(ServerSort.latency.sorted([a, b], metrics: metrics).first?.name, "b")
+    }
+
+    func testTrafficQuotaCycle() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12))!
+        }
+        // 每月 1 日重置：3 月 15 日的账期从 3 月 1 日开始
+        let now = date(2026, 3, 15)
+        XCTAssertEqual(TrafficQuota.cycleStart(resetDay: 1, now: now, calendar: cal),
+                       cal.startOfDay(for: date(2026, 3, 1)))
+        // 每月 31 日重置：2 月钳到 28 日（2026 非闰年）
+        XCTAssertEqual(TrafficQuota.cycleStart(resetDay: 31, now: date(2026, 3, 15),
+                                               calendar: cal),
+                       cal.startOfDay(for: date(2026, 2, 28)))
+        let baseline = HistoryPoint(cpu: 0, memory: 0, netIn: 0, netOut: 0,
+                                    trafficIn: 600, trafficOut: 400,
+                                    date: date(2026, 2, 27))
+        // 本期用量 = 当前累计 - 账期开始前基线
+        XCTAssertEqual(TrafficQuota.cycleUsage(currentTotal: 1500, history: [baseline],
+                                               resetDay: 1, now: now, calendar: cal), 500)
+        // 没有基线返回 nil，不拿累计量冒充本期用量
+        XCTAssertNil(TrafficQuota.cycleUsage(currentTotal: 1500, history: [],
+                                             resetDay: 1, now: now, calendar: cal))
+        // 重启后计数器变小：按当前累计量算
+        XCTAssertEqual(TrafficQuota.cycleUsage(currentTotal: 200, history: [baseline],
+                                               resetDay: 1, now: now, calendar: cal), 200)
+        var server = ServerNode(name: "vps")
+        server.trafficResetDay = 31
+        XCTAssertEqual(server.daysToTrafficReset(now: date(2026, 2, 27), calendar: cal), 1)
+    }
+
+    func testRSAHostSignatureVerify() {
+        // 测试向量：openssl 生成的 RSA-2048 密钥对 rsa-sha2-256 签名
+        let blob = Data(base64Encoded: "AAAAB3NzaC1yc2EAAAADAQABAAABAQCpEPY9Sbg4ySjn8zuUQnswoShkpvEq1y7RAyiZkWNgXzfp3c5jEdViim+Bha/BoFYBHyXMxsdWOo94dudAZuvDMZJ6IGGiLpHd3Ab9x0sLOzu6gy3BxQkIGnyy+m8NXmQZoIeYlPWu6xJ6pRHmeXem0FnKSxBM8wBwle+auCesR08RhSEM6GaJvklbg4DsQJBVKEmu0BiXsXrm6hfRBDh/HqT0FLxjsa43zWMdmlVprcmlOzI41FyoKbOtZzK3uHNtWR7XU7/G3bXeTQW/CRD1Iw8xj/z8mCpJGTD4GMfeiNToLA9oKe4jLbhqzMtmZnUB20oWkK+0NVK6w+/p9CMD")!
+        let signature = Data(base64Encoded: "m2OXikjGPPqHqoKIIOg48tc4Y+LHnEh8Yge9xjkZEdchFLZTZSgC++j7hQ2kZcnh4iR3D6KnnX+GQfDG71S1/tNQNrsXvDmFz+1GURIvmrwAEoiVF/Vf0w7bSZjFnp+FP6zz04nI6/bG6U3/YukDs8K4OozYRIRdUbHr/siJmd65dmEp+BTxVx7SKDaRtSu7ed6wDdwaJWpjAlNm+MQRsz3znsxOCXRLQO+7304XOqH2nSf9aX8wcJMclcoyjdi/XMMvVaiMXFf41dReiK4leaoyqs+7xHqiJFkrZvTeZYFicWiokcgtysJzkpxgXS8CD6RDXAp9Kvc8T7/XItDUuA==")!
+        let message = Data(base64Encoded: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")!
+        XCTAssertTrue(SSHRSAVerify.verify(hostKeyBlob: blob,
+                                          signatureAlgorithm: "rsa-sha2-256",
+                                          signature: signature, message: message))
+        // 篡改消息/签名必须验不过（只固定指纹挡不住冒充，验签才行）
+        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
+                                           signatureAlgorithm: "rsa-sha2-256",
+                                           signature: signature, message: Data([0])))
+        var bad = signature; bad[0] ^= 0xff
+        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
+                                           signatureAlgorithm: "rsa-sha2-256",
+                                           signature: bad, message: message))
+        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
+                                           signatureAlgorithm: "rsa-sha2-512",
+                                           signature: signature, message: message))
+    }
 }

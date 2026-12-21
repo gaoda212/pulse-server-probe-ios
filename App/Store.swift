@@ -27,6 +27,7 @@ import WidgetKit
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
+    private static let historyQueue = DispatchQueue(label: "pulse.history.save")
     private var timer: Timer?
     private var alerted: Set<String> = [] {
         didSet { UserDefaults.standard.set(Array(alerted), forKey: "alertedKeys") }
@@ -72,9 +73,21 @@ import WidgetKit
         let liveIDs = Set(servers.map(\.id))
         history = history.filter { liveIDs.contains($0.key) }
             .mapValues { HistoryPolicy.prune($0) }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        // 没添加服务器前不弹通知授权框；有服务器（或用户打开后台巡检）时才请求。
+        if !servers.isEmpty { requestNotificationAuthorization() }
         restartTimer()
         scheduleExpiryReminders()
+    }
+
+    func requestNotificationAuthorization() {
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    /// 回到前台时数据已过期就立刻刷，不等下一个定时周期。
+    func refreshIfStale() async {
+        guard let last = lastRefreshAt else { await refresh(); return }
+        if Date().timeIntervalSince(last) >= max(intervalSec, 3) { await refresh() }
     }
 
     var currentSite: Site? { sites.first { $0.id == currentSiteID } ?? sites.first }
@@ -107,6 +120,8 @@ import WidgetKit
             UNUserNotificationCenter.current()
                 .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
         }
+        let removedIDs = Set(servers.filter { $0.siteID == site.id }.map(\.id.uuidString))
+        alerted = alerted.filter { key in !removedIDs.contains { key.contains($0) } }
         servers.removeAll { $0.siteID == site.id }
         sites.removeAll { $0.id == site.id }
         if currentSiteID == site.id { currentSiteID = sites.first?.id }
@@ -144,6 +159,9 @@ import WidgetKit
         var historyChanged = false
         for server in targets {
             guard let result = results[server.id] else { continue }
+            // 刷新期间被编辑/删除的服务器丢弃本轮结果，避免旧配置的指标
+            // 盖掉新配置、或给已删服务器发告警。
+            guard servers.first(where: { $0.id == server.id }) == server else { continue }
             newMetrics[server.id] = result
             // 离线不写零点，避免曲线被拉到 0 误导。
             // 历史最多 15 秒写一个点：高频刷新时不然点数暴涨，
@@ -161,19 +179,30 @@ import WidgetKit
                     historyChanged = true
                 }
             }
-            checkAlert(server, result)
+            let usageGB = TrafficQuota.cycleUsage(
+                currentTotal: result.trafficTotal,
+                history: newHistory[server.id] ?? [],
+                resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+            checkAlert(server, result, trafficUsageGB: usageGB)
         }
         let liveIDs = Set(servers.map(\.id))
         metrics = newMetrics.filter { liveIDs.contains($0.key) }
         history = newHistory.filter { liveIDs.contains($0.key) }
-        if historyChanged, let data = try? JSONEncoder().encode(history) {
-            UserDefaults.standard.set(data, forKey: "history")
+        if historyChanged {
+            // 整份历史 JSON 编码可能不小，放后台串行队列，别堵主线程滑动。
+            let snapshot = history
+            Self.historyQueue.async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    UserDefaults.standard.set(data, forKey: "history")
+                }
+            }
         }
         lastRefreshAt = Date()
         checkExpiry()
         publishSnapshot()
     }
 
+    private var lastPublished: PulseSnapshot?
     func publishSnapshot() {
         func widget(_ s: ServerNode) -> WidgetServer {
             WidgetServer(id: s.id.uuidString, name: s.name,
@@ -181,9 +210,22 @@ import WidgetKit
                          cpu: metrics[s.id]?.cpu, memory: metrics[s.id]?.memory,
                          disk: metrics[s.id]?.disk, daysToExpiry: s.daysToExpiry)
         }
-        PulseSnapshot(updatedAt: Date(), siteName: currentSite?.name ?? "",
+        let snapshot = PulseSnapshot(updatedAt: Date(), siteName: currentSite?.name ?? "",
                       onlineCount: onlineCount, totalCount: siteServers.count,
-                      servers: siteServers.map(widget), allServers: servers.map(widget)).save()
+                      servers: siteServers.map(widget), allServers: servers.map(widget))
+        // 内容没变（只差时间）就不重写快照、不刷小组件时间线：
+        // 每轮刷新都 reload 会很快耗尽小组件刷新预算，之后反而刷不动。
+        if let last = lastPublished,
+           last.siteName == snapshot.siteName,
+           last.onlineCount == snapshot.onlineCount,
+           last.totalCount == snapshot.totalCount,
+           last.servers == snapshot.servers,
+           last.allServers == snapshot.allServers,
+           Date().timeIntervalSince(last.updatedAt) < 900 {
+            return
+        }
+        lastPublished = snapshot
+        snapshot.save()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -203,13 +245,13 @@ import WidgetKit
         OpsNotifier.send(title: title, body: body)
     }
 
-    func checkAlert(_ s: ServerNode, _ m: Metrics) {
+    func checkAlert(_ s: ServerNode, _ m: Metrics, trafficUsageGB: Double? = nil) {
         guard s.alertsEnabled else {
             if debouncers[s.id] != nil { debouncers[s.id] = nil }
             return
         }
         var debouncer = debouncers[s.id] ?? AlertDebouncer()
-        let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m),
+        let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m, trafficUsageGB: trafficUsageGB),
                                        confirmCount: alertConfirmCount)
         debouncers[s.id] = debouncer
         if !events.triggered.isEmpty {
@@ -270,7 +312,9 @@ import WidgetKit
             guard !backup.servers.isEmpty || !backup.sites.isEmpty else {
                 return "备份里没有站点或服务器，未导入"
             }
-            let merged = backup.merged(into: sites, servers: servers)
+            var cleaned = backup
+            cleaned.servers = backup.servers.map(Self.sanitized)
+            let merged = cleaned.merged(into: sites, servers: servers)
             sites = merged.sites
             servers = merged.servers
             if let interval = backup.intervalSec, interval >= 1 {
@@ -287,6 +331,29 @@ import WidgetKit
         }
     }
 
+    /// 导入的配置可能来自旧版本/手改 JSON：端口、阈值、配额等钳回合法范围，
+    /// 避免 Stepper 拿到越界值、告警阈值变成负数之类的问题。
+    static func sanitized(_ server: ServerNode) -> ServerNode {
+        var s = server
+        s.name = s.name.trimmingCharacters(in: .whitespaces)
+        if s.name.isEmpty { s.name = "未命名服务器" }
+        s.port = min(max(s.port, 1), 65535)
+        s.sshPort = min(max(s.sshPort, 1), 65535)
+        s.cpuAlert = min(max(s.cpuAlert, 1), 100)
+        s.memAlert = min(max(s.memAlert, 1), 100)
+        s.diskAlert = min(max(s.diskAlert, 1), 100)
+        s.swapAlert = min(max(s.swapAlert, 0), 100)
+        s.loadAlert = max(s.loadAlert, 0)
+        s.latencyAlertMs = max(s.latencyAlertMs, 0)
+        s.trafficQuotaGB = s.trafficQuotaGB.isFinite ? max(s.trafficQuotaGB, 0) : 0
+        s.trafficResetDay = min(max(s.trafficResetDay, 1), 31)
+        s.price = s.price.isFinite ? max(s.price, 0) : 0
+        s.billingCycleDays = s.billingCycleDays > 0 ? s.billingCycleDays : 30
+        s.expiryRemindDays = min(max(s.expiryRemindDays, 0), 365)
+        if s.sshAuthMethod != "key" { s.sshAuthMethod = "password" }
+        return s
+    }
+
     /// 历史 CSV 写到临时文件供分享面板导出；没历史返回 nil。
     /// 传 server 只导一台，不传导全部。
     func exportHistoryCSVFile(server: ServerNode? = nil) -> URL? {
@@ -295,7 +362,12 @@ import WidgetKit
         guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
         let stamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "-")
-        let name = server.map { "pulse-history-\($0.name)-\(stamp).csv" }
+        // 服务器名可能带 / : 等字符，直接拼文件名会写到不存在的目录而失败。
+        let safeName = server.map {
+            $0.name.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
+                .joined(separator: "-")
+        }
+        let name = safeName.map { "pulse-history-\($0)-\(stamp).csv" }
             ?? "pulse-history-all-\(stamp).csv"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {

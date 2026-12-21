@@ -36,6 +36,11 @@ struct ScheduledCommand: Codable, Identifiable {
     @Published var running = false
     private var timer: Timer?
     private var ticking = false
+    /// App 级常驻后由 PulseApp 注入，定时命令到期自动执行不用等打开运维页。
+    var serverProvider: (() -> [ServerNode])?
+    private var runningPings: Set<UUID> = []
+    private var runningCommands: Set<UUID> = []
+    deinit { timer?.invalidate() }
     init() {
         if let d = UserDefaults.standard.data(forKey: "pingTasks"),
            let v = try? JSONDecoder().decode([PingTask].self, from: d) { pingTasks = v }
@@ -58,9 +63,15 @@ struct ScheduledCommand: Codable, Identifiable {
                 await runPing(task.id)
             }
         }
+        if let servers = serverProvider?() {
+            await runDueCommands(servers: servers)
+        }
     }
     func runPing(_ id: UUID) async {
-        guard let i = pingTasks.firstIndex(where: { $0.id == id }) else { return }
+        guard !runningPings.contains(id),
+              let i = pingTasks.firstIndex(where: { $0.id == id }) else { return }
+        runningPings.insert(id)
+        defer { runningPings.remove(id) }
         let task = pingTasks[i]
         let ms = await PingRunner.measure(task)
         guard let j = pingTasks.firstIndex(where: { $0.id == id }) else { return }
@@ -71,7 +82,7 @@ struct ScheduledCommand: Codable, Identifiable {
         running = true; defer { running = false }
         for t in pingTasks where t.enabled { await runPing(t.id) }
     }
-    /// 到期命令自动执行（打开运维页时调用）。失败不记 lastRun，下次还会重试，
+    /// 到期命令自动执行（App 打开期间定时检查）。失败不记 lastRun，下次还会重试，
     /// 不能一次网络抖动就等满一个周期。
     func runDueCommands(servers: [ServerNode]) async {
         for cmd in commands where cmd.due {
@@ -79,8 +90,11 @@ struct ScheduledCommand: Codable, Identifiable {
         }
     }
     func runCommand(_ id: UUID, servers: [ServerNode]) async {
-        guard let i = commands.firstIndex(where: { $0.id == id }),
+        guard !runningCommands.contains(id),
+              let i = commands.firstIndex(where: { $0.id == id }),
               let server = servers.first(where: { $0.id == commands[i].serverID }) else { return }
+        runningCommands.insert(id)
+        defer { runningCommands.remove(id) }
         do {
             let out = try await RemoteExec.run(server: server, command: commands[i].command)
             guard let j = commands.firstIndex(where: { $0.id == id }) else { return }
@@ -98,13 +112,20 @@ enum PingRunner {
         let start = Date()
         switch task.kind {
         case .http:
-            var urlText = task.target
+            var urlText = task.target.trimmingCharacters(in: .whitespaces)
             if !urlText.contains("://") { urlText = "https://" + urlText }
-            guard let url = URL(string: urlText) else { return nil }
+            guard let url = URL(string: urlText),
+                  url.scheme == "http" || url.scheme == "https" else { return nil }
             var req = URLRequest(url: url); req.timeoutInterval = 10; req.httpMethod = "GET"
-            do { _ = try await URLSession.shared.data(for: req) } catch { return nil }
+            do {
+                let (_, resp) = try await URLSession.shared.data(for: req)
+                // 4xx/5xx 算丢包，不能把报错页当测通。
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if !(200..<400).contains(code) { return nil }
+            } catch { return nil }
         case .tcp:
-            let ok = await tcpConnect(host: task.target, port: task.port)
+            let ok = await tcpConnect(host: ProbeURL.hostOnly(task.target) ?? task.target,
+                                      port: task.port)
             if !ok { return nil }
         case .dns:
             let ok = await dnsQuery(server: task.target)
@@ -143,7 +164,9 @@ enum PingRunner {
         packet.append(contentsOf: [0, 0, 1, 0, 1])
         return await withCheckedContinuation { cont in
             let box = OnceBox()
-            let conn = NWConnection(host: NWEndpoint.Host(server), port: 53, using: .udp)
+            let conn = NWConnection(host: NWEndpoint.Host(
+                ProbeURL.hostOnly(server) ?? server.trimmingCharacters(in: .whitespaces)),
+                port: 53, using: .udp)
             conn.stateUpdateHandler = { state in
                 if case .ready = state {
                     conn.send(content: Data(packet), completion: .contentProcessed { _ in })
@@ -206,8 +229,10 @@ enum OpsNotifier {
         }
         let bark = secret("notifyBark")
         if !bark.isEmpty {
-            let t = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
-            let b = body.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? body
+            // urlPathAllowed 放行 / ? 会把标题里的斜杠变成路径分隔，必须收紧。
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            let t = title.addingPercentEncoding(withAllowedCharacters: allowed) ?? title
+            let b = body.addingPercentEncoding(withAllowedCharacters: allowed) ?? body
             if let url = URL(string: bark.hasSuffix("/") ? bark + "\(t)/\(b)" : bark + "/\(t)/\(b)") {
                 URLSession.shared.dataTask(with: url).resume()
             }
@@ -245,7 +270,7 @@ struct RemoteEntry: Identifiable {
 
 struct OpsView: View {
     @EnvironmentObject var store: ServerStore
-    @StateObject private var ops = OpsStore()
+    @EnvironmentObject var ops: OpsStore
     var body: some View {
         ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
@@ -271,20 +296,7 @@ struct OpsView: View {
 
                 SectionHeader(title: "远程运维（SSH）")
                 VStack(spacing: 0) {
-                    NavigationLink { RemoteFilesView() } label: {
-                        MenuRow(title: "文件",
-                                subtitle: "远程文件浏览与编辑",
-                                systemImage: "folder")
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
-                    NavigationLink { DockerView() } label: {
-                        MenuRow(title: "容器",
-                                subtitle: "Docker 容器列表与资源占用",
-                                systemImage: "shippingbox")
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    // 文件/容器在底部 Tab 已有一级入口，这里不重复放，避免菜单分级混乱。
                     NavigationLink { ScheduledCommandsView(ops: ops) } label: {
                         MenuRow(title: "定时命令",
                                 subtitle: "远程命令手动 / 到期自动执行",
@@ -451,7 +463,11 @@ struct PingEditView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button("添加延迟任务") { onSave(task); dismiss() }
+                Button("添加延迟任务") {
+                    task.target = task.target.trimmingCharacters(in: .whitespaces)
+                    task.name = task.name.trimmingCharacters(in: .whitespaces)
+                    onSave(task); dismiss()
+                }
                     .buttonStyle(PulsePrimaryButtonStyle())
                     .disabled(task.target.trimmingCharacters(in: .whitespaces).isEmpty)
                     .padding(.horizontal, PulseLayout.page)
@@ -478,6 +494,13 @@ struct PingDetailView: View {
                     LabeledContent("样本", value: "\(task.history.count)")
                     Button("立即测一次") { Task { await ops.runPing(taskID) } }
                         .frame(minHeight: PulseLayout.iconButtonSize)
+                    Toggle("启用定时测量", isOn: Binding(
+                        get: { task.enabled },
+                        set: { value in
+                            if let i = ops.pingTasks.firstIndex(where: { $0.id == taskID }) {
+                                ops.pingTasks[i].enabled = value
+                            }
+                        }))
                 }
                 Section("延迟曲线") {
                     Chart(chartPoints) { p in
@@ -617,7 +640,7 @@ struct RemoteFilesView: View {
                             .foregroundStyle(e.isDir ? .blue : .secondary)
                         VStack(alignment: .leading) {
                             Text(e.name).foregroundStyle(.primary)
-                            Text(e.isDir ? e.modified : "\(e.size) B · \(e.modified)")
+                            Text(e.isDir ? e.modified : "\(bytes(Double(e.size))) · \(e.modified)")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -634,6 +657,13 @@ struct RemoteFilesView: View {
         }
         .pulsePage()
         .navigationTitle("文件")
+        .onChange(of: serverID) { _ in
+            // 切服务器必须清掉上一台的目录列表，否则会拿旧列表在新服务器上删文件。
+            entries = []
+            path = "/"
+            status = "选服务器后点刷新"
+            editingFile = nil
+        }
         .confirmationDialog("删除 \(deletingEntry?.name ?? "")？", isPresented: Binding(
             get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }
         ), titleVisibility: .visible) {
@@ -673,7 +703,7 @@ struct RemoteFilesView: View {
         busy = true; defer { busy = false }
         // 排除 . 和 ..（.. 能点进去还能删，后果是删上级目录）；stat 先 GNU 后 BSD，
         // 不能写成 stat|cut || fallback，管道退出码是 cut 的，fallback 永远不走。
-        let cmd = "cd \(RemoteExec.shellQuote(path)) && for f in .* *; do [ -e \"$f\" ] || continue; [ \"$f\" = . ] && continue; [ \"$f\" = .. ] && continue; if [ -d \"$f\" ]; then t=d; else t=f; fi; sz=$(stat -c%s \"$f\" 2>/dev/null || stat -f%z \"$f\" 2>/dev/null); mt=$(stat -c%y \"$f\" 2>/dev/null); [ -n \"$mt\" ] || mt=$(stat -f%Sm \"$f\" 2>/dev/null); mt=$(printf %s \"$mt\" | cut -c1-16); printf '%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$sz\" \"$mt\" \"$f\"; done"
+        let cmd = "cd \(RemoteExec.shellQuote(path)) && for f in .* *; do [ -e \"$f\" ] || continue; [ \"$f\" = . ] && continue; [ \"$f\" = .. ] && continue; if [ -d \"$f\" ]; then t=d; else t=f; fi; sz=$(stat -c%s -- \"$f\" 2>/dev/null || stat -f%z -- \"$f\" 2>/dev/null); mt=$(stat -c%y -- \"$f\" 2>/dev/null); [ -n \"$mt\" ] || mt=$(stat -f%Sm -- \"$f\" 2>/dev/null); mt=$(printf %s \"$mt\" | cut -c1-16); printf '%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$sz\" \"$mt\" \"$f\"; done"
         do {
             let out = try await RemoteExec.run(server: server, command: cmd)
             entries = RemoteEntry.parse(out)
@@ -681,7 +711,7 @@ struct RemoteFilesView: View {
         } catch { status = "失败：\(error.localizedDescription)（先在详情 SSH 页存密码/密钥）" }
     }
     func openFile(_ entry: RemoteEntry) async {
-        guard let server else { return }
+        guard let server, !busy else { return }
         // 超过 256KB 只读前段再保存会把文件截断，直接拒绝编辑。
         guard entry.size <= 262144 else {
             status = "\(entry.name) 有 \(entry.size) 字节，超过 256KB 不在 App 里编辑，避免保存时截断"
@@ -690,13 +720,20 @@ struct RemoteFilesView: View {
         busy = true; defer { busy = false }
         let full = path.hasSuffix("/") ? path + entry.name : path + "/" + entry.name
         do {
-            fileText = try await RemoteExec.run(server: server,
+            let text = try await RemoteExec.run(server: server,
                 command: "head -c 262144 \(RemoteExec.shellQuote(full))")
+            // 二进制/非 UTF-8 文件解码会丢字节，编辑保存必然写坏，直接拒绝。
+            guard !text.contains("\u{FFFD}"), !text.contains("\u{0}") else {
+                status = "\(entry.name) 不是纯文本文件，不在 App 里编辑，避免保存时写坏"
+                return
+            }
+            fileText = text
             editingFile = full
         } catch { status = "打开失败：\(error.localizedDescription)" }
     }
     func saveFile() async {
-        guard let server, let full = editingFile else { return }
+        guard let server, let full = editingFile, !busy else { return }
+        busy = true; defer { busy = false }
         do {
             // 内容走 SSH 通道 stdin 分片发送，不拼进命令（大文件 base64 拼命令会撑爆 SSH 包）。
             _ = try await RemoteExec.run(server: server,
@@ -706,17 +743,33 @@ struct RemoteFilesView: View {
         } catch { status = "保存失败：\(error.localizedDescription)" }
     }
     func remove(_ e: RemoteEntry) async {
-        guard let server else { return }
+        guard let server, !busy else { return }
+        busy = true
         let full = path.hasSuffix("/") ? path + e.name : path + "/" + e.name
-        _ = try? await RemoteExec.run(server: server, command: "rm -rf \(RemoteExec.shellQuote(full))")
-        await load()
+        do {
+            _ = try await RemoteExec.run(server: server,
+                command: "rm -rf -- \(RemoteExec.shellQuote(full))")
+            busy = false
+            await load()
+        } catch {
+            busy = false
+            status = "删除失败：\(error.localizedDescription)"
+        }
     }
     func mkdir() async {
-        guard let server else { return }
+        guard let server, !busy else { return }
+        busy = true
         let name = "pulse-\(Int(Date().timeIntervalSince1970))"
-        _ = try? await RemoteExec.run(server: server,
-            command: "mkdir -p \(RemoteExec.shellQuote(path + "/" + name))")
-        await load()
+        do {
+            _ = try await RemoteExec.run(server: server,
+                command: "mkdir -p -- \(RemoteExec.shellQuote(path + "/" + name))")
+            busy = false
+            await load()
+            status = "已新建文件夹 \(name)"
+        } catch {
+            busy = false
+            status = "新建失败：\(error.localizedDescription)"
+        }
     }
 }
 
@@ -726,34 +779,115 @@ struct DockerView: View {
     @EnvironmentObject var store: ServerStore
     @State private var serverID: UUID?
     @State private var output = "选服务器后点「容器列表」或「资源占用」"
+    @State private var containers: [Container] = []
     @State private var busy = false
+    @State private var confirming: (container: Container, action: String)?
     var server: ServerNode? { store.servers.first { $0.id == serverID } ?? store.servers.first }
+
+    struct Container: Identifiable {
+        var name: String; var status: String; var image: String
+        var id: String { name }
+        var running: Bool { status.hasPrefix("Up") }
+    }
+
     var body: some View {
         List {
             Picker("服务器", selection: Binding(get: { server?.id }, set: { serverID = $0 })) {
                 ForEach(store.servers) { Text($0.name).tag(Optional($0.id)) }
             }
             HStack(spacing: 12) {
-                Button("容器列表") { Task { await run("docker ps -a --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Ports}}'") } }
+                Button("容器列表") { Task { await loadContainers() } }
                     .buttonStyle(PulseSecondaryButtonStyle())
                 Button("资源占用") { Task { await run("docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}'") } }
                     .buttonStyle(PulseSecondaryButtonStyle())
             }
             .disabled(busy || server == nil)
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            if !containers.isEmpty {
+                Section("容器") {
+                    ForEach(containers) { container in
+                        HStack(spacing: 10) {
+                            Circle().fill(container.running ? Color.green : Color.red)
+                                .frame(width: 9, height: 9)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(container.name).bold().lineLimit(1)
+                                Text("\(container.status) · \(container.image)")
+                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Menu {
+                                Button("查看日志") {
+                                    Task { await run("docker logs --tail 100 \(RemoteExec.shellQuote(container.name)) 2>&1") }
+                                }
+                                Button(container.running ? "重启" : "启动") {
+                                    confirming = (container, container.running ? "restart" : "start")
+                                }
+                                if container.running {
+                                    Button("停止", role: .destructive) {
+                                        confirming = (container, "stop")
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .frame(width: PulseLayout.iconButtonSize,
+                                           height: PulseLayout.iconButtonSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("\(container.name) 操作")
+                        }
+                        .frame(minHeight: PulseLayout.menuRowHeight)
+                    }
+                }
+            }
             Section("输出") {
                 Text(output).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            }
-            Section("快捷操作") {
-                Text("重启/停止/日志：到「运维 → 定时命令」新建命令，如 docker restart 容器名、docker logs --tail 100 容器名。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .pulsePage()
         .navigationTitle("容器")
+        .onChange(of: serverID) { _ in
+            containers = []
+            output = "选服务器后点「容器列表」或「资源占用」"
+        }
+        .confirmationDialog(
+            "\(confirming?.action == "stop" ? "停止" : confirming?.action == "restart" ? "重启" : "启动")容器 \(confirming?.container.name ?? "")？",
+            isPresented: Binding(get: { confirming != nil },
+                                 set: { if !$0 { confirming = nil } }),
+            titleVisibility: .visible) {
+            Button("确认", role: confirming?.action == "stop" ? .destructive : nil) {
+                if let confirming {
+                    Task {
+                        await run("docker \(confirming.action) \(RemoteExec.shellQuote(confirming.container.name))")
+                        await loadContainers()
+                    }
+                }
+                confirming = nil
+            }
+            Button("取消", role: .cancel) { confirming = nil }
+        }
     }
+
+    func loadContainers() async {
+        guard let server, !busy else { return }
+        busy = true; defer { busy = false }
+        do {
+            let out = try await RemoteExec.run(
+                server: server,
+                command: "docker ps -a --format '{{.Names}}\\t{{.Status}}\\t{{.Image}}'")
+            containers = out.split(separator: "\n").compactMap { line in
+                let parts = line.split(separator: "\t", maxSplits: 2).map(String.init)
+                guard parts.count == 3 else { return nil }
+                return Container(name: parts[0], status: parts[1], image: parts[2])
+            }
+            output = containers.isEmpty ? "没有容器" : "\(containers.count) 个容器"
+        } catch {
+            containers = []
+            output = "失败：\(error.localizedDescription)"
+        }
+    }
+
     func run(_ cmd: String) async {
-        guard let server else { return }
+        guard let server, !busy else { return }
         busy = true; defer { busy = false }
         do { output = try await RemoteExec.run(server: server, command: cmd) }
         catch { output = "失败：\(error.localizedDescription)" }
@@ -780,8 +914,20 @@ struct ScheduledCommandsView: View {
                                         in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
                             .contentShape(Rectangle())
                     }
-                    Text("\(store.servers.first { $0.id == cmd.serverID }?.name ?? "未选服务器") · 每 \(cmd.intervalHours, specifier: "%.0f") 小时\(cmd.due ? " · 已到期" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text("\(store.servers.first { $0.id == cmd.serverID }?.name ?? "未选服务器") · 每 \(cmd.intervalHours, specifier: "%.0f") 小时\(cmd.due ? " · 已到期" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Toggle("自动执行", isOn: Binding(
+                            get: { cmd.enabled },
+                            set: { value in
+                                if let i = ops.commands.firstIndex(where: { $0.id == cmd.id }) {
+                                    ops.commands[i].enabled = value
+                                }
+                            }))
+                            .labelsHidden()
+                            .accessibilityLabel("自动执行")
+                    }
                     if !cmd.lastOutput.isEmpty {
                         Text(cmd.lastOutput).font(.system(.caption2, design: .monospaced))
                             .lineLimit(6).textSelection(.enabled)
@@ -790,7 +936,7 @@ struct ScheduledCommandsView: View {
             }
             .onDelete { ops.commands.remove(atOffsets: $0) }
             if ops.commands.isEmpty {
-                Text("还没有命令。新建后可手动运行；到期命令在打开运维页时自动执行（如备份、重启服务、docker 操作）。")
+                Text("还没有命令。新建后可手动运行；到期命令在 App 打开期间自动执行（如备份、重启服务、docker 操作）。")
                     .foregroundStyle(.secondary)
             }
         }
@@ -862,11 +1008,11 @@ struct NotifyChannelsView: View {
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             Section("Telegram") {
-                TextField("Bot Token", text: $tgToken).autocorrectionDisabled().textInputAutocapitalization(.never)
+                SecureField("Bot Token", text: $tgToken).autocorrectionDisabled().textInputAutocapitalization(.never)
                 TextField("Chat ID", text: $tgChat).autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             Section("Bark") {
-                TextField("https://api.day.app/你的Key", text: $bark)
+                SecureField("https://api.day.app/你的Key", text: $bark)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             Button(sent ? "已发送测试" : "发送测试通知") {
@@ -935,12 +1081,13 @@ struct StatusPageView: View {
         let rows = store.servers.map { s -> String in
             let m = store.metrics[s.id]
             let online = m?.online == true
-            return "<tr><td>\(esc(s.name))</td><td>\(online ? "🟢 在线" : "🔴 离线")</td><td>\(m?.cpu.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(m?.memory.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(esc(expiryText(s) ?? "—"))</td></tr>"
+            let state = m == nil ? "⚪ 未测" : online ? "🟢 在线" : "🔴 离线"
+            return "<tr><td>\(esc(s.name))</td><td>\(state)</td><td>\(m?.cpu.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(m?.memory.map { String(format: "%.0f%%", $0) } ?? "—")</td><td>\(esc(expiryText(s) ?? "—"))</td></tr>"
         }.joined()
         let html = """
         <!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>Pulse 状态页</title><style>body{font-family:-apple-system,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}</style></head>
-        <body><h1>服务器状态</h1><p>更新于 \(Date())</p><table><tr><th>服务器</th><th>状态</th><th>CPU</th><th>内存</th><th>到期</th></tr>\(rows)</table></body></html>
+        <body><h1>服务器状态</h1><p>更新于 \(Date().formatted(date: .abbreviated, time: .standard))</p><table><tr><th>服务器</th><th>状态</th><th>CPU</th><th>内存</th><th>到期</th></tr>\(rows)</table></body></html>
         """
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-status.html")
         do {

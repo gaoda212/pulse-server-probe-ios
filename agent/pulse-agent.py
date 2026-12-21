@@ -2,6 +2,7 @@
 """Pulse 自建探针 agent：纯标准库，GET /metrics 返回 JSON。
 
 环境变量：PULSE_TOKEN 可选鉴权（Bearer 或 X-API-Key），PULSE_PORT 默认 9100，
+PULSE_HOST 监听地址（默认 0.0.0.0，纯 IPv6 机器可设 ::），
 PULSE_DISK_PATH 统计磁盘的路径（默认 /）。
 指标：cpu/memory/disk/swap 百分比、load1/5/15、net_in/net_out 速率(B/s)、
 traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、cpu_cores。
@@ -71,7 +72,7 @@ def meminfo():
 
 
 def percent(used, total):
-    if not total:
+    if used is None or not total:
         return None
     return round(used / total * 100, 1)
 
@@ -92,29 +93,31 @@ def disk_stats(path=None):
 
 # 虚拟网卡（容器网桥/veth/VPN 隧道）的流量在物理网卡上已经算过一遍，
 # 全加起来累计流量会翻倍，只统计物理口。
-_VIRTUAL_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap",
-                     "wg", "tailscale", "zt", "cni", "flannel", "cali", "kube")
+_VIRTUAL_PREFIXES = ("lo", "docker", "veth", "vnet", "br-", "virbr", "tun", "tap",
+                     "wg", "tailscale", "zt", "cni", "flannel", "cali", "kube",
+                     "bond", "team", "ppp", "gre", "sit", "ip6tnl", "dummy", "ifb")
 
 
 def parse_net_dev(text):
-    rx = tx = 0
-    seen = False
+    rows = []
     for line in text.splitlines()[2:]:
         if ":" not in line:
             continue
         name, rest = line.split(":", 1)
-        if name.strip().startswith(_VIRTUAL_PREFIXES):
-            continue
         fields = rest.split()
         if len(fields) < 9:
             continue
         try:
-            rx += int(fields[0])
-            tx += int(fields[8])
-            seen = True
+            rows.append((name.strip(), int(fields[0]), int(fields[8])))
         except ValueError:
             continue
-    return (rx, tx) if seen else (None, None)
+    physical = [r for r in rows if not r[0].startswith(_VIRTUAL_PREFIXES)]
+    # 只看得到 bond/隧道口的环境（某些容器）退回统计非 lo 接口，
+    # 总比流量恒为 null 强。
+    chosen = physical or [r for r in rows if r[0] != "lo"]
+    if not chosen:
+        return (None, None)
+    return (sum(r[1] for r in chosen), sum(r[2] for r in chosen))
 
 
 def net_totals():
@@ -194,24 +197,6 @@ def docker_containers():
     except Exception: pass
     return None
 
-try:
-    _PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
-except Exception:
-    _PAGE_SIZE = 4096
-
-
-def top_processes(limit=5):
-    rows=[]
-    import os as _os
-    for name in _os.listdir("/proc"):
-        if not name.isdigit(): continue
-        stat=read(f"/proc/{name}/stat").split()
-        cmd=read(f"/proc/{name}/comm").strip()
-        if len(stat)>23 and cmd:
-            try: rows.append({"pid":int(name),"name":cmd,"rss":int(stat[23])*_PAGE_SIZE})
-            except Exception: pass
-    return sorted(rows,key=lambda r:-r["rss"])[:limit]
-
 _expensive_cache = (0.0, "", None, None)  # (时刻, gpu 名, gpu%, docker 数)
 
 
@@ -231,7 +216,7 @@ _last_net = None  # (timestamp, rx, tx)
 _collect_lock = threading.Lock()
 
 
-def _collect_metrics_locked(now=None):
+def _collect_metrics_locked(now=None, expensive=None):
     global _last_net
     now = time.time() if now is None else now
     rx, tx = net_totals()
@@ -267,11 +252,11 @@ def _collect_metrics_locked(now=None):
     except Exception:
         os_name = ""
 
-    gpu_name, gpu_pct, docker_count = _expensive_info()
+    gpu_name, gpu_pct, docker_count = expensive or _expensive_info()
     return {
         "online": True,
         "gpu": gpu_name, "gpu_percent": gpu_pct, "cpu_temp": cpu_temp(),
-        "docker_containers": docker_count, "top_processes": top_processes(),
+        "docker_containers": docker_count,
         "cpu": cpu_percent(),
         "cpu_cores": os.cpu_count(),
         "cpu_model": cpu_model(),
@@ -303,20 +288,36 @@ def _collect_metrics_locked(now=None):
 
 
 def collect_metrics(now=None):
-    # 多线程下 _last_net/_last_cpu 是共享状态，串行化采集避免速率算乱。
+    # nvidia-smi/docker 子进程可能慢几秒，先在锁外跑（有 15 秒缓存），
+    # 免得一个慢请求堵住所有 /metrics；差值采样状态仍串行化。
+    expensive = _expensive_info()
     with _collect_lock:
-        return _collect_metrics_locked(now=now)
+        return _collect_metrics_locked(now=now, expensive=expensive)
 
 
 def authorized(headers, token):
     if not token:
         return True
-    bearer = headers.get("Authorization", "")
-    api_key = headers.get("X-API-Key", "")
-    return hmac.compare_digest(bearer, "Bearer " + token) or hmac.compare_digest(api_key, token)
+    bearer = headers.get("Authorization", "").encode("utf-8", "surrogateescape")
+    api_key = headers.get("X-API-Key", "").encode("utf-8", "surrogateescape")
+    token_bytes = token.encode("utf-8")
+    return (hmac.compare_digest(bearer, b"Bearer " + token_bytes)
+            or hmac.compare_digest(api_key, token_bytes))
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # 慢连接不能无限占线程
+
+    def do_HEAD(self):
+        if self.path.split("?", 1)[0].rstrip("/") in ("/healthz", ""):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         if path == "/healthz":
@@ -351,7 +352,14 @@ if __name__ == "__main__":
     if not os.environ.get("PULSE_TOKEN"):
         print("警告：没设 PULSE_TOKEN，任何人都能读这台机器的指标。"
               "建议 PULSE_TOKEN=你的令牌 python3 pulse-agent.py", flush=True)
-    print(f"pulse-agent 监听 0.0.0.0:{port}，GET /metrics", flush=True)
+    host = os.environ.get("PULSE_HOST", "0.0.0.0")
+    print(f"pulse-agent 监听 {host}:{port}，GET /metrics", flush=True)
     collect_metrics()  # 预热 CPU/网速差值采样，第一次请求就有数
     # 多线程：一个慢请求（子进程探测）不能堵住健康检查和其他请求。
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+    if ":" in host:  # IPv6 监听
+        import socket as _socket
+        Server.address_family = _socket.AF_INET6
+    Server((host, port), Handler).serve_forever()
