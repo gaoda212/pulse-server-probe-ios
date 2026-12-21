@@ -285,32 +285,84 @@ struct OpsView: View {
     }
 }
 
+private struct PingTaskRow: View {
+    let task: PingTask
+
+    private var title: String {
+        task.name.isEmpty ? task.target : task.name
+    }
+
+    private var lastText: String {
+        guard let last = task.history.last else { return "未测" }
+        guard let ms = last.ms else { return "丢包" }
+        return String(format: "%.0f ms", ms)
+    }
+
+    private var lastColor: Color {
+        guard let last = task.history.last else { return .secondary }
+        return last.ms == nil ? .red : .green
+    }
+
+    private var detailText: String {
+        var parts: [String] = []
+        parts.append(task.kind.rawValue)
+        if task.kind == .tcp {
+            parts.append("\(task.target):\(task.port)")
+        } else {
+            parts.append(task.target)
+        }
+        parts.append("每 \(task.intervalSec)s")
+        if let avg = task.avgMs {
+            parts.append("平均 " + String(format: "%.0f ms", avg))
+        } else {
+            parts.append("平均 —")
+        }
+        parts.append("丢包 " + String(format: "%.1f%%", task.lossPercent))
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).bold()
+                Spacer()
+                Text(lastText).foregroundStyle(lastColor)
+            }
+            Text(detailText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct PingTasksView: View {
     @ObservedObject var ops: OpsStore
     @State private var adding = false
+
+    @ViewBuilder
+    private var taskList: some View {
+        ForEach(ops.pingTasks) { task in
+            NavigationLink {
+                PingDetailView(ops: ops, taskID: task.id)
+            } label: {
+                PingTaskRow(task: task)
+            }
+        }
+        .onDelete { ops.pingTasks.remove(atOffsets: $0) }
+    }
+
+    @ViewBuilder
+    private var emptyRow: some View {
+        if ops.pingTasks.isEmpty {
+            Text("还没有延迟任务。点右上 + 添加，比如 TCP 测节点 443、HTTP 测站点、DNS 测解析服务器。")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         List {
-            ForEach(ops.pingTasks) { task in
-                NavigationLink { PingDetailView(ops: ops, taskID: task.id) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(task.name.isEmpty ? task.target : task.name).bold()
-                            Spacer()
-                            Text(task.history.isEmpty ? "未测"
-                                 : task.history.last?.ms.map { String(format: "%.0f ms", $0) } ?? "丢包")
-                                .foregroundStyle(task.history.isEmpty ? .secondary
-                                                 : task.history.last?.ms == nil ? .red : .green)
-                        }
-                        Text("\(task.kind.rawValue) · \(task.target)\(task.kind == .tcp ? ":\(task.port)" : "") · 每 \(task.intervalSec)s · 平均 \(task.avgMs.map { String(format: "%.0f ms", $0) } ?? "—") · 丢包 \(String(format: "%.1f%%", task.lossPercent))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .onDelete { ops.pingTasks.remove(atOffsets: $0) }
-            if ops.pingTasks.isEmpty {
-                Text("还没有延迟任务。点右上 + 添加，比如 TCP 测节点 443、HTTP 测站点、DNS 测解析服务器。")
-                    .foregroundStyle(.secondary)
-            }
+            taskList
+            emptyRow
         }
         .pulsePage()
         .navigationTitle("延迟任务")
