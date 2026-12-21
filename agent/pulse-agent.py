@@ -1,49 +1,204 @@
 #!/usr/bin/env python3
-"""Pulse 自建探针 agent：纯标准库，GET /metrics 返回 JSON。PULSE_TOKEN 可选鉴权，PULSE_PORT 默认 9100。"""
-import json, os, time
+"""Pulse 自建探针 agent：纯标准库，GET /metrics 返回 JSON。
+
+环境变量：PULSE_TOKEN 可选鉴权（Bearer 或 X-API-Key），PULSE_PORT 默认 9100，
+PULSE_DISK_PATH 统计磁盘的路径（默认 /）。
+指标：cpu/memory/disk/swap 百分比、load1/5/15、net_in/net_out 速率(B/s)、
+traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、cpu_cores。
+读不到的指标返回 null，不让整个请求崩掉。
+"""
+import hmac
+import json
+import os
+import socket
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-def read(p):
+
+
+def read(path):
     try:
-        with open(p) as f: return f.read()
-    except Exception: return ""
-def cpu():
+        with open(path) as f:
+            return f.read()
+    except Exception:
+        return ""
+
+
+def cpu_percent(sleep=time.sleep):
     def snap():
-        v=[int(x) for x in read("/proc/stat").splitlines()[0].split()[1:]]
-        return sum(v), v[3]+v[4]
-    a,ai=snap(); time.sleep(0.2); b,bi=snap()
-    return round((1-(bi-ai)/max(b-a,1))*100,1)
-def mem():
-    d={}
+        lines = read("/proc/stat").splitlines()
+        if not lines:
+            return None
+        parts = lines[0].split()[1:]
+        values = [int(x) for x in parts]
+        if len(values) < 5:
+            return None
+        return sum(values), values[3] + values[4]  # total, idle+iowait
+
+    a = snap()
+    if a is None:
+        return None
+    sleep(0.2)
+    b = snap()
+    if b is None or b[0] <= a[0]:
+        return None
+    return round((1 - (b[1] - a[1]) / (b[0] - a[0])) * 100, 1)
+
+
+def meminfo():
+    info = {}
     for line in read("/proc/meminfo").splitlines():
-        k,v=line.split(":"); d[k]=int(v.split()[0])
-    t=d.get("MemTotal",1); a=d.get("MemAvailable",0)
-    return round((1-a/t)*100,1)
-def disk():
-    s=os.statvfs("/"); return round((1-s.f_bavail/s.f_blocks)*100,1)
-def net():
-    rx=tx=0
+        if ":" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        fields = rest.split()
+        if fields and fields[0].isdigit():
+            info[key.strip()] = int(fields[0]) * 1024  # kB -> bytes
+    return info
+
+
+def percent(used, total):
+    if not total:
+        return None
+    return round(used / total * 100, 1)
+
+
+def disk_stats(path=None):
+    path = path or os.environ.get("PULSE_DISK_PATH", "/")
+    try:
+        s = os.statvfs(path)
+    except Exception:
+        return None, None, None
+    total = s.f_blocks * s.f_frsize
+    used = (s.f_blocks - s.f_bavail) * s.f_frsize
+    return percent(used, total), used, total
+
+
+def net_totals():
+    rx = tx = 0
+    seen = False
     for line in read("/proc/net/dev").splitlines()[2:]:
-        name,rest=line.split(":"); 
-        if name.strip()=="lo": continue
-        f=rest.split(); rx+=int(f[0]); tx+=int(f[8])
-    return rx,tx
-last=None
-class H(BaseHTTPRequestHandler):
+        if ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        if name.strip() == "lo":
+            continue
+        fields = rest.split()
+        if len(fields) < 9:
+            continue
+        try:
+            rx += int(fields[0])
+            tx += int(fields[8])
+            seen = True
+        except ValueError:
+            continue
+    return (rx, tx) if seen else (None, None)
+
+
+def process_count():
+    try:
+        return sum(1 for name in os.listdir("/proc") if name.isdigit())
+    except Exception:
+        return None
+
+
+def uptime_seconds():
+    fields = read("/proc/uptime").split()
+    try:
+        return float(fields[0]) if fields else None
+    except ValueError:
+        return None
+
+
+_last_net = None  # (timestamp, rx, tx)
+
+
+def collect_metrics(now=None):
+    global _last_net
+    now = time.time() if now is None else now
+    rx, tx = net_totals()
+    net_in = net_out = None
+    if rx is not None and _last_net is not None:
+        dt = max(now - _last_net[0], 0.001)
+        # 计数器回绕/网卡重置时差值为负，钳到 0
+        net_in = max(int((rx - _last_net[1]) / dt), 0)
+        net_out = max(int((tx - _last_net[2]) / dt), 0)
+    if rx is not None:
+        _last_net = (now, rx, tx)
+
+    mem = meminfo()
+    mem_total = mem.get("MemTotal")
+    mem_used = (mem_total - mem.get("MemAvailable", 0)) if mem_total else None
+    swap_total = mem.get("SwapTotal")
+    swap_used = (swap_total - mem.get("SwapFree", 0)) if swap_total else None
+    disk_pct, disk_used, disk_total = disk_stats()
+    try:
+        load1, load5, load15 = (round(v, 2) for v in os.getloadavg())
+    except Exception:
+        load1 = load5 = load15 = None
+    try:
+        os_name = os.uname().sysname + " " + os.uname().release
+    except Exception:
+        os_name = ""
+
+    return {
+        "online": True,
+        "cpu": cpu_percent(),
+        "cpu_cores": os.cpu_count(),
+        "memory": percent(mem_used, mem_total),
+        "mem_used": mem_used,
+        "mem_total": mem_total,
+        "swap": percent(swap_used, swap_total),
+        "swap_used": swap_used,
+        "swap_total": swap_total,
+        "disk": disk_pct,
+        "disk_used": disk_used,
+        "disk_total": disk_total,
+        "load1": load1,
+        "load5": load5,
+        "load15": load15,
+        "net_in": net_in if net_in is not None else 0,
+        "net_out": net_out if net_out is not None else 0,
+        "traffic_in": rx,
+        "traffic_out": tx,
+        "process_count": process_count(),
+        "uptime": uptime_seconds(),
+        "hostname": socket.gethostname(),
+        "os": os_name,
+    }
+
+
+def authorized(headers, token):
+    if not token:
+        return True
+    bearer = headers.get("Authorization", "")
+    api_key = headers.get("X-API-Key", "")
+    return hmac.compare_digest(bearer, "Bearer " + token) or hmac.compare_digest(api_key, token)
+
+
+class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        global last
-        token=os.environ.get("PULSE_TOKEN","")
-        if token and self.headers.get("Authorization")!="Bearer "+token:
-            self.send_response(401); self.end_headers(); return
-        now=time.time(); rx,tx=net(); nin=nout=0
-        if last:
-            dt=max(now-last[0],0.001); nin=int((rx-last[1])/dt); nout=int((tx-last[2])/dt)
-        last=(now,rx,tx)
-        load=os.getloadavg()
-        body=json.dumps({"online":True,"cpu":cpu(),"memory":mem(),"disk":disk(),
-          "load1":load[0],"load5":load[1],"load15":load[2],"net_in":nin,"net_out":nout,
-          "uptime":float(read("/proc/uptime").split()[0] or 0),"os":os.uname().sysname+" "+os.uname().release}).encode()
-        self.send_response(200); self.send_header("Content-Type","application/json")
-        self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
-    def log_message(self,*a): pass
-if __name__=="__main__":
-    HTTPServer(("0.0.0.0",int(os.environ.get("PULSE_PORT","9100"))),H).serve_forever()
+        path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if path == "/healthz":
+            return self._send(200, {"ok": True})
+        if path not in ("/metrics", "/"):
+            return self._send(404, {"error": "not found, use /metrics"})
+        token = os.environ.get("PULSE_TOKEN", "")
+        if not authorized(self.headers, token):
+            return self._send(401, {"error": "unauthorized"})
+        self._send(200, collect_metrics())
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PULSE_PORT", "9100"))
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()

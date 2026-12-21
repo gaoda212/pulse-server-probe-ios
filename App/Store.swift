@@ -11,12 +11,16 @@ import WidgetKit
     @Published var metrics: [UUID: Metrics] = [:]
     @Published var history: [UUID: [HistoryPoint]] = [:]
     @Published var refreshing = false
+    @Published var lastRefreshAt: Date?
     @Published var intervalSec = 30.0 { didSet { UserDefaults.standard.set(intervalSec, forKey: "interval") } }
     @Published var backgroundAlerts = true {
         didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "bgAlerts") }
     }
     private var timer: Timer?
-    private var alerted: Set<String> = []
+    private var alerted: Set<String> = [] {
+        didSet { UserDefaults.standard.set(Array(alerted), forKey: "alertedKeys") }
+    }
+    private var wasOffline: Set<UUID> = []
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "sites"),
@@ -36,6 +40,13 @@ import WidgetKit
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
         }
+        if let keys = UserDefaults.standard.stringArray(forKey: "alertedKeys") {
+            let today = String(Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970))
+            alerted = Set(keys.filter { !$0.hasPrefix("expiry-") || $0.hasSuffix(today) })
+        }
+        let liveIDs = Set(servers.map(\.id))
+        history = history.filter { liveIDs.contains($0.key) }
+            .mapValues { HistoryPolicy.prune($0) }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         restartTimer()
         scheduleExpiryReminders()
@@ -83,16 +94,23 @@ import WidgetKit
             for s in targets { g.addTask { (s.id, await ProbeClient.fetch(s)) } }
             for await (id, m) in g {
                 metrics[id] = m
-                var h = history[id] ?? []
-                h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
-                                      netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
-                                      trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0))
-                if h.count > 240 { h.removeFirst(h.count - 240) }
-                history[id] = h
+                // 离线不写零点，避免曲线被拉到 0 误导
+                if m.online {
+                    var h = history[id] ?? []
+                    h.append(HistoryPoint(cpu: m.cpu ?? 0, memory: m.memory ?? 0,
+                                          netIn: m.netIn ?? 0, netOut: m.netOut ?? 0,
+                                          trafficIn: m.trafficIn ?? 0, trafficOut: m.trafficOut ?? 0,
+                                          disk: m.disk ?? 0, latencyMs: m.latencyMs ?? 0))
+                    history[id] = HistoryPolicy.prune(h)
+                }
                 if let s = servers.first(where: { $0.id == id }) { checkAlert(s, m) }
             }
         }
+        let liveIDs = Set(servers.map(\.id))
+        history = history.filter { liveIDs.contains($0.key) }
+        metrics = metrics.filter { liveIDs.contains($0.key) }
         if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        lastRefreshAt = Date()
         checkExpiry()
         publishSnapshot()
     }
@@ -117,16 +135,13 @@ import WidgetKit
 
     func checkAlert(_ s: ServerNode, _ m: Metrics) {
         guard s.alertsEnabled else { return }
-        var msgs: [String] = []
-        if !m.online { msgs.append("离线") }
-        if let v = m.cpu, v > s.cpuAlert { msgs.append("CPU \(Int(v))%") }
-        if let v = m.memory, v > s.memAlert { msgs.append("内存 \(Int(v))%") }
-        if let v = m.disk, v > s.diskAlert { msgs.append("磁盘 \(Int(v))%") }
-        if s.trafficQuotaGB > 0, let total = m.trafficTotal {
-            let usedGB = total / 1073741824
-            if usedGB > s.trafficQuotaGB { msgs.append("流量超额 \(String(format: "%.1f", usedGB))/\(Int(s.trafficQuotaGB)) GB") }
-            else if usedGB > s.trafficQuotaGB * 0.9 { msgs.append("流量已用 90%") }
+        if !m.online {
+            wasOffline.insert(s.id)
+        } else if wasOffline.remove(s.id) != nil {
+            notify(id: "recovered-\(s.id.uuidString)-\(Int(Date().timeIntervalSince1970))",
+                   title: s.name, body: "已恢复在线")
         }
+        let msgs = AlertEngine.messages(server: s, metrics: m)
         let key = s.id.uuidString + msgs.joined()
         if msgs.isEmpty {
             alerted = alerted.filter { !$0.hasPrefix(s.id.uuidString) }
@@ -135,6 +150,64 @@ import WidgetKit
         if alerted.contains(key) { return }
         alerted.insert(key)
         notify(id: key, title: s.name, body: msgs.joined(separator: " · "))
+    }
+
+    // MARK: - 服务器增删 / 备份
+
+    func deleteServer(_ server: ServerNode) {
+        servers.removeAll { $0.id == server.id }
+        metrics[server.id] = nil
+        history[server.id] = nil
+        wasOffline.remove(server.id)
+        alerted = alerted.filter { !$0.hasPrefix(server.id.uuidString) }
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
+        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        publishSnapshot()
+    }
+
+    func duplicateServer(_ server: ServerNode) {
+        var copy = server
+        copy.id = UUID()
+        copy.name = server.name + " 副本"
+        servers.append(copy)
+        scheduleExpiryReminders()
+    }
+
+    func clearHistory() {
+        history = [:]
+        UserDefaults.standard.removeObject(forKey: "history")
+    }
+
+    var historyPointCount: Int { history.values.reduce(0) { $0 + $1.count } }
+
+    func exportBackup() -> String {
+        let backup = ConfigBackup(sites: sites, servers: servers,
+                                  intervalSec: intervalSec, backgroundAlerts: backgroundAlerts)
+        return (try? backup.jsonString()) ?? ""
+    }
+
+    /// 合并导入备份 JSON，返回给用户看的结果文案。
+    func importBackup(_ text: String) -> String {
+        do {
+            let backup = try ConfigBackup.decode(from: text)
+            guard !backup.servers.isEmpty || !backup.sites.isEmpty else {
+                return "备份里没有站点或服务器，未导入"
+            }
+            let merged = backup.merged(into: sites, servers: servers)
+            sites = merged.sites
+            servers = merged.servers
+            if let interval = backup.intervalSec, interval >= 10 {
+                intervalSec = interval
+                restartTimer()
+            }
+            if let bg = backup.backgroundAlerts { backgroundAlerts = bg }
+            scheduleExpiryReminders()
+            publishSnapshot()
+            return "导入完成：新增 \(merged.addedServers) 台服务器、\(merged.addedSites) 个站点，跳过重复 \(merged.skippedServers) 台"
+        } catch {
+            return "导入失败：不是有效的 Pulse 备份 JSON"
+        }
     }
 
     /// 到期前 N 天起每天提醒一次（按天去重）。

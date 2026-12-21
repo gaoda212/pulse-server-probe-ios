@@ -33,6 +33,10 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var expiryRemindDays = 7
     var trafficQuotaGB = 0.0
     var trafficResetDay = 1
+    /// 0 = 不告警。延迟阈值（毫秒）与 1 分钟负载阈值、Swap 阈值（%）。
+    var latencyAlertMs = 0
+    var loadAlert = 0.0
+    var swapAlert = 0.0
 
     var daysToExpiry: Int? {
         guard let expiryDate else { return nil }
@@ -46,6 +50,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
         case id, siteID, name, host, kind, url, token, port, group
         case cpuAlert, memAlert, diskAlert, alertsEnabled
         case sshUser, sshPort, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
+        case latencyAlertMs, loadAlert, swapAlert
     }
     init() {}
     init(name: String) { self.name = name }
@@ -70,6 +75,9 @@ struct ServerNode: Identifiable, Codable, Equatable {
         expiryRemindDays = try c.decodeIfPresent(Int.self, forKey: .expiryRemindDays) ?? 7
         trafficQuotaGB = try c.decodeIfPresent(Double.self, forKey: .trafficQuotaGB) ?? 0
         trafficResetDay = try c.decodeIfPresent(Int.self, forKey: .trafficResetDay) ?? 1
+        latencyAlertMs = try c.decodeIfPresent(Int.self, forKey: .latencyAlertMs) ?? 0
+        loadAlert = try c.decodeIfPresent(Double.self, forKey: .loadAlert) ?? 0
+        swapAlert = try c.decodeIfPresent(Double.self, forKey: .swapAlert) ?? 0
     }
 }
 
@@ -91,11 +99,15 @@ struct HistoryPoint: Identifiable, Codable {
     var id = UUID(); var date = Date()
     var cpu: Double; var memory: Double; var netIn: Double; var netOut: Double
     var trafficIn: Double = 0; var trafficOut: Double = 0
+    var disk: Double = 0; var latencyMs: Double = 0
 
-    enum CodingKeys: String, CodingKey { case id, date, cpu, memory, netIn, netOut, trafficIn, trafficOut }
-    init(cpu: Double, memory: Double, netIn: Double, netOut: Double, trafficIn: Double = 0, trafficOut: Double = 0) {
+    enum CodingKeys: String, CodingKey { case id, date, cpu, memory, netIn, netOut, trafficIn, trafficOut, disk, latencyMs }
+    init(cpu: Double, memory: Double, netIn: Double, netOut: Double, trafficIn: Double = 0, trafficOut: Double = 0,
+         disk: Double = 0, latencyMs: Double = 0, date: Date = Date()) {
+        self.date = date
         self.cpu = cpu; self.memory = memory; self.netIn = netIn; self.netOut = netOut
         self.trafficIn = trafficIn; self.trafficOut = trafficOut
+        self.disk = disk; self.latencyMs = latencyMs
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -107,5 +119,7 @@ struct HistoryPoint: Identifiable, Codable {
         netOut = try c.decodeIfPresent(Double.self, forKey: .netOut) ?? 0
         trafficIn = try c.decodeIfPresent(Double.self, forKey: .trafficIn) ?? 0
         trafficOut = try c.decodeIfPresent(Double.self, forKey: .trafficOut) ?? 0
+        disk = try c.decodeIfPresent(Double.self, forKey: .disk) ?? 0
+        latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
     }
 }

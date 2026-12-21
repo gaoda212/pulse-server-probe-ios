@@ -11,7 +11,7 @@ struct TrafficView: View {
         ScrollView {
             VStack(spacing: 14) {
                 summary
-                ForEach(store.siteServers) { s in row(s) }
+                ForEach(ServerSort.traffic.sorted(store.siteServers, metrics: store.metrics)) { s in row(s) }
                 if store.siteServers.isEmpty {
                     Text("当前站点还没有服务器").foregroundStyle(.secondary).padding().glass()
                 }

@@ -1,5 +1,7 @@
 import SwiftUI
 import Charts
+import UIKit
+import UserNotifications
 
 struct Glass: ViewModifier {
     func body(content: Content) -> some View {
@@ -10,21 +12,6 @@ struct Glass: ViewModifier {
 }
 extension View { func glass() -> some View { modifier(Glass()) } }
 
-func pct(_ v: Double?) -> String { v.map { "\(Int($0))%" } ?? "—" }
-func rate(_ v: Double?) -> String {
-    guard let v else { return "—" }
-    if v > 1048576 { return String(format: "%.1f MB/s", v / 1048576) }
-    if v > 1024 { return String(format: "%.0f KB/s", v / 1024) }
-    return "\(Int(v)) B/s"
-}
-func bytes(_ v: Double?) -> String {
-    guard let v else { return "—" }
-    if v > 1099511627776 { return String(format: "%.2f TB", v / 1099511627776) }
-    if v > 1073741824 { return String(format: "%.1f GB", v / 1073741824) }
-    if v > 1048576 { return String(format: "%.0f MB", v / 1048576) }
-    if v > 1024 { return String(format: "%.0f KB", v / 1024) }
-    return "\(Int(v)) B"
-}
 func expiryText(_ s: ServerNode) -> String? {
     guard let days = s.daysToExpiry else { return nil }
     if days < 0 { return "已过期 \(abs(days)) 天" }
@@ -37,12 +24,14 @@ struct ContentView: View {
     @State private var editing: ServerNode?
     @State private var adding = false
     @State private var query = ""
+    @State private var deleting: ServerNode?
+    @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
 
+    var sort: ServerSort { ServerSort(rawValue: sortRaw) ?? .name }
+    var groups: [ServerGroup] { ServerGrouping.groups(list) }
     var list: [ServerNode] {
-        store.siteServers.filter {
-            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-                || $0.host.localizedCaseInsensitiveContains(query)
-        }
+        sort.sorted(store.siteServers.filter { ServerSearch.matches($0, query: query) },
+                    metrics: store.metrics)
     }
 
     var body: some View {
@@ -83,16 +72,24 @@ struct ContentView: View {
             VStack(spacing: 14) {
                 sitePicker
                 summary
-                if list.isEmpty { empty }
-                ForEach(list) { s in
-                    NavigationLink { DetailView(server: s) } label: {
-                        ServerCard(server: s, metrics: store.metrics[s.id])
+                if store.siteServers.isEmpty {
+                    empty
+                } else if list.isEmpty {
+                    noResults
+                } else if sort == .name {
+                    // 按名称时按分组展示；其他排序全局平铺，避免分组打断排序
+                    ForEach(groups) { group in
+                        if groups.count > 1 {
+                            HStack {
+                                Text(group.name).font(.headline)
+                                Text("\(group.servers.count) 台").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                        }
+                        ForEach(group.servers) { s in serverRow(s) }
                     }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("编辑") { editing = s }
-                        Button("删除", role: .destructive) { store.servers.removeAll { $0.id == s.id } }
-                    }
+                } else {
+                    ForEach(list) { s in serverRow(s) }
                 }
             }
             .padding()
@@ -106,8 +103,38 @@ struct ContentView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sortRaw) {
+                        ForEach(ServerSort.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                    }
+                } label: { Image(systemName: "arrow.up.arrow.down") }
+            }
+        }
+        .confirmationDialog("删除这台服务器？", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除 \(deleting?.name ?? "")", role: .destructive) {
+                if let deleting { store.deleteServer(deleting) }
+                deleting = nil
+            }
+            Button("取消", role: .cancel) { deleting = nil }
+        } message: {
+            Text("历史曲线和到期提醒会一起删掉，不能恢复。")
         }
         .refreshable { await store.refresh() }
+    }
+
+    func serverRow(_ s: ServerNode) -> some View {
+        NavigationLink { DetailView(server: s) } label: {
+            ServerCard(server: s, metrics: store.metrics[s.id])
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("编辑") { editing = s }
+            Button("复制服务器") { store.duplicateServer(s) }
+            Button("删除", role: .destructive) { deleting = s }
+        }
     }
 
     var sitePicker: some View {
@@ -130,7 +157,9 @@ struct ContentView: View {
         HStack {
             VStack(alignment: .leading) {
                 Text("\(store.onlineCount)/\(store.siteServers.count) 在线").font(.title2.bold())
-                Text(store.refreshing ? "刷新中…" : "下拉刷新 · 每 \(Int(store.intervalSec)) 秒自动")
+                Text(store.refreshing ? "刷新中…"
+                     : "下拉刷新 · 每 \(Int(store.intervalSec)) 秒自动"
+                       + (store.lastRefreshAt.map { " · 上次 \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
                     .foregroundStyle(.secondary).font(.caption)
             }
             Spacer()
@@ -146,6 +175,17 @@ struct ContentView: View {
             Text("点右上角 + 添加。支持自建 Agent、哪吒、Komari、Beszel、HTTP/TCP 探活。")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             Button("添加服务器") { adding = true }.buttonStyle(.borderedProminent)
+        }
+        .padding().glass()
+    }
+
+    var noResults: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.largeTitle)
+            Text("没搜到「\(query)」").bold()
+            Text("可按名称、主机、分组、URL、类型搜，多个词用空格分开。")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Button("清除搜索") { query = "" }.buttonStyle(.bordered)
         }
         .padding().glass()
     }
@@ -169,6 +209,10 @@ struct ServerCard: View {
             }
             Text(server.host.isEmpty ? server.url : server.host)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let m = metrics, !m.online, !m.message.isEmpty {
+                Label(m.message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.red).lineLimit(2)
+            }
             HStack(spacing: 12) {
                 mini("CPU", metrics?.cpu)
                 mini("内存", metrics?.memory)
@@ -225,7 +269,8 @@ struct DetailView: View {
                     .padding().glass()
                 }
                 .buttonStyle(.plain)
-                chart("CPU / 内存 %", store.history[server.id] ?? [])
+                chart("CPU / 内存 / 磁盘 %", store.history[server.id] ?? [])
+                netChart(store.history[server.id] ?? [])
                 infoCard
             }
             .padding()
@@ -239,7 +284,7 @@ struct DetailView: View {
             row("状态", m?.online == true ? "在线" : "离线")
             row("负载", [m?.load1, m?.load5, m?.load15].map { $0.map { String(format: "%.2f", $0) } ?? "—" }.joined(separator: " / "))
             row("系统", m?.os.isEmpty == false ? m!.os : "—")
-            row("运行时间", m?.uptime.map { "\(Int($0 / 86400)) 天 \(Int($0.truncatingRemainder(dividingBy: 86400) / 3600)) 小时" } ?? "—")
+            row("运行时间", formatUptime(m?.uptime))
             row("流量", bytes(m?.trafficIn) + " ↓ / " + bytes(m?.trafficOut) + " ↑")
             if live.trafficQuotaGB > 0 {
                 row("流量配额", "\(bytes(m?.trafficTotal)) / \(Int(live.trafficQuotaGB)) GB · 每月 \(live.trafficResetDay) 日重置")
@@ -268,9 +313,33 @@ struct DetailView: View {
                     ForEach(h) { p in
                         LineMark(x: .value("时间", p.date), y: .value("CPU", p.cpu)).foregroundStyle(.green)
                         LineMark(x: .value("时间", p.date), y: .value("内存", p.memory)).foregroundStyle(.blue)
+                        LineMark(x: .value("时间", p.date), y: .value("磁盘", p.disk)).foregroundStyle(.orange)
                     }
                 }
                 .chartYScale(domain: 0...100).frame(height: 180)
+            }
+        }
+        .padding().glass()
+    }
+}
+
+extension DetailView {
+    func netChart(_ h: [HistoryPoint]) -> some View {
+        VStack(alignment: .leading) {
+            Text("网络速率 MB/s").bold()
+            if h.count < 2 {
+                Text("刷新两次后显示曲线").foregroundStyle(.secondary).font(.caption)
+            } else {
+                Chart {
+                    ForEach(h) { p in
+                        LineMark(x: .value("时间", p.date), y: .value("下行", p.netIn / 1048576))
+                            .foregroundStyle(.green)
+                        LineMark(x: .value("时间", p.date), y: .value("上行", p.netOut / 1048576))
+                            .foregroundStyle(.blue)
+                    }
+                }
+                .frame(height: 140)
+                Text("绿下行 · 蓝上行 · 历史保留 7 天").font(.caption2).foregroundStyle(.secondary)
             }
         }
         .padding().glass()
@@ -326,6 +395,22 @@ struct EditView: View {
                     Stepper("CPU > \(Int(server.cpuAlert))%", value: $server.cpuAlert, in: 50...100, step: 5)
                     Stepper("内存 > \(Int(server.memAlert))%", value: $server.memAlert, in: 50...100, step: 5)
                     Stepper("磁盘 > \(Int(server.diskAlert))%", value: $server.diskAlert, in: 50...100, step: 5)
+                    Stepper(server.swapAlert > 0 ? "Swap > \(Int(server.swapAlert))%" : "Swap 告警：关",
+                            value: $server.swapAlert, in: 0...100, step: 5)
+                    Stepper(server.loadAlert > 0
+                            ? "负载 > \(String(format: "%.1f", server.loadAlert))"
+                            : "负载告警：关",
+                            value: $server.loadAlert, in: 0...64, step: 0.5)
+                    Stepper(server.latencyAlertMs > 0 ? "延迟 > \(server.latencyAlertMs) ms" : "延迟告警：关",
+                            value: $server.latencyAlertMs, in: 0...5000, step: 100)
+                }
+                if !server.validationIssues.isEmpty {
+                    Section {
+                        ForEach(server.validationIssues, id: \.self) { issue in
+                            Label(issue, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange).font(.footnote)
+                        }
+                    }
                 }
             }
             .navigationTitle("编辑服务器")
@@ -337,6 +422,7 @@ struct EditView: View {
                         save(server)
                         dismiss()
                     }
+                    .disabled(!server.validationIssues.isEmpty)
                 }
             }
             .onAppear {
@@ -355,8 +441,33 @@ struct AlertsView: View {
             .sorted { ($0.daysToExpiry ?? 9999) < ($1.daysToExpiry ?? 9999) }
     }
 
+    var currentIssues: [(server: ServerNode, messages: [String])] {
+        store.servers.compactMap { s in
+            guard let m = store.metrics[s.id] else { return nil }
+            let msgs = AlertEngine.messages(server: s, metrics: m)
+            return msgs.isEmpty ? nil : (server: s, messages: msgs)
+        }
+    }
+
     var body: some View {
         List {
+            Section("当前问题") {
+                if store.servers.isEmpty {
+                    Text("还没有服务器，先去「服务器」页添加").foregroundStyle(.secondary)
+                } else if currentIssues.isEmpty {
+                    Label("一切正常", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                ForEach(currentIssues, id: \.server.id) { item in
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        VStack(alignment: .leading) {
+                            Text(item.server.name)
+                            Text(item.messages.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             Section("到期提醒") {
                 if expiring.isEmpty {
                     Text("还没有设置到期日的服务器").foregroundStyle(.secondary)
@@ -382,7 +493,7 @@ struct AlertsView: View {
                             .foregroundStyle(store.metrics[s.id]?.online == true ? .green : .red)
                         VStack(alignment: .leading) {
                             Text(s.name)
-                            Text("CPU>\(Int(s.cpuAlert))% 内存>\(Int(s.memAlert))% 磁盘>\(Int(s.diskAlert))%")
+                            Text(thresholdText(s))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -393,6 +504,14 @@ struct AlertsView: View {
         }
         .navigationTitle("告警")
     }
+
+    func thresholdText(_ s: ServerNode) -> String {
+        var parts = ["CPU>\(Int(s.cpuAlert))%", "内存>\(Int(s.memAlert))%", "磁盘>\(Int(s.diskAlert))%"]
+        if s.swapAlert > 0 { parts.append("Swap>\(Int(s.swapAlert))%") }
+        if s.loadAlert > 0 { parts.append("负载>\(String(format: "%.1f", s.loadAlert))") }
+        if s.latencyAlertMs > 0 { parts.append("延迟>\(s.latencyAlertMs)ms") }
+        return parts.joined(separator: " ")
+    }
 }
 
 struct SettingsView: View {
@@ -400,6 +519,11 @@ struct SettingsView: View {
     @State private var newSiteName = ""
     @State private var newSiteURL = ""
     @State private var newSiteToken = ""
+    @State private var importText = ""
+    @State private var importResult = ""
+    @State private var copiedBackup = false
+    @State private var notifStatus = "检查中…"
+    @State private var confirmingClearHistory = false
 
     var body: some View {
         Form {
@@ -442,6 +566,58 @@ struct SettingsView: View {
                 Text("后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值/到期会发通知。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Section("备份与恢复") {
+                ShareLink(item: store.exportBackup()) {
+                    Label("导出配置（分享 JSON）", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.string = store.exportBackup()
+                    copiedBackup = true
+                } label: {
+                    Label(copiedBackup ? "已复制到剪贴板" : "复制配置 JSON", systemImage: "doc.on.doc")
+                }
+                Text("备份含站点与服务器的 Token，别发给别人。导入为合并：重复的服务器会跳过，不会覆盖现有配置。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                TextEditor(text: $importText)
+                    .frame(minHeight: 90)
+                    .overlay(alignment: .topLeading) {
+                        if importText.isEmpty {
+                            Text("把备份 JSON 粘贴到这里")
+                                .foregroundStyle(.secondary).padding(.top, 8).padding(.leading, 4)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                Button("合并导入") {
+                    importResult = store.importBackup(importText)
+                    if importResult.hasPrefix("导入完成") { importText = "" }
+                }
+                .disabled(importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if !importResult.isEmpty {
+                    Text(importResult).font(.footnote)
+                }
+            }
+            Section("数据与通知") {
+                HStack {
+                    Text("历史曲线")
+                    Spacer()
+                    Text("\(store.historyPointCount) 个点 · 保留 7 天")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("清空历史曲线", role: .destructive) { confirmingClearHistory = true }
+                    .disabled(store.historyPointCount == 0)
+                HStack {
+                    Text("通知权限")
+                    Spacer()
+                    Text(notifStatus).font(.caption).foregroundStyle(.secondary)
+                }
+                if notifStatus == "已关闭" {
+                    Button("去系统设置开启通知") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+            }
             Section("小组件") {
                 Text("长按桌面添加 Pulse 小组件，看在线数、各机 CPU 和到期天数。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
                     .font(.footnote)
@@ -456,5 +632,18 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
+                            titleVisibility: .visible) {
+            Button("清空", role: .destructive) { store.clearHistory() }
+            Button("取消", role: .cancel) {}
+        }
+        .task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral: notifStatus = "已开启"
+            case .denied: notifStatus = "已关闭"
+            default: notifStatus = "未决定"
+            }
+        }
     }
 }
