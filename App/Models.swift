@@ -1,11 +1,18 @@
 import Foundation
 
+/// 只用自己的连接方式：自建 Agent 拉指标，HTTP/TCP 只探活。
 enum ProbeKind: String, Codable, CaseIterable, Identifiable {
-    case customJSON = "自建 Agent JSON", nezha = "哪吒面板", komari = "Komari", beszel = "Beszel", httpPing = "HTTP 探活", tcpPing = "TCP 探活"
+    case customJSON = "自建 Agent", httpPing = "HTTP 探活", tcpPing = "TCP 探活"
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        // 旧版本存的第三方面板类型迁移为自建 Agent，服务器不丢，改填自己的 Agent 地址即可。
+        self = ProbeKind(rawValue: raw) ?? .customJSON
+    }
 }
 
-/// 一个站点 = 一套面板 / 一组服务器，可多站点切换。
+/// 一个站点 = 一组服务器，可多站点切换。
 struct Site: Identifiable, Codable, Equatable {
     var id = UUID()
     var name = "默认站点"
@@ -36,7 +43,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var token = ""
     var port = 22
     var group = "默认"
-    var region = ""          // Komari 式地区，如 JP / US / 香港
+    var region = ""          // 地区，如 JP / US / 香港
     var tags = ""            // 逗号分隔标签
     var price = 0.0          // 续费价格，0 = 未填
     var currency = "CNY"
@@ -116,7 +123,7 @@ struct Metrics: Codable, Equatable {
     var trafficIn: Double?; var trafficOut: Double?
     var swap: Double?; var processCount: Double?; var uptime: Double?; var latencyMs: Double?
     var os = ""; var message = ""; var updatedAt = Date()
-    // Komari 式硬件信息（面板/agent 有才显示，不编造）
+    // 硬件信息（自己的 Agent 有才显示，不编造）
     var hostname = ""; var cpuModel = ""; var cpuCores: Double?
     var kernel = ""; var arch = ""; var virtualization = ""; var gpu = ""
     var memUsed: Double?; var memTotal: Double?; var diskUsed: Double?; var diskTotal: Double?

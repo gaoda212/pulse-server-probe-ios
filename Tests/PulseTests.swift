@@ -10,7 +10,7 @@ final class PulseTests: XCTestCase {
     }
     func testParsePanelList() {
         let d = #"{"data":[{"name":"a","state":{"cpu":10,"mem_used":50,"mem_total":100}}]}"#.data(using: .utf8)!
-        let m = ProbeClient.parse(data: d, kind: .nezha, host: "a")
+        let m = ProbeClient.parse(data: d, kind: .customJSON, host: "a")
         XCTAssertEqual(m.memory, 50)
     }
     func testParseAgentFullMetrics() {
@@ -32,7 +32,7 @@ final class PulseTests: XCTestCase {
     }
     func testParseLoadArray() {
         let m = MetricsParser.parse(data: #"{"load":[1.5,1.0,0.5]}"#.data(using: .utf8)!,
-                                    kind: .komari, host: "")
+                                    kind: .customJSON, host: "")
         XCTAssertEqual(m.load1, 1.5)
         XCTAssertEqual(m.load5, 1.0)
         XCTAssertEqual(m.load15, 0.5)
@@ -43,7 +43,7 @@ final class PulseTests: XCTestCase {
         XCTAssertFalse(m.online)
     }
     func testOldServerJSONStillDecodes() throws {
-        let old = #"{"name":"old","host":"1.2.3.4","kind":"Komari","url":"","token":"","port":22,"group":"默认","cpuAlert":90,"memAlert":90,"diskAlert":90,"alertsEnabled":true}"#
+        let old = #"{"name":"old","host":"1.2.3.4","kind":"旧面板","url":"","token":"","port":22,"group":"默认","cpuAlert":90,"memAlert":90,"diskAlert":90,"alertsEnabled":true}"#
         let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
         XCTAssertEqual(s.name, "old")
         XCTAssertEqual(s.sshUser, "root")
@@ -75,15 +75,14 @@ final class PulseTests: XCTestCase {
         m.trafficOut = 50
         XCTAssertEqual(m.trafficTotal, 150)
     }
-    func testPanelURLTrailingSlash() throws {
-        var s = ServerNode(name: "panel")
-        s.kind = .komari
-        s.url = "example.com/"
-        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "https://example.com/api/nodes")
-        s.kind = .nezha
-        s.url = "https://example.com///"
-        XCTAssertEqual(try ProbeClient.url(s).absoluteString,
-                       "https://example.com/api/v1/server/list")
+    func testOwnAgentURLTrailingSlash() throws {
+        var s = ServerNode(name: "agent")
+        s.url = "example.com:9100/metrics/"
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "https://example.com:9100/metrics")
+        // 旧第三方类型迁移为自建 Agent，不丢服务器
+        let old = try JSONDecoder().decode(ServerNode.self, from: Data(#"{"name":"old","kind":"旧面板"}"#.utf8))
+        XCTAssertEqual(old.kind, .customJSON)
+        XCTAssertEqual(ProbeKind.allCases.count, 3)
     }
     func testSearchMatchesGroupAndTokens() {
         var s = ServerNode(name: "tokyo-1")
@@ -258,41 +257,6 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(HistoryCSV.escape("a\"b"), "\"a\"\"b\"")
     }
 
-    // MARK: - 面板发现导入
-
-    func testPanelDiscoveryParseAndImportDedup() {
-        let komari = #"{"data":[{"name":"tokyo","ipv4":"1.2.3.4","region":"JP","online":true},{"name":"osaka","ipv4":"5.6.7.8","online":false}]}"#
-        let nodes = PanelDiscovery.parse(data: Data(komari.utf8), kind: .komari)
-        XCTAssertEqual(nodes.count, 2)
-        XCTAssertEqual(nodes.first?.name, "osaka")
-        XCTAssertEqual(nodes.last?.group, "JP")
-        XCTAssertEqual(nodes.last?.online, true)
-
-        let siteID = UUID()
-        let first = PanelDiscovery.makeServers(nodes: nodes, kind: .komari,
-                                               panelURL: "panel.example.com/", token: "tk",
-                                               siteID: siteID, existing: [])
-        XCTAssertEqual(first.added, 2)
-        XCTAssertEqual(first.servers.first?.url, "https://panel.example.com")
-        XCTAssertEqual(first.servers.first?.siteID, siteID)
-        // 再导入一次全部去重
-        let again = PanelDiscovery.makeServers(nodes: nodes, kind: .komari,
-                                               panelURL: "https://panel.example.com/api/nodes",
-                                               token: "tk", siteID: siteID, existing: first.servers)
-        XCTAssertEqual(again.added, 0)
-        XCTAssertEqual(again.skipped, 2)
-    }
-
-    func testPanelDiscoveryBeszelAndNezhaShapes() {
-        let beszel = #"{"items":[{"name":"nas","host":"192.168.1.10","status":"up"}]}"#
-        let b = PanelDiscovery.parse(data: Data(beszel.utf8), kind: .beszel)
-        XCTAssertEqual(b.first?.host, "192.168.1.10")
-        XCTAssertEqual(b.first?.online, true)
-        let nezha = #"{"data":[{"name":"vps1","host":{"platform":"linux"},"state":{"cpu":10}}]}"#
-        let n = PanelDiscovery.parse(data: Data(nezha.utf8), kind: .nezha)
-        XCTAssertEqual(n.first?.name, "vps1")
-    }
-
     // MARK: - Widget 选择
 
     func testWidgetSelectionAndOldSnapshot() throws {
@@ -347,7 +311,7 @@ final class PulseTests: XCTestCase {
         XCTAssertNil(backup.alertConfirmCount)
     }
 
-    func testKomariParityLogic() throws {
+    func testHistoryAndHardwareLogic() throws {
         var s = ServerNode(name: "tokyo")
         s.host = "1.2.3.4"; s.region = "JP"; s.tags = "主力,CN2"
         s.price = 60; s.currency = "CNY"; s.billingCycleDays = 365
@@ -369,7 +333,7 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(HistoryPolicy.maxAgeDays, 30)
 
         let json = #"{"online":true,"cpu":10,"cpu_model":"EPYC","cpu_cores":4,"kernel":"6.8","arch":"x86_64","virtualization":"kvm","mem_used":100,"mem_total":200,"connections":7}"#
-        let m = MetricsParser.parse(data: Data(json.utf8), kind: .komari, host: "")
+        let m = MetricsParser.parse(data: Data(json.utf8), kind: .customJSON, host: "")
         XCTAssertEqual(m.cpuModel, "EPYC"); XCTAssertEqual(m.cpuCores, 4)
         XCTAssertEqual(m.kernel, "6.8"); XCTAssertEqual(m.virtualization, "kvm")
         XCTAssertEqual(m.connections, 7)

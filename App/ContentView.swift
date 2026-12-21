@@ -12,7 +12,7 @@ struct Glass: ViewModifier {
 }
 extension View { func glass() -> some View { modifier(Glass()) } }
 
-/// Komari 式主题：强调色 + 深浅色，设置页可换（本地主题，不做主题市场下载）。
+/// 本地主题：强调色 + 深浅色，设置页可换。
 enum PulseTheme: String, CaseIterable, Identifiable {
     case emerald = "翡翠绿", ocean = "海洋蓝", violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉", graphite = "石墨灰"
     var id: String { rawValue }
@@ -45,7 +45,6 @@ struct ContentView: View {
     @EnvironmentObject var store: ServerStore
     @State private var editing: ServerNode?
     @State private var adding = false
-    @State private var importingPanel = false
     @State private var query = ""
     @State private var deleting: ServerNode?
     @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
@@ -80,9 +79,6 @@ struct ContentView: View {
             NavigationStack { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
-        .sheet(isPresented: $importingPanel) {
-            NavigationStack { PanelImportView() }
-        }
         .sheet(isPresented: $adding) {
             EditView(server: newServer()) { store.servers.append($0); store.scheduleExpiryReminders() }
         }
@@ -100,10 +96,6 @@ struct ContentView: View {
     func newServer() -> ServerNode {
         var s = ServerNode(name: "新服务器")
         s.siteID = store.currentSite?.id
-        if let site = store.currentSite, !site.baseURL.isEmpty {
-            s.url = site.baseURL
-            s.token = site.token
-        }
         return s
     }
 
@@ -145,12 +137,7 @@ struct ContentView: View {
         .searchable(text: $query, prompt: "搜索服务器")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { adding = true } label: { Label("添加服务器", systemImage: "plus") }
-                    Button { importingPanel = true } label: {
-                        Label("从面板导入节点", systemImage: "square.and.arrow.down")
-                    }
-                } label: { Image(systemName: "plus.circle.fill").font(.title3) }
+                Button { adding = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
@@ -296,11 +283,9 @@ struct ContentView: View {
         VStack(spacing: 10) {
             Image(systemName: "server.rack").font(.largeTitle)
             Text("本站还没有服务器").bold()
-            Text("点右上角 + 添加。支持自建 Agent、哪吒、Komari、Beszel、HTTP/TCP 探活。")
+            Text("点右上角 + 添加。只用自己的连接：自建 Agent、HTTP 探活、TCP 探活。")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             Button("添加服务器") { adding = true }.buttonStyle(.borderedProminent)
-            Button("从面板导入节点（哪吒/Komari/Beszel）") { importingPanel = true }
-                .buttonStyle(.bordered)
         }
         .padding().glass()
     }
@@ -612,7 +597,7 @@ struct EditView: View {
                     }
                 }
                 Section("接口") {
-                    TextField("URL（面板填域名即可，自动补接口）", text: $server.url).autocapitalization(.none)
+                    TextField(server.kind == .customJSON ? "Agent URL（如 http://服务器:9100/metrics）" : "探活 URL", text: $server.url).autocapitalization(.none)
                     SecureField("Token / API Key（可选）", text: $server.token)
                     Stepper("TCP 端口 \(server.port)", value: $server.port, in: 1...65535)
                 }
@@ -772,14 +757,11 @@ struct AlertsView: View {
 struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
     @State private var newSiteName = ""
-    @State private var newSiteURL = ""
-    @State private var newSiteToken = ""
     @State private var importText = ""
     @State private var importResult = ""
     @State private var copiedBackup = false
     @State private var notifStatus = "检查中…"
     @State private var confirmingClearHistory = false
-    @State private var importingPanel = false
     @State private var allCSVURL: URL?
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
@@ -791,9 +773,6 @@ struct SettingsView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text(site.name)
-                            if !site.baseURL.isEmpty {
-                                Text(site.baseURL).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
                         }
                         Spacer()
                         Text("\(store.servers.filter { $0.siteID == site.id }.count) 台")
@@ -811,16 +790,9 @@ struct SettingsView: View {
                     }
                 }
                 TextField("新站点名称", text: $newSiteName)
-                TextField("面板地址（可选）", text: $newSiteURL).autocapitalization(.none)
-                SecureField("Token（可选）", text: $newSiteToken)
                 Button("添加站点") {
-                    store.addSite(name: newSiteName, baseURL: newSiteURL, token: newSiteToken)
-                    newSiteName = ""; newSiteURL = ""; newSiteToken = ""
-                }
-                Button {
-                    importingPanel = true
-                } label: {
-                    Label("从面板导入节点（哪吒/Komari/Beszel）", systemImage: "square.and.arrow.down")
+                    store.addSite(name: newSiteName, baseURL: "", token: "")
+                    newSiteName = ""
                 }
             }
             Section("主题") {
@@ -830,7 +802,7 @@ struct SettingsView: View {
                 Picker("外观", selection: $appearanceRaw) {
                     ForEach(PulseAppearance.allCases) { Text($0.rawValue).tag($0.rawValue) }
                 }
-                Text("本地主题即时生效；Komari 网页版的主题市场是服务端换肤，Pulse 不下载执行第三方主题包。")
+                Text("本地主题即时生效。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("刷新与后台") {
@@ -938,19 +910,12 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("开源致谢") {
-                Text("卡片布局与指标参考 Komari（komari-monitor/komari，MIT License，Copyright (c) 2025 Komari Moniter）。Pulse 为独立 iOS 客户端，可直连 Komari 面板 API。")
-                    .font(.footnote)
-            }
             Section("说明") {
-                Text("自建 Agent：服务器跑 agent/pulse-agent.py，App 类型选「自建 Agent JSON」，URL 填 http://服务器:9100/metrics。哪吒/Komari/Beszel 填面板域名和 Token 即可。详见仓库 docs/。")
+                Text("只用自己的连接：服务器跑 agent/pulse-agent.py，类型选「自建 Agent」，URL 填 http://服务器:9100/metrics；HTTP/TCP 探活只看在线与延迟。")
                     .font(.footnote)
             }
         }
         .navigationTitle("设置")
-        .sheet(isPresented: $importingPanel) {
-            NavigationStack { PanelImportView() }
-        }
         .onAppear { allCSVURL = store.exportHistoryCSVFile() }
         .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
                             titleVisibility: .visible) {

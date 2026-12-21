@@ -125,7 +125,7 @@ extension ServerNode {
         switch kind {
         case .tcpPing:
             if !hasHost { issues.append("TCP 探活需要填主机 / IP") }
-        case .httpPing, .customJSON, .nezha, .komari, .beszel:
+        case .httpPing, .customJSON:
             if !hasHost && !hasURL { issues.append("主机 / IP 与 URL 至少填一个") }
         }
         if hasURL {
@@ -269,7 +269,7 @@ enum FriendlyError {
     static func httpStatus(_ code: Int) -> String {
         switch code {
         case 401, 403: return "HTTP \(code)：鉴权失败，检查 Token"
-        case 404: return "HTTP 404：接口不存在，检查 URL / 面板类型"
+        case 404: return "HTTP 404：接口不存在，检查 Agent URL"
         case 429: return "HTTP 429：请求太频繁，稍后再试"
         case 500...599: return "HTTP \(code)：服务器内部错误"
         default: return "HTTP \(code)"
@@ -296,7 +296,7 @@ enum FriendlyError {
     }
 }
 
-// MARK: - 指标解析（自建 agent / 哪吒 / Komari / Beszel 宽松字段）
+// MARK: - 指标解析（只解析自己的 Agent JSON，字段宽松）
 
 enum MetricsParser {
     static func parse(data: Data, kind: ProbeKind, host: String) -> Metrics {
@@ -518,7 +518,7 @@ struct ConfigBackup: Codable {
 // MARK: - 接口 URL 拼装
 
 enum ProbeURL {
-    /// 面板只填域名时自动补常见接口；尾斜杠先去掉避免双斜杠。
+    /// 只拼用户填的自己的 Agent / 探活地址，不自动补任何第三方接口；尾斜杠先去掉避免双斜杠。
     static func build(_ s: ServerNode) throws -> URL {
         try build(kind: s.kind, urlText: s.url, host: s.host)
     }
@@ -528,24 +528,10 @@ enum ProbeURL {
         if text.isEmpty { text = "https://\(host.trimmingCharacters(in: .whitespaces))" }
         if !text.contains("://") { text = "https://" + text }
         while text.hasSuffix("/") { text.removeLast() }
-        if kind == .nezha && !text.contains("/api/") { text += "/api/v1/server/list" }
-        if kind == .komari && !text.contains("/api/") { text += "/api/nodes" }
-        if kind == .beszel && !text.contains("/api/") { text += "/api/collections/systems/records" }
         guard let u = URL(string: text), u.host != nil else { throw URLError(.badURL) }
         return u
     }
 
-    /// 面板根地址（导入节点时存到每台服务器的 url 上，刷新时再补接口路径）。
-    static func panelBase(_ urlText: String) -> String {
-        var text = urlText.trimmingCharacters(in: .whitespaces)
-        if !text.isEmpty && !text.contains("://") { text = "https://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        for suffix in ["/api/v1/server/list", "/api/nodes", "/api/collections/systems/records"] {
-            if text.hasSuffix(suffix) { text.removeLast(suffix.count) }
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        return text
-    }
 }
 
 // MARK: - 历史 CSV 导出
@@ -585,83 +571,7 @@ enum HistoryCSV {
     }
 }
 
-// MARK: - 面板多节点自动发现导入
-
-struct DiscoveredNode: Identifiable, Equatable {
-    var name: String
-    var host: String
-    var group: String
-    var online: Bool?
-    var id: String { (host.isEmpty ? name : host).lowercased() + "|" + name.lowercased() }
-}
-
-enum PanelDiscovery {
-    /// 从哪吒 / Komari / Beszel 面板接口返回里抽节点列表，字段宽松匹配。
-    static func parse(data: Data, kind: ProbeKind) -> [DiscoveredNode] {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) else { return [] }
-        var seen = Set<String>()
-        var out: [DiscoveredNode] = []
-        for d in MetricsParser.collect(obj) {
-            let name = MetricsParser.str(d, ["name", "hostname", "title", "display_name"])
-            var host = MetricsParser.str(d, ["ipv4", "ip", "host", "address", "ipv6"])
-            // host 字段有时是面板给的状态对象合并残留或带端口的地址，去掉端口
-            if host.contains("://") { host = URL(string: host)?.host ?? host }
-            if name.isEmpty && host.isEmpty { continue }
-            let group = MetricsParser.str(d, ["group", "tag", "region", "location", "category"])
-            let online: Bool?
-            if let b = d["online"] as? Bool { online = b }
-            else if let b = d["is_online"] as? Bool { online = b }
-            else {
-                let st = MetricsParser.str(d, ["status"]).lowercased()
-                online = st.isEmpty ? nil : ["up", "online", "running", "ok"].contains(st)
-            }
-            let node = DiscoveredNode(name: name.isEmpty ? host : name, host: host,
-                                      group: group, online: online)
-            if seen.insert(node.id).inserted { out.append(node) }
-        }
-        return out.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    struct ImportResult {
-        var servers: [ServerNode]
-        var added = 0
-        var skipped = 0
-    }
-
-    /// 勾选的节点批量变成服务器：url 存面板根地址、host 存节点地址（没地址用名称，
-    /// 刷新时靠名称匹配面板返回）；与已有同类型+同面板+同节点去重。
-    static func makeServers(nodes: [DiscoveredNode], kind: ProbeKind, panelURL: String,
-                            token: String, siteID: UUID?,
-                            existing: [ServerNode]) -> ImportResult {
-        let base = ProbeURL.panelBase(panelURL)
-        func key(kind: ProbeKind, url: String, identity: String) -> String {
-            [kind.rawValue, ProbeURL.panelBase(url), identity].joined(separator: "|").lowercased()
-        }
-        var known = Set(existing.map {
-            key(kind: $0.kind, url: $0.url, identity: $0.host.isEmpty ? $0.name : $0.host)
-        })
-        var result = ImportResult(servers: existing)
-        for node in nodes {
-            let identity = node.host.isEmpty ? node.name : node.host
-            let k = key(kind: kind, url: base, identity: identity)
-            if known.contains(k) { result.skipped += 1; continue }
-            var s = ServerNode(name: node.name)
-            s.siteID = siteID
-            s.kind = kind
-            s.url = base
-            s.token = token
-            s.host = identity
-            if !node.group.isEmpty { s.group = node.group }
-            known.insert(k)
-            result.servers.append(s)
-            result.added += 1
-        }
-        return result
-    }
-}
-
-
-// MARK: - Komari 式历史范围 / 聚合 / 账期（纯函数，可单测）
+// MARK: - 历史范围 / 聚合 / 账期（纯函数，可单测）
 
 enum HistoryRange: String, CaseIterable, Identifiable {
     case m10 = "10分钟", h1 = "1小时", h6 = "6小时", d1 = "24小时", d7 = "7天", d30 = "30天", all = "全部"

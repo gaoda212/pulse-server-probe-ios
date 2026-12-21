@@ -49,28 +49,6 @@ enum ProbeClient {
 
     static func url(_ s: ServerNode) throws -> URL { try ProbeURL.build(s) }
 
-    /// 面板多节点发现：拉面板节点列表供勾选批量导入。
-    static func discover(kind: ProbeKind, panelURL: String, token: String) async throws -> [DiscoveredNode] {
-        var r = URLRequest(url: try ProbeURL.build(kind: kind, urlText: panelURL, host: ""))
-        r.timeoutInterval = 15
-        if !token.isEmpty {
-            r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            r.setValue(token, forHTTPHeaderField: "X-API-Key")
-        }
-        let (data, resp) = try await URLSession.shared.data(for: r)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            throw NSError(domain: "Pulse", code: code,
-                          userInfo: [NSLocalizedDescriptionKey: FriendlyError.httpStatus(code)])
-        }
-        let nodes = PanelDiscovery.parse(data: data, kind: kind)
-        if nodes.isEmpty {
-            throw NSError(domain: "Pulse", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "面板返回里没找到节点，检查面板类型和地址"])
-        }
-        return nodes
-    }
-
     static func tcp(host: String, port: Int) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             let conn = NWConnection(host: NWEndpoint.Host(host),

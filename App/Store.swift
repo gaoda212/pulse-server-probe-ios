@@ -270,19 +270,6 @@ import WidgetKit
         } catch { return nil }
     }
 
-    /// 面板发现导入落地：去重后批量加入，返回给用户看的结果文案。
-    func importDiscovered(nodes: [DiscoveredNode], kind: ProbeKind, panelURL: String,
-                          token: String, siteID: UUID?) -> String {
-        let result = PanelDiscovery.makeServers(nodes: nodes, kind: kind, panelURL: panelURL,
-                                                token: token, siteID: siteID ?? currentSite?.id,
-                                                existing: servers)
-        servers = result.servers
-        scheduleExpiryReminders()
-        publishSnapshot()
-        Task { await refresh() }
-        return "导入完成：新增 \(result.added) 台，跳过已存在的 \(result.skipped) 台"
-    }
-
     /// 到期前 N 天起每天提醒一次（按天去重）。
     func checkExpiry() {
         let day = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970

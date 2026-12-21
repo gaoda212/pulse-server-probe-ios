@@ -3,7 +3,7 @@ import Charts
 import Network
 import UIKit
 
-// MARK: - Komari 运维功能：延迟任务 / 远程文件 / Docker / 定时命令 / 通知渠道 / 状态页
+// MARK: - 运维功能：延迟任务 / 远程文件 / Docker / 定时命令 / 通知渠道 / 状态页
 
 struct PingPoint: Codable, Identifiable {
     var id = UUID(); var date = Date(); var ms: Double? // nil = 丢包
