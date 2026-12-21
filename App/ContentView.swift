@@ -999,132 +999,38 @@ struct EditView: View {
 struct AlertsView: View {
     @EnvironmentObject var store: ServerStore
 
-    var body: some View {
-        // 当前问题 / 到期列表整页只算一次。
-        let issues: [(server: ServerNode, messages: [String])] = store.servers.compactMap { server in
-            guard let metrics = store.metrics[server.id] else { return nil }
-            let usageGB = TrafficQuota.cycleUsage(
+    // 当前问题 / 到期列表整页只算一次；拆成带明确类型的计算属性，
+    // 避免 body 表达式过大导致编译器 type-check 超时。
+    private var issues: [AlertIssueItem] {
+        var result: [AlertIssueItem] = []
+        for server in store.servers {
+            guard let metrics = store.metrics[server.id] else { continue }
+            let usageGB: Double? = TrafficQuota.cycleUsage(
                 currentTotal: metrics.trafficTotal,
                 history: store.history[server.id] ?? [],
                 resetDay: server.trafficResetDay).map { $0 / 1073741824 }
-            let messages = AlertEngine.messages(server: server, metrics: metrics,
-                                                trafficUsageGB: usageGB)
-            return messages.isEmpty ? nil : (server: server, messages: messages)
+            let messages: [String] = AlertEngine.messages(
+                server: server, metrics: metrics, trafficUsageGB: usageGB)
+            if !messages.isEmpty {
+                result.append(AlertIssueItem(server: server, messages: messages))
+            }
         }
-        let expiring = store.servers.filter { $0.daysToExpiry != nil }
+        return result
+    }
+
+    private var expiring: [ServerNode] {
+        store.servers
+            .filter { $0.daysToExpiry != nil }
             .sorted { ($0.daysToExpiry ?? 9999) < ($1.daysToExpiry ?? 9999) }
-        return ScrollView {
+    }
+
+    var body: some View {
+        ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
-                SectionHeader(title: "当前问题",
-                              trailing: issues.isEmpty ? nil : "\(issues.count) 台")
-                if store.servers.isEmpty {
-                    EmptyStateCard(systemImage: "server.rack", title: "还没有服务器",
-                                   message: "先去「指标」页添加服务器。")
-                } else if issues.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        Text("一切正常").font(.headline)
-                        Spacer()
-                    }
-                    .padding(PulseLayout.cardPadding)
-                    .plainCard()
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(issues.enumerated()), id: \.element.server.id) { index, item in
-                            if index > 0 { Divider().padding(.leading, 48) }
-                            HStack(spacing: 12) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.red)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.red.opacity(0.12),
-                                                in: RoundedRectangle(cornerRadius: 10))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.server.name).lineLimit(1)
-                                    Text(item.messages.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .frame(minHeight: PulseLayout.menuRowHeight)
-                        }
-                    }
-                    .padding(.horizontal, PulseLayout.cardPadding)
-                    .plainCard()
-                }
-
-                SectionHeader(title: "到期提醒",
-                              trailing: expiring.isEmpty ? nil : "\(expiring.count) 台")
-                if expiring.isEmpty {
-                    Text("还没有设置到期日的服务器")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(PulseLayout.cardPadding)
-                        .plainCard()
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(expiring.enumerated()), id: \.element.id) { index, server in
-                            if index > 0 { Divider().padding(.leading, 48) }
-                            HStack(spacing: 12) {
-                                Image(systemName: "calendar.badge.clock")
-                                    .foregroundStyle((server.daysToExpiry ?? 99) < 0 ? .red
-                                        : (server.daysToExpiry ?? 99) <= server.expiryRemindDays
-                                            ? .orange : .secondary)
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.05),
-                                                in: RoundedRectangle(cornerRadius: 10))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(server.name).lineLimit(1)
-                                    Text(server.expiryDate?
-                                        .formatted(date: .abbreviated, time: .omitted) ?? "")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(expiryText(server) ?? "").font(.caption.bold())
-                            }
-                            .frame(minHeight: PulseLayout.menuRowHeight)
-                        }
-                    }
-                    .padding(.horizontal, PulseLayout.cardPadding)
-                    .plainCard()
-                }
-
-                SectionHeader(title: "阈值告警")
-                VStack(spacing: 0) {
-                    ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
-                        if index > 0 { Divider().padding(.leading, 48) }
-                        HStack(spacing: 12) {
-                            Image(systemName: store.metrics[server.id] == nil
-                                  ? "questionmark.circle"
-                                  : store.metrics[server.id]?.online == true
-                                    ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(store.metrics[server.id] == nil ? .secondary
-                                                 : store.metrics[server.id]?.online == true
-                                                   ? .green : .red)
-                                .frame(width: 36, height: 36)
-                                .background(Color.primary.opacity(0.05),
-                                            in: RoundedRectangle(cornerRadius: 10))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(server.name).lineLimit(1)
-                                Text(thresholdText(server))
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            Text(server.alertsEnabled ? "开" : "关")
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: PulseLayout.menuRowHeight)
-                    }
-                    if store.servers.isEmpty {
-                        Text("还没有服务器").foregroundStyle(.secondary)
-                            .frame(minHeight: PulseLayout.menuRowHeight)
-                    }
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
-                Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在「设置 → 刷新与后台」里可改次数。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                issuesSection(items: issues)
+                expirySection(servers: expiring)
+                thresholdSection
+                footnote
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
@@ -1133,16 +1039,183 @@ struct AlertsView: View {
         .navigationTitle("告警")
     }
 
-    func thresholdText(_ server: ServerNode) -> String {
-        var parts = ["CPU>\(Int(server.cpuAlert))%",
-                     "内存>\(Int(server.memAlert))%",
-                     "磁盘>\(Int(server.diskAlert))%"]
+    @ViewBuilder
+    private func issuesSection(items: [AlertIssueItem]) -> some View {
+        SectionHeader(title: "当前问题",
+                      trailing: items.isEmpty ? nil : "\(items.count) 台")
+        if store.servers.isEmpty {
+            EmptyStateCard(systemImage: "server.rack", title: "还没有服务器",
+                           message: "先去「指标」页添加服务器。")
+        } else if items.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("一切正常").font(.headline)
+                Spacer()
+            }
+            .padding(PulseLayout.cardPadding)
+            .plainCard()
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Divider().padding(.leading, 48) }
+                    AlertIssueRow(item: item)
+                }
+            }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .plainCard()
+        }
+    }
+
+    @ViewBuilder
+    private func expirySection(servers: [ServerNode]) -> some View {
+        SectionHeader(title: "到期提醒",
+                      trailing: servers.isEmpty ? nil : "\(servers.count) 台")
+        if servers.isEmpty {
+            Text("还没有设置到期日的服务器")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(PulseLayout.cardPadding)
+                .plainCard()
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
+                    if index > 0 { Divider().padding(.leading, 48) }
+                    AlertExpiryRow(server: server)
+                }
+            }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .plainCard()
+        }
+    }
+
+    @ViewBuilder
+    private var thresholdSection: some View {
+        SectionHeader(title: "阈值告警")
+        VStack(spacing: 0) {
+            ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
+                if index > 0 { Divider().padding(.leading, 48) }
+                AlertThresholdRow(server: server,
+                                  online: store.metrics[server.id]?.online)
+            }
+            if store.servers.isEmpty {
+                Text("还没有服务器").foregroundStyle(.secondary)
+                    .frame(minHeight: PulseLayout.menuRowHeight)
+            }
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
+    }
+
+    private var footnote: some View {
+        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在「设置 → 刷新与后台」里可改次数。")
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AlertIssueItem: Identifiable {
+    let server: ServerNode
+    let messages: [String]
+    var id: UUID { server.id }
+}
+
+private struct AlertIssueRow: View {
+    let item: AlertIssueItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .frame(width: 36, height: 36)
+                .background(Color.red.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.server.name).lineLimit(1)
+                Text(item.messages.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .frame(minHeight: PulseLayout.menuRowHeight)
+    }
+}
+
+private struct AlertExpiryRow: View {
+    let server: ServerNode
+
+    private var iconColor: Color {
+        let days: Int = server.daysToExpiry ?? 99
+        if days < 0 { return .red }
+        if days <= server.expiryRemindDays { return .orange }
+        return .secondary
+    }
+
+    private var dateText: String {
+        server.expiryDate?.formatted(date: .abbreviated, time: .omitted) ?? ""
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "calendar.badge.clock")
+                .foregroundStyle(iconColor)
+                .frame(width: 36, height: 36)
+                .background(Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(server.name).lineLimit(1)
+                Text(dateText)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(expiryText(server) ?? "").font(.caption.bold())
+        }
+        .frame(minHeight: PulseLayout.menuRowHeight)
+    }
+}
+
+private struct AlertThresholdRow: View {
+    let server: ServerNode
+    let online: Bool?
+
+    private var iconName: String {
+        guard let online else { return "questionmark.circle" }
+        return online ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+    }
+
+    private var iconColor: Color {
+        guard let online else { return .secondary }
+        return online ? .green : .red
+    }
+
+    private var thresholdText: String {
+        var parts: [String] = ["CPU>\(Int(server.cpuAlert))%",
+                               "内存>\(Int(server.memAlert))%",
+                               "磁盘>\(Int(server.diskAlert))%"]
         if server.swapAlert > 0 { parts.append("Swap>\(Int(server.swapAlert))%") }
         if server.loadAlert > 0 {
             parts.append("负载>\(String(format: "%.1f", server.loadAlert))")
         }
         if server.latencyAlertMs > 0 { parts.append("延迟>\(server.latencyAlertMs)ms") }
         return parts.joined(separator: " ")
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: iconName)
+                .foregroundStyle(iconColor)
+                .frame(width: 36, height: 36)
+                .background(Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(server.name).lineLimit(1)
+                Text(thresholdText)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(server.alertsEnabled ? "开" : "关")
+                .foregroundStyle(.secondary)
+        }
+        .frame(minHeight: PulseLayout.menuRowHeight)
     }
 }
 
