@@ -17,3 +17,13 @@ jobs:
           set -o pipefail
           xcodebuild -project Pulse.xcodeproj -scheme Pulse -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
           grep -E "error:|BUILD" build.log | tail -20
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload && cp -R ~/Library/Developer/Xcode/DerivedData/Pulse-*/Build/Products/Release-iphoneos/Pulse.app Payload/ 2>/dev/null || find . -name Pulse.app -path "*Release-iphoneos*" -exec cp -R {} Payload/ \;
+          zip -r Pulse.ipa Payload
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pulse-unsigned-ipa
+          path: Pulse.ipa
