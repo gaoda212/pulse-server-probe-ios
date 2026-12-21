@@ -1,11 +1,15 @@
 name: iOS Build Check (unsigned)
 on:
-  push: {branches: [main]}
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -27,3 +31,12 @@ jobs:
         with:
           name: Pulse-unsigned-ipa
           path: Pulse.ipa
+      - name: Publish GitHub Release with unsigned IPA
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Pulse.ipa
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            未签名 IPA（`Pulse.ipa`），供自签安装。
