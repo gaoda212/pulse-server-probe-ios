@@ -1,9 +1,24 @@
-# Pulse · 服务器探针
+# Pulse · Server Probe
 
-Pulse 是一款 iOS 服务器探针监控 App。原生液态玻璃界面，服务器列表、CPU / 内存 / 磁盘 / 网络 / 负载 / 在线状态、历史图表与告警。仅供学习与自用研究。
+Pulse is an iOS server monitoring app with a native Liquid Glass interface: server list, CPU / memory / disk / network / load / online status, history charts, and alerts. For learning and personal use only.
 
-只用自己的连接方式：自建 Agent（服务器跑 `agent/pulse-agent.py`）、HTTP 探活、TCP 探活。不连接任何第三方探针面板。只填主机时按 `http://主机:9100/metrics` 连自己的 Agent。
+Pulse only uses its own connections: a self-hosted agent (`agent/pulse-agent.py` running on your server), HTTP probes, and TCP probes. It does not connect to any third-party monitoring panel. If you enter only a host, it connects to your agent at `http://<host>:9100/metrics`.
 
-功能：多站点切换、分组/搜索/排序、桌面/锁屏小组件（可自选显示哪几台）、后台巡检告警（离线/恢复/CPU/内存/磁盘/Swap/负载/延迟/流量超额，连续 N 次防抖）、流量统计与配额、到期提醒、历史曲线（保留 30 天，10分钟–30天范围、平均/P95/EWMA 聚合）与 CSV 导出、配置导入导出、内置 SSH 终端、延迟任务、90 天可用率、远程文件管理、Docker 容器、定时/远程命令、通知渠道、状态页 HTML 导出。
+## Agent
 
-自签注意：App 与小组件扩展都要带 App Group `group.com.example.pulse`，小组件 bundle id 为主 App 的 `.widget` 后缀。
+Run the agent on each server you want to monitor:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py
+PULSE_TOKEN=your-password python3 pulse-agent.py
+```
+
+Then add the server in Pulse with the same token.
+
+## Features
+
+Multi-site switching, grouping / search / sorting, Home Screen and Lock Screen widgets (choose which servers to show), background checks with alerts (offline / recovery / CPU / memory / disk / Swap / load / latency / traffic quota, with consecutive-hit debouncing), traffic statistics and quotas, expiry reminders, history charts (30 days retained, 10-minute to 30-day ranges, average / P95 / EWMA aggregation) with CSV export, config import/export, built-in SSH terminal, latency tasks, 90-day uptime, remote file management, Docker containers, scheduled / remote commands, notification channels, and HTML status page export.
+
+## Self-signing
+
+Both the app and the widget extension need the App Group `group.com.example.pulse`. The widget bundle ID is the main app's bundle ID with a `.widget` suffix.
