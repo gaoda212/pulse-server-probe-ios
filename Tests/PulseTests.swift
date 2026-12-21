@@ -196,4 +196,154 @@ final class PulseTests: XCTestCase {
         XCTAssertTrue(FriendlyError.httpStatus(404).contains("接口不存在"))
         XCTAssertEqual(FriendlyError.message(for: URLError(.timedOut)), "连接超时")
     }
+
+    // MARK: - 告警防抖
+
+    func testDebounceJitterDoesNotNotify() {
+        var d = AlertDebouncer()
+        let hot = [AlertIssue(key: "cpu", message: "CPU 95%")]
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
+        // 抖一下恢复，计数清零
+        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
+        // 连续第三次才通知，且只通知一次
+        XCTAssertEqual(d.process(issues: hot, confirmCount: 3).triggered.count, 1)
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
+        // 恢复也要连续 3 次
+        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
+        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).recovered.isEmpty)
+        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
+        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
+        XCTAssertEqual(d.process(issues: [], confirmCount: 3).recovered.first?.key, "cpu")
+    }
+
+    func testDebounceImmediateAndOfflineFreeze() {
+        var d = AlertDebouncer()
+        // N=1 立即通知（旧行为）
+        let cpu = [AlertIssue(key: "cpu", message: "CPU 95%")]
+        XCTAssertEqual(d.process(issues: cpu, confirmCount: 1).triggered.count, 1)
+        // 离线期间不给 CPU 累计恢复
+        let offline = [AlertIssue(key: "offline", message: "离线")]
+        _ = d.process(issues: offline, confirmCount: 2)
+        let second = d.process(issues: offline, confirmCount: 2)
+        XCTAssertEqual(second.triggered.first?.key, "offline")
+        XCTAssertTrue(second.recovered.isEmpty)
+        // 回来且 CPU 正常：offline 与 cpu 各自累计恢复
+        XCTAssertTrue(d.process(issues: [], confirmCount: 2).recovered.isEmpty)
+        XCTAssertEqual(d.process(issues: [], confirmCount: 2).recovered.count, 2)
+    }
+
+    func testAlertIssueKeysStableAcrossValues() {
+        var s = ServerNode(name: "vps")
+        s.host = "1.2.3.4"
+        let a = AlertEngine.issues(server: s, metrics: Metrics(online: true, cpu: 95))
+        let b = AlertEngine.issues(server: s, metrics: Metrics(online: true, cpu: 99))
+        XCTAssertEqual(a.map(\.key), b.map(\.key))
+    }
+
+    // MARK: - CSV
+
+    func testHistoryCSV() {
+        let point = HistoryPoint(cpu: 42, memory: 61, netIn: 1024, netOut: 2048,
+                                 trafficIn: 100, trafficOut: 200, disk: 70, latencyMs: 12,
+                                 date: Date(timeIntervalSince1970: 1_800_000_000))
+        let csv = HistoryCSV.make(rows: [(serverName: "tokyo,1", points: [point])])
+        let lines = csv.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.first, HistoryCSV.header)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[1].contains("\"tokyo,1\""))
+        XCTAssertTrue(lines[1].contains(",42,61,70,1024,2048,100,200,12"))
+        XCTAssertEqual(HistoryCSV.escape("a\"b"), "\"a\"\"b\"")
+    }
+
+    // MARK: - 面板发现导入
+
+    func testPanelDiscoveryParseAndImportDedup() {
+        let komari = #"{"data":[{"name":"tokyo","ipv4":"1.2.3.4","region":"JP","online":true},{"name":"osaka","ipv4":"5.6.7.8","online":false}]}"#
+        let nodes = PanelDiscovery.parse(data: Data(komari.utf8), kind: .komari)
+        XCTAssertEqual(nodes.count, 2)
+        XCTAssertEqual(nodes.first?.name, "osaka")
+        XCTAssertEqual(nodes.last?.group, "JP")
+        XCTAssertEqual(nodes.last?.online, true)
+
+        let siteID = UUID()
+        let first = PanelDiscovery.makeServers(nodes: nodes, kind: .komari,
+                                               panelURL: "panel.example.com/", token: "tk",
+                                               siteID: siteID, existing: [])
+        XCTAssertEqual(first.added, 2)
+        XCTAssertEqual(first.servers.first?.url, "https://panel.example.com")
+        XCTAssertEqual(first.servers.first?.siteID, siteID)
+        // 再导入一次全部去重
+        let again = PanelDiscovery.makeServers(nodes: nodes, kind: .komari,
+                                               panelURL: "https://panel.example.com/api/nodes",
+                                               token: "tk", siteID: siteID, existing: first.servers)
+        XCTAssertEqual(again.added, 0)
+        XCTAssertEqual(again.skipped, 2)
+    }
+
+    func testPanelDiscoveryBeszelAndNezhaShapes() {
+        let beszel = #"{"items":[{"name":"nas","host":"192.168.1.10","status":"up"}]}"#
+        let b = PanelDiscovery.parse(data: Data(beszel.utf8), kind: .beszel)
+        XCTAssertEqual(b.first?.host, "192.168.1.10")
+        XCTAssertEqual(b.first?.online, true)
+        let nezha = #"{"data":[{"name":"vps1","host":{"platform":"linux"},"state":{"cpu":10}}]}"#
+        let n = PanelDiscovery.parse(data: Data(nezha.utf8), kind: .nezha)
+        XCTAssertEqual(n.first?.name, "vps1")
+    }
+
+    // MARK: - Widget 选择
+
+    func testWidgetSelectionAndOldSnapshot() throws {
+        let a = WidgetServer(id: "a", name: "A", online: true)
+        let b = WidgetServer(id: "b", name: "B", online: false)
+        let snap = PulseSnapshot(siteName: "s", onlineCount: 1, totalCount: 1,
+                                 servers: [a], allServers: [a, b])
+        XCTAssertEqual(snap.displayServers(selection: []).map(\.id), ["a"])
+        XCTAssertEqual(snap.displayServers(selection: ["b", "a"]).map(\.id), ["b", "a"])
+        XCTAssertEqual(snap.displayServers(selection: ["gone"]).map(\.id), ["a"])
+        // 旧快照 JSON 没有 allServers 也能解
+        let old = #"{"siteName":"s","onlineCount":1,"totalCount":1,"servers":[{"id":"a","name":"A","online":true}]}"#
+        let decoded = try JSONDecoder().decode(PulseSnapshot.self, from: Data(old.utf8))
+        XCTAssertEqual(decoded.allServers.map(\.id), ["a"])
+    }
+
+    // MARK: - SSH wire / ANSI
+
+    func testSSHWireEncoding() {
+        XCTAssertEqual([UInt8](SSHWire.uint32(0x01020304)), [1, 2, 3, 4])
+        XCTAssertEqual([UInt8](SSHWire.string("ab")), [0, 0, 0, 2, 0x61, 0x62])
+        // mpint：最高位为 1 补 0x00，前导零去掉，全零为空
+        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0x80, 0x01]))), [0, 0, 0, 3, 0, 0x80, 0x01])
+        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0, 0, 0x7f]))), [0, 0, 0, 1, 0x7f])
+        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0, 0]))), [0, 0, 0, 0])
+        for len in 0..<64 {
+            let plain = SSHWire.plainPadding(payloadLength: len)
+            XCTAssertGreaterThanOrEqual(plain, 4)
+            XCTAssertEqual((4 + 1 + len + plain) % 8, 0)
+            let gcm = SSHWire.gcmPadding(payloadLength: len)
+            XCTAssertGreaterThanOrEqual(gcm, 4)
+            XCTAssertEqual((1 + len + gcm) % 16, 0)
+        }
+        var reader = SSHReader(data: SSHWire.string("hi") + SSHWire.uint32(7) + SSHWire.boolean(true))
+        XCTAssertEqual(reader.string(), "hi")
+        XCTAssertEqual(reader.uint32(), 7)
+        XCTAssertTrue(reader.boolean())
+    }
+
+    func testANSISanitize() {
+        XCTAssertEqual(ANSITerminal.sanitize("\u{1B}[31mred\u{1B}[0m ok\r\nnext"), "red ok\nnext")
+        XCTAssertEqual(ANSITerminal.sanitize("\u{1B}]0;title\u{07}prompt$ "), "prompt$ ")
+        XCTAssertEqual(ANSITerminal.sanitize("abc\u{08}d"), "abd")
+    }
+
+    func testOldServerJSONSSHAuthDefault() throws {
+        let old = #"{"name":"old","host":"1.2.3.4"}"#
+        let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
+        XCTAssertEqual(s.sshAuthMethod, "password")
+        // 旧备份没有 alertConfirmCount
+        let backup = try ConfigBackup.decode(from: #"{"sites":[],"servers":[]}"#)
+        XCTAssertNil(backup.alertConfirmCount)
+    }
 }

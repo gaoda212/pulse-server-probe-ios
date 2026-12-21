@@ -4,6 +4,8 @@ import SwiftUI
 struct PulseEntry: TimelineEntry {
     var date: Date
     var snapshot: PulseSnapshot?
+    /// App 内选中的服务器 id（空 = 总览）。
+    var selection: [String] = []
 }
 
 struct PulseProvider: TimelineProvider {
@@ -11,10 +13,10 @@ struct PulseProvider: TimelineProvider {
         PulseEntry(date: Date(), snapshot: nil)
     }
     func getSnapshot(in context: Context, completion: @escaping (PulseEntry) -> Void) {
-        completion(PulseEntry(date: Date(), snapshot: PulseSnapshot.load()))
+        completion(PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), selection: PulseShared.loadWidgetSelection()))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
-        let entry = PulseEntry(date: Date(), snapshot: PulseSnapshot.load())
+        let entry = PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), selection: PulseShared.loadWidgetSelection())
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date()
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -36,19 +38,24 @@ struct PulseWidgetView: View {
     }
 
     @ViewBuilder func content(_ snap: PulseSnapshot) -> some View {
+        let picked = snap.pickedServers(selection: entry.selection)
+        let shown = snap.displayServers(selection: entry.selection)
+        let online = picked.isEmpty ? snap.onlineCount : picked.filter(\.online).count
+        let total = picked.isEmpty ? snap.totalCount : picked.count
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
-                Text(snap.siteName.isEmpty ? "Pulse" : snap.siteName).font(.caption.bold()).lineLimit(1)
+                Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Pulse" : snap.siteName) : "Pulse 选中")
+                    .font(.caption.bold()).lineLimit(1)
                 Spacer()
-                Text("\(snap.onlineCount)/\(snap.totalCount)").font(.caption.bold())
+                Text("\(online)/\(total)").font(.caption.bold())
             }
             if family == .systemSmall {
-                if let first = snap.servers.first { row(first) }
+                if let first = shown.first { row(first) }
                 Text(snap.updatedAt.formatted(date: .omitted, time: .shortened))
                     .font(.caption2).foregroundStyle(.secondary)
             } else {
-                ForEach(Array(snap.servers.prefix(family == .systemLarge ? 8 : 4))) { s in row(s) }
+                ForEach(Array(shown.prefix(family == .systemLarge ? 8 : 4))) { s in row(s) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -77,7 +84,7 @@ struct PulseWidget: Widget {
             }
         }
         .configurationDisplayName("Pulse 服务器")
-        .description("在线状态、CPU 与到期提醒")
+        .description("在线状态、CPU 与到期提醒；可在 App 设置里选显示哪几台")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular])
     }
 }

@@ -11,6 +11,19 @@ struct Site: Identifiable, Codable, Equatable {
     var name = "默认站点"
     var baseURL = ""
     var token = ""
+
+    enum CodingKeys: String, CodingKey { case id, name, baseURL, token }
+    init() {}
+    init(name: String, baseURL: String, token: String) {
+        self.name = name; self.baseURL = baseURL; self.token = token
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "默认站点"
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+    }
 }
 
 struct ServerNode: Identifiable, Codable, Equatable {
@@ -29,6 +42,8 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var alertsEnabled = true
     var sshUser = "root"
     var sshPort = 22
+    /// 内置终端认证方式："password" 或 "key"（App 内生成的 ed25519 密钥，私钥只存 Keychain）。
+    var sshAuthMethod = "password"
     var expiryDate: Date?
     var expiryRemindDays = 7
     var trafficQuotaGB = 0.0
@@ -49,7 +64,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, siteID, name, host, kind, url, token, port, group
         case cpuAlert, memAlert, diskAlert, alertsEnabled
-        case sshUser, sshPort, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
+        case sshUser, sshPort, sshAuthMethod, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
         case latencyAlertMs, loadAlert, swapAlert
     }
     init() {}
@@ -71,6 +86,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
         alertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .alertsEnabled) ?? true
         sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? "root"
         sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 22
+        sshAuthMethod = try c.decodeIfPresent(String.self, forKey: .sshAuthMethod) ?? "password"
         expiryDate = try c.decodeIfPresent(Date.self, forKey: .expiryDate)
         expiryRemindDays = try c.decodeIfPresent(Int.self, forKey: .expiryRemindDays) ?? 7
         trafficQuotaGB = try c.decodeIfPresent(Double.self, forKey: .trafficQuotaGB) ?? 0

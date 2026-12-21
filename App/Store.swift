@@ -16,11 +16,29 @@ import WidgetKit
     @Published var backgroundAlerts = true {
         didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "bgAlerts") }
     }
+    /// 告警防抖：连续命中这么多次才通知，恢复同理。1 = 立即通知（旧行为）。
+    @Published var alertConfirmCount = 3 {
+        didSet { UserDefaults.standard.set(alertConfirmCount, forKey: "alertConfirmCount") }
+    }
+    /// 小组件显示的服务器（空 = 当前站点总览），同步到 App Group 给小组件读。
+    @Published var widgetServerIDs: [UUID] = [] {
+        didSet {
+            PulseShared.saveWidgetSelection(widgetServerIDs.map(\.uuidString))
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
     private var timer: Timer?
     private var alerted: Set<String> = [] {
         didSet { UserDefaults.standard.set(Array(alerted), forKey: "alertedKeys") }
     }
-    private var wasOffline: Set<UUID> = []
+    /// 每台服务器的告警防抖状态，持久化以便后台巡检跨启动接着计数。
+    private var debouncers: [UUID: AlertDebouncer] = [:] {
+        didSet {
+            if let d = try? JSONEncoder().encode(debouncers) {
+                UserDefaults.standard.set(d, forKey: "alertDebouncers")
+            }
+        }
+    }
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "sites"),
@@ -40,6 +58,12 @@ import WidgetKit
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
         }
+        if UserDefaults.standard.object(forKey: "alertConfirmCount") != nil {
+            alertConfirmCount = min(max(UserDefaults.standard.integer(forKey: "alertConfirmCount"), 1), 10)
+        }
+        if let d = UserDefaults.standard.data(forKey: "alertDebouncers"),
+           let v = try? JSONDecoder().decode([UUID: AlertDebouncer].self, from: d) { debouncers = v }
+        widgetServerIDs = PulseShared.loadWidgetSelection().compactMap(UUID.init(uuidString:))
         if let keys = UserDefaults.standard.stringArray(forKey: "alertedKeys") {
             let today = String(Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970))
             alerted = Set(keys.filter { !$0.hasPrefix("expiry-") || $0.hasSuffix(today) })
@@ -116,15 +140,25 @@ import WidgetKit
     }
 
     func publishSnapshot() {
-        let list = siteServers.map { s in
+        func widget(_ s: ServerNode) -> WidgetServer {
             WidgetServer(id: s.id.uuidString, name: s.name,
                          online: metrics[s.id]?.online == true,
                          cpu: metrics[s.id]?.cpu, memory: metrics[s.id]?.memory,
                          disk: metrics[s.id]?.disk, daysToExpiry: s.daysToExpiry)
         }
         PulseSnapshot(updatedAt: Date(), siteName: currentSite?.name ?? "",
-                      onlineCount: onlineCount, totalCount: siteServers.count, servers: list).save()
+                      onlineCount: onlineCount, totalCount: siteServers.count,
+                      servers: siteServers.map(widget), allServers: servers.map(widget)).save()
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func toggleWidgetServer(_ server: ServerNode) {
+        if let i = widgetServerIDs.firstIndex(of: server.id) {
+            widgetServerIDs.remove(at: i)
+        } else if widgetServerIDs.count < 8 {
+            widgetServerIDs.append(server.id)
+        }
+        publishSnapshot()
     }
 
     func notify(id: String, title: String, body: String) {
@@ -134,22 +168,26 @@ import WidgetKit
     }
 
     func checkAlert(_ s: ServerNode, _ m: Metrics) {
-        guard s.alertsEnabled else { return }
-        if !m.online {
-            wasOffline.insert(s.id)
-        } else if wasOffline.remove(s.id) != nil {
-            notify(id: "recovered-\(s.id.uuidString)-\(Int(Date().timeIntervalSince1970))",
-                   title: s.name, body: "已恢复在线")
-        }
-        let msgs = AlertEngine.messages(server: s, metrics: m)
-        let key = s.id.uuidString + msgs.joined()
-        if msgs.isEmpty {
-            alerted = alerted.filter { !$0.hasPrefix(s.id.uuidString) }
+        guard s.alertsEnabled else {
+            if debouncers[s.id] != nil { debouncers[s.id] = nil }
             return
         }
-        if alerted.contains(key) { return }
-        alerted.insert(key)
-        notify(id: key, title: s.name, body: msgs.joined(separator: " · "))
+        var debouncer = debouncers[s.id] ?? AlertDebouncer()
+        let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m),
+                                       confirmCount: alertConfirmCount)
+        debouncers[s.id] = debouncer
+        if !events.triggered.isEmpty {
+            notify(id: "alert-\(s.id.uuidString)-\(Int(Date().timeIntervalSince1970))",
+                   title: s.name,
+                   body: events.triggered.map(\.message).joined(separator: " · "))
+        }
+        if !events.recovered.isEmpty {
+            let labels = events.recovered.map(\.label).joined(separator: "、")
+            let body = events.recovered.contains { $0.key == "offline" } && events.recovered.count == 1
+                ? "已恢复在线" : "\(labels) 已恢复正常"
+            notify(id: "recovered-\(s.id.uuidString)-\(Int(Date().timeIntervalSince1970))",
+                   title: s.name, body: body)
+        }
     }
 
     // MARK: - 服务器增删 / 备份
@@ -158,7 +196,8 @@ import WidgetKit
         servers.removeAll { $0.id == server.id }
         metrics[server.id] = nil
         history[server.id] = nil
-        wasOffline.remove(server.id)
+        debouncers[server.id] = nil
+        widgetServerIDs.removeAll { $0 == server.id }
         alerted = alerted.filter { !$0.hasPrefix(server.id.uuidString) }
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
@@ -183,7 +222,8 @@ import WidgetKit
 
     func exportBackup() -> String {
         let backup = ConfigBackup(sites: sites, servers: servers,
-                                  intervalSec: intervalSec, backgroundAlerts: backgroundAlerts)
+                                  intervalSec: intervalSec, backgroundAlerts: backgroundAlerts,
+                                  alertConfirmCount: alertConfirmCount)
         return (try? backup.jsonString()) ?? ""
     }
 
@@ -202,12 +242,43 @@ import WidgetKit
                 restartTimer()
             }
             if let bg = backup.backgroundAlerts { backgroundAlerts = bg }
+            if let count = backup.alertConfirmCount { alertConfirmCount = min(max(count, 1), 10) }
             scheduleExpiryReminders()
             publishSnapshot()
             return "导入完成：新增 \(merged.addedServers) 台服务器、\(merged.addedSites) 个站点，跳过重复 \(merged.skippedServers) 台"
         } catch {
             return "导入失败：不是有效的 Pulse 备份 JSON"
         }
+    }
+
+    /// 历史 CSV 写到临时文件供分享面板导出；没历史返回 nil。
+    /// 传 server 只导一台，不传导全部。
+    func exportHistoryCSVFile(server: ServerNode? = nil) -> URL? {
+        let targets = server.map { [$0] } ?? servers
+        let rows = targets.map { (serverName: $0.name, points: history[$0.id] ?? []) }
+        guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        let name = server.map { "pulse-history-\($0.name)-\(stamp).csv" }
+            ?? "pulse-history-all-\(stamp).csv"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try HistoryCSV.make(rows: rows).write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch { return nil }
+    }
+
+    /// 面板发现导入落地：去重后批量加入，返回给用户看的结果文案。
+    func importDiscovered(nodes: [DiscoveredNode], kind: ProbeKind, panelURL: String,
+                          token: String, siteID: UUID?) -> String {
+        let result = PanelDiscovery.makeServers(nodes: nodes, kind: kind, panelURL: panelURL,
+                                                token: token, siteID: siteID ?? currentSite?.id,
+                                                existing: servers)
+        servers = result.servers
+        scheduleExpiryReminders()
+        publishSnapshot()
+        Task { await refresh() }
+        return "导入完成：新增 \(result.added) 台，跳过已存在的 \(result.skipped) 台"
     }
 
     /// 到期前 N 天起每天提醒一次（按天去重）。

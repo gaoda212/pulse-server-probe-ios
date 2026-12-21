@@ -142,32 +142,110 @@ extension ServerNode {
 
 // MARK: - 告警判定
 
+/// 一条命中的告警。key 是稳定类别（不含数值），防抖计数按 key 走，
+/// 否则 CPU 95%→96% 会被当成新告警反复计数/通知。
+struct AlertIssue: Equatable {
+    var key: String
+    var message: String
+    var label: String {
+        switch key {
+        case "offline": return "离线"
+        case "cpu": return "CPU"
+        case "memory": return "内存"
+        case "disk": return "磁盘"
+        case "swap": return "Swap"
+        case "load": return "负载"
+        case "latency": return "延迟"
+        case "traffic": return "流量"
+        default: return key
+        }
+    }
+}
+
 enum AlertEngine {
-    /// 当前命中的告警文案；离线时只报离线，不叠加阈值噪音。
-    static func messages(server s: ServerNode, metrics m: Metrics) -> [String] {
+    /// 当前命中的告警；离线时只报离线，不叠加阈值噪音。
+    static func issues(server s: ServerNode, metrics m: Metrics) -> [AlertIssue] {
         guard s.alertsEnabled else { return [] }
-        if !m.online { return ["离线"] }
-        var msgs: [String] = []
-        if let v = m.cpu, v > s.cpuAlert { msgs.append("CPU \(Int(v))%") }
-        if let v = m.memory, v > s.memAlert { msgs.append("内存 \(Int(v))%") }
-        if let v = m.disk, v > s.diskAlert { msgs.append("磁盘 \(Int(v))%") }
-        if s.swapAlert > 0, let v = m.swap, v > s.swapAlert { msgs.append("Swap \(Int(v))%") }
+        if !m.online { return [AlertIssue(key: "offline", message: "离线")] }
+        var out: [AlertIssue] = []
+        if let v = m.cpu, v > s.cpuAlert { out.append(.init(key: "cpu", message: "CPU \(Int(v))%")) }
+        if let v = m.memory, v > s.memAlert { out.append(.init(key: "memory", message: "内存 \(Int(v))%")) }
+        if let v = m.disk, v > s.diskAlert { out.append(.init(key: "disk", message: "磁盘 \(Int(v))%")) }
+        if s.swapAlert > 0, let v = m.swap, v > s.swapAlert { out.append(.init(key: "swap", message: "Swap \(Int(v))%")) }
         if s.loadAlert > 0, let v = m.load1, v > s.loadAlert {
-            msgs.append("负载 \(String(format: "%.2f", v))")
+            out.append(.init(key: "load", message: "负载 \(String(format: "%.2f", v))"))
         }
         if s.latencyAlertMs > 0, let v = m.latencyMs, v > Double(s.latencyAlertMs) {
-            msgs.append("延迟 \(Int(v)) ms")
+            out.append(.init(key: "latency", message: "延迟 \(Int(v)) ms"))
         }
         if s.trafficQuotaGB > 0, let total = m.trafficTotal {
             let usedGB = total / 1073741824
             if usedGB > s.trafficQuotaGB {
-                msgs.append("流量超额 \(String(format: "%.1f", usedGB))/\(Int(s.trafficQuotaGB)) GB")
+                out.append(.init(key: "traffic",
+                                 message: "流量超额 \(String(format: "%.1f", usedGB))/\(Int(s.trafficQuotaGB)) GB"))
             } else if usedGB > s.trafficQuotaGB * 0.9 {
-                msgs.append("流量已用 90%")
+                out.append(.init(key: "traffic", message: "流量已用 90%"))
             }
         }
-        return msgs
+        return out
     }
+
+    static func messages(server s: ServerNode, metrics m: Metrics) -> [String] {
+        issues(server: s, metrics: m).map(\.message)
+    }
+}
+
+/// 告警防抖：同一问题连续命中 N 次才通知，恢复也要连续 N 次未命中才通知恢复。
+/// 中途抖一下（命中→未命中→命中）计数清零，不会刷屏；已通知的问题不重复通知。
+/// 状态可 Codable 持久化，后台巡检跨进程启动也接着计数。
+struct AlertDebouncer: Codable, Equatable {
+    var pending: [String: Int] = [:]    // 未通知、正在累计命中的 key
+    var active: [String] = []           // 已通知、尚未恢复的 key
+    var recovering: [String: Int] = [:] // 已通知、正在累计恢复的 key
+
+    struct Events: Equatable {
+        var triggered: [AlertIssue] = []  // 本轮新达到 N 次、该发告警通知的
+        var recovered: [AlertIssue] = []  // 本轮恢复达到 N 次、该发恢复通知的
+    }
+
+    mutating func process(issues: [AlertIssue], confirmCount: Int) -> Events {
+        let need = max(confirmCount, 1)
+        var events = Events()
+        let currentKeys = Set(issues.map(\.key))
+        let isOffline = currentKeys.contains("offline")
+
+        for issue in issues {
+            recovering[issue.key] = nil
+            if active.contains(issue.key) { continue }
+            let count = (pending[issue.key] ?? 0) + 1
+            if count >= need {
+                pending[issue.key] = nil
+                active.append(issue.key)
+                events.triggered.append(issue)
+            } else {
+                pending[issue.key] = count
+            }
+        }
+        // 未命中的 key：未通知的清零（抖动不累计）；已通知的累计恢复。
+        // 离线时阈值指标未知，不给阈值类累计恢复，免得离线期间误报「CPU 已恢复」。
+        for key in Array(pending.keys) where !currentKeys.contains(key) {
+            pending[key] = nil
+        }
+        for key in Array(active) where !currentKeys.contains(key) {
+            if isOffline && key != "offline" { continue }
+            let count = (recovering[key] ?? 0) + 1
+            if count >= need {
+                recovering[key] = nil
+                active.removeAll { $0 == key }
+                events.recovered.append(AlertIssue(key: key, message: ""))
+            } else {
+                recovering[key] = count
+            }
+        }
+        return events
+    }
+
+    mutating func reset() { pending = [:]; active = []; recovering = [:] }
 }
 
 // MARK: - 历史数据保留策略
@@ -334,6 +412,32 @@ struct ConfigBackup: Codable {
     var servers: [ServerNode] = []
     var intervalSec: Double?
     var backgroundAlerts: Bool?
+    /// 告警防抖连续命中次数（旧备份没有此字段，解码为 nil 不覆盖现有设置）。
+    var alertConfirmCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case version, exportedAt, sites, servers, intervalSec, backgroundAlerts, alertConfirmCount
+    }
+    init(version: Int = 1, exportedAt: Date = Date(), sites: [Site] = [], servers: [ServerNode] = [],
+         intervalSec: Double? = nil, backgroundAlerts: Bool? = nil, alertConfirmCount: Int? = nil) {
+        self.version = version
+        self.exportedAt = exportedAt
+        self.sites = sites
+        self.servers = servers
+        self.intervalSec = intervalSec
+        self.backgroundAlerts = backgroundAlerts
+        self.alertConfirmCount = alertConfirmCount
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
+        sites = try c.decodeIfPresent([Site].self, forKey: .sites) ?? []
+        servers = try c.decodeIfPresent([ServerNode].self, forKey: .servers) ?? []
+        intervalSec = try c.decodeIfPresent(Double.self, forKey: .intervalSec)
+        backgroundAlerts = try c.decodeIfPresent(Bool.self, forKey: .backgroundAlerts)
+        alertConfirmCount = try c.decodeIfPresent(Int.self, forKey: .alertConfirmCount)
+    }
 
     func jsonString() throws -> String {
         let encoder = JSONEncoder()
@@ -402,14 +506,256 @@ struct ConfigBackup: Codable {
 enum ProbeURL {
     /// 面板只填域名时自动补常见接口；尾斜杠先去掉避免双斜杠。
     static func build(_ s: ServerNode) throws -> URL {
-        var text = s.url.trimmingCharacters(in: .whitespaces)
-        if text.isEmpty { text = "https://\(s.host.trimmingCharacters(in: .whitespaces))" }
+        try build(kind: s.kind, urlText: s.url, host: s.host)
+    }
+
+    static func build(kind: ProbeKind, urlText: String, host: String) throws -> URL {
+        var text = urlText.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { text = "https://\(host.trimmingCharacters(in: .whitespaces))" }
         if !text.contains("://") { text = "https://" + text }
         while text.hasSuffix("/") { text.removeLast() }
-        if s.kind == .nezha && !text.contains("/api/") { text += "/api/v1/server/list" }
-        if s.kind == .komari && !text.contains("/api/") { text += "/api/nodes" }
-        if s.kind == .beszel && !text.contains("/api/") { text += "/api/collections/systems/records" }
+        if kind == .nezha && !text.contains("/api/") { text += "/api/v1/server/list" }
+        if kind == .komari && !text.contains("/api/") { text += "/api/nodes" }
+        if kind == .beszel && !text.contains("/api/") { text += "/api/collections/systems/records" }
         guard let u = URL(string: text), u.host != nil else { throw URLError(.badURL) }
         return u
+    }
+
+    /// 面板根地址（导入节点时存到每台服务器的 url 上，刷新时再补接口路径）。
+    static func panelBase(_ urlText: String) -> String {
+        var text = urlText.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty && !text.contains("://") { text = "https://" + text }
+        while text.hasSuffix("/") { text.removeLast() }
+        for suffix in ["/api/v1/server/list", "/api/nodes", "/api/collections/systems/records"] {
+            if text.hasSuffix(suffix) { text.removeLast(suffix.count) }
+        }
+        while text.hasSuffix("/") { text.removeLast() }
+        return text
+    }
+}
+
+// MARK: - 历史 CSV 导出
+
+enum HistoryCSV {
+    static let header = "timestamp_iso8601,server,cpu_percent,memory_percent,disk_percent,"
+        + "net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms"
+
+    static func escape(_ field: String) -> String {
+        if field.contains(",") || field.contains("\"") || field.contains("\n") {
+            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return field
+    }
+
+    private static func num(_ v: Double) -> String {
+        v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : String(format: "%.3f", v)
+    }
+
+    /// 一台或多台服务器的历史合并成一张表，按时间排序。
+    /// 历史点只存了这些指标（负载/Swap 当时没落历史），CSV 不编造没有的列。
+    static func make(rows: [(serverName: String, points: [HistoryPoint])]) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        var lines = [header]
+        let flat = rows.flatMap { row in row.points.map { (row.serverName, $0) } }
+            .sorted { $0.1.date < $1.1.date }
+        for (name, p) in flat {
+            lines.append([
+                formatter.string(from: p.date), escape(name),
+                num(p.cpu), num(p.memory), num(p.disk),
+                num(p.netIn), num(p.netOut),
+                num(p.trafficIn), num(p.trafficOut), num(p.latencyMs),
+            ].joined(separator: ","))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+// MARK: - 面板多节点自动发现导入
+
+struct DiscoveredNode: Identifiable, Equatable {
+    var name: String
+    var host: String
+    var group: String
+    var online: Bool?
+    var id: String { (host.isEmpty ? name : host).lowercased() + "|" + name.lowercased() }
+}
+
+enum PanelDiscovery {
+    /// 从哪吒 / Komari / Beszel 面板接口返回里抽节点列表，字段宽松匹配。
+    static func parse(data: Data, kind: ProbeKind) -> [DiscoveredNode] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var seen = Set<String>()
+        var out: [DiscoveredNode] = []
+        for d in MetricsParser.collect(obj) {
+            let name = MetricsParser.str(d, ["name", "hostname", "title", "display_name"])
+            var host = MetricsParser.str(d, ["ipv4", "ip", "host", "address", "ipv6"])
+            // host 字段有时是面板给的状态对象合并残留或带端口的地址，去掉端口
+            if host.contains("://") { host = URL(string: host)?.host ?? host }
+            if name.isEmpty && host.isEmpty { continue }
+            let group = MetricsParser.str(d, ["group", "tag", "region", "location", "category"])
+            let online: Bool?
+            if let b = d["online"] as? Bool { online = b }
+            else if let b = d["is_online"] as? Bool { online = b }
+            else {
+                let st = MetricsParser.str(d, ["status"]).lowercased()
+                online = st.isEmpty ? nil : ["up", "online", "running", "ok"].contains(st)
+            }
+            let node = DiscoveredNode(name: name.isEmpty ? host : name, host: host,
+                                      group: group, online: online)
+            if seen.insert(node.id).inserted { out.append(node) }
+        }
+        return out.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    struct ImportResult {
+        var servers: [ServerNode]
+        var added = 0
+        var skipped = 0
+    }
+
+    /// 勾选的节点批量变成服务器：url 存面板根地址、host 存节点地址（没地址用名称，
+    /// 刷新时靠名称匹配面板返回）；与已有同类型+同面板+同节点去重。
+    static func makeServers(nodes: [DiscoveredNode], kind: ProbeKind, panelURL: String,
+                            token: String, siteID: UUID?,
+                            existing: [ServerNode]) -> ImportResult {
+        let base = ProbeURL.panelBase(panelURL)
+        func key(kind: ProbeKind, url: String, identity: String) -> String {
+            [kind.rawValue, ProbeURL.panelBase(url), identity].joined(separator: "|").lowercased()
+        }
+        var known = Set(existing.map {
+            key(kind: $0.kind, url: $0.url, identity: $0.host.isEmpty ? $0.name : $0.host)
+        })
+        var result = ImportResult(servers: existing)
+        for node in nodes {
+            let identity = node.host.isEmpty ? node.name : node.host
+            let k = key(kind: kind, url: base, identity: identity)
+            if known.contains(k) { result.skipped += 1; continue }
+            var s = ServerNode(name: node.name)
+            s.siteID = siteID
+            s.kind = kind
+            s.url = base
+            s.token = token
+            s.host = identity
+            if !node.group.isEmpty { s.group = node.group }
+            known.insert(k)
+            result.servers.append(s)
+            result.added += 1
+        }
+        return result
+    }
+}
+
+// MARK: - SSH wire 编解码（纯函数，SSHClient 用）
+
+enum SSHWire {
+    static func uint32(_ v: UInt32) -> Data {
+        Data([UInt8(v >> 24), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)])
+    }
+    static func string(_ data: Data) -> Data { uint32(UInt32(data.count)) + data }
+    static func string(_ text: String) -> Data { string(Data(text.utf8)) }
+    static func boolean(_ b: Bool) -> Data { Data([b ? 1 : 0]) }
+    /// mpint：大端无符号整数的二补数编码，最高位为 1 时补 0x00；全零编码为空串。
+    static func mpint(_ bytes: Data) -> Data {
+        var b = [UInt8](bytes)
+        while b.count > 1 && b.first == 0 { b.removeFirst() }
+        if b.allSatisfy({ $0 == 0 }) { return string(Data()) }
+        if let first = b.first, first & 0x80 != 0 { b.insert(0, at: 0) }
+        return string(Data(b))
+    }
+    /// 明文包 padding 长度：总长（4 字节长度 + 包体）对齐 8，padding 至少 4。
+    static func plainPadding(payloadLength: Int) -> Int {
+        var pad = 8 - ((4 + 1 + payloadLength) % 8)
+        if pad < 4 { pad += 8 }
+        return pad
+    }
+    /// AES-GCM 包 padding：被加密部分（1 + payload + padding）对齐 16，padding 至少 4。
+    static func gcmPadding(payloadLength: Int) -> Int {
+        var pad = 16 - ((1 + payloadLength) % 16)
+        if pad < 4 { pad += 16 }
+        return pad
+    }
+}
+
+struct SSHReader {
+    var data: Data
+    var offset = 0
+    var remaining: Int { data.count - offset }
+    mutating func byte() -> UInt8? {
+        guard offset < data.count else { return nil }
+        defer { offset += 1 }
+        return data[data.startIndex + offset]
+    }
+    mutating func uint32() -> UInt32? {
+        guard remaining >= 4 else { return nil }
+        let b = [UInt8](data.dropFirst(offset).prefix(4))
+        offset += 4
+        return (UInt32(b[0]) << 24) | (UInt32(b[1]) << 16) | (UInt32(b[2]) << 8) | UInt32(b[3])
+    }
+    mutating func boolean() -> Bool { (byte() ?? 0) != 0 }
+    mutating func stringData() -> Data? {
+        guard let len = uint32(), remaining >= Int(len) else { return nil }
+        let out = data.dropFirst(offset).prefix(Int(len))
+        offset += Int(len)
+        return Data(out)
+    }
+    mutating func string() -> String? {
+        stringData().map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+// MARK: - 终端输出简化渲染
+
+enum ANSITerminal {
+    /// 不是完整 VT 模拟器：剥掉 CSI/OSC 转义、处理退格与回车，够看普通 shell 输出；
+    /// vim/htop 这类全屏程序会花屏，UI 里已如实标注。
+    static func sanitize(_ text: String) -> String {
+        var out: [Character] = []
+        var chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\u{1B}", i + 1 < chars.count {
+                let next = chars[i + 1]
+                if next == "[" { // CSI：到 0x40–0x7E 结尾
+                    i += 2
+                    while i < chars.count && !(0x40...0x7E).contains(chars[i].unicodeScalars.first?.value ?? 0) { i += 1 }
+                    i += 1
+                    continue
+                }
+                if next == "]" { // OSC：到 BEL 或 ESC \
+                    i += 2
+                    while i < chars.count && chars[i] != "\u{07}" {
+                        if chars[i] == "\u{1B}", i + 1 < chars.count, chars[i + 1] == "\\" { i += 1; break }
+                        i += 1
+                    }
+                    i += 1
+                    continue
+                }
+                i += 2 // 其他 ESC + 单字符
+                continue
+            }
+            if c == "\r\n" { // Swift 里 \r\n 是一个 Character
+                out.append("\n")
+                i += 1
+                continue
+            }
+            if c == "\r" {
+                if i + 1 < chars.count && chars[i + 1] == "\n" { i += 1; continue }
+                if out.last != "\n" && !out.isEmpty { out.append("\n") }
+                i += 1
+                continue
+            }
+            if c == "\u{08}" { // 退格
+                if !out.isEmpty && out.last != "\n" { out.removeLast() }
+                i += 1
+                continue
+            }
+            if c == "\u{07}" { i += 1; continue }
+            out.append(c)
+            i += 1
+        }
+        chars = out
+        return String(chars)
     }
 }

@@ -23,6 +23,7 @@ struct ContentView: View {
     @EnvironmentObject var store: ServerStore
     @State private var editing: ServerNode?
     @State private var adding = false
+    @State private var importingPanel = false
     @State private var query = ""
     @State private var deleting: ServerNode?
     @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
@@ -44,6 +45,9 @@ struct ContentView: View {
                 .tabItem { Label("告警", systemImage: "bell.badge") }
             NavigationStack { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
+        }
+        .sheet(isPresented: $importingPanel) {
+            NavigationStack { PanelImportView() }
         }
         .sheet(isPresented: $adding) {
             EditView(server: newServer()) { store.servers.append($0); store.scheduleExpiryReminders() }
@@ -98,7 +102,12 @@ struct ContentView: View {
         .searchable(text: $query, prompt: "搜索服务器")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { adding = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
+                Menu {
+                    Button { adding = true } label: { Label("添加服务器", systemImage: "plus") }
+                    Button { importingPanel = true } label: {
+                        Label("从面板导入节点", systemImage: "square.and.arrow.down")
+                    }
+                } label: { Image(systemName: "plus.circle.fill").font(.title3) }
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
@@ -175,6 +184,8 @@ struct ContentView: View {
             Text("点右上角 + 添加。支持自建 Agent、哪吒、Komari、Beszel、HTTP/TCP 探活。")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             Button("添加服务器") { adding = true }.buttonStyle(.borderedProminent)
+            Button("从面板导入节点（哪吒/Komari/Beszel）") { importingPanel = true }
+                .buttonStyle(.bordered)
         }
         .padding().glass()
     }
@@ -248,6 +259,7 @@ struct ServerCard: View {
 
 struct DetailView: View {
     @EnvironmentObject var store: ServerStore
+    @State private var csvURL: URL?
     let server: ServerNode
     var m: Metrics? { store.metrics[server.id] }
     var live: ServerNode { store.servers.first { $0.id == server.id } ?? server }
@@ -269,6 +281,7 @@ struct DetailView: View {
                     .padding().glass()
                 }
                 .buttonStyle(.plain)
+                historyExportCard
                 chart("CPU / 内存 / 磁盘 %", store.history[server.id] ?? [])
                 netChart(store.history[server.id] ?? [])
                 infoCard
@@ -277,6 +290,30 @@ struct DetailView: View {
         }
         .navigationTitle(server.name)
         .refreshable { await store.refresh() }
+        .onAppear { csvURL = store.exportHistoryCSVFile(server: live) }
+        .onChange(of: store.history[server.id]?.count ?? 0) { _ in
+            csvURL = store.exportHistoryCSVFile(server: live)
+        }
+    }
+
+    var historyExportCard: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text("历史数据").bold()
+                Text("\(store.history[server.id]?.count ?? 0) 个点 · 保留 7 天")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let csvURL {
+                ShareLink(item: csvURL) {
+                    Label("导出 CSV", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Text("暂无历史").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding().glass()
     }
 
     var infoCard: some View {
@@ -486,6 +523,10 @@ struct AlertsView: View {
                     }
                 }
             }
+            Section("防抖") {
+                Text("连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在「设置」里可改次数。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("阈值告警") {
                 ForEach(store.servers) { s in
                     HStack {
@@ -524,6 +565,8 @@ struct SettingsView: View {
     @State private var copiedBackup = false
     @State private var notifStatus = "检查中…"
     @State private var confirmingClearHistory = false
+    @State private var importingPanel = false
+    @State private var allCSVURL: URL?
 
     var body: some View {
         Form {
@@ -558,11 +601,20 @@ struct SettingsView: View {
                     store.addSite(name: newSiteName, baseURL: newSiteURL, token: newSiteToken)
                     newSiteName = ""; newSiteURL = ""; newSiteToken = ""
                 }
+                Button {
+                    importingPanel = true
+                } label: {
+                    Label("从面板导入节点（哪吒/Komari/Beszel）", systemImage: "square.and.arrow.down")
+                }
             }
             Section("刷新与后台") {
                 Stepper("每 \(Int(store.intervalSec)) 秒", value: $store.intervalSec, in: 10...300, step: 10)
                     .onChange(of: store.intervalSec) { _ in store.restartTimer() }
                 Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
+                Stepper("告警防抖：连续 \(store.alertConfirmCount) 次才通知",
+                        value: $store.alertConfirmCount, in: 1...10)
+                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(store.intervalSec) * 3) 秒确认。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值/到期会发通知。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -603,6 +655,11 @@ struct SettingsView: View {
                     Text("\(store.historyPointCount) 个点 · 保留 7 天")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if let allCSVURL {
+                    ShareLink(item: allCSVURL) {
+                        Label("导出全部历史 CSV", systemImage: "square.and.arrow.up")
+                    }
+                }
                 Button("清空历史曲线", role: .destructive) { confirmingClearHistory = true }
                     .disabled(store.historyPointCount == 0)
                 HStack {
@@ -619,8 +676,35 @@ struct SettingsView: View {
                 }
             }
             Section("小组件") {
-                Text("长按桌面添加 Pulse 小组件，看在线数、各机 CPU 和到期天数。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
+                Text("长按桌面添加 Pulse 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（最多 8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
                     .font(.footnote)
+                if store.servers.isEmpty {
+                    Text("还没有服务器").foregroundStyle(.secondary)
+                }
+                ForEach(store.servers) { server in
+                    HStack {
+                        Image(systemName: store.widgetServerIDs.contains(server.id)
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(store.widgetServerIDs.contains(server.id) ? .green : .secondary)
+                        VStack(alignment: .leading) {
+                            Text(server.name)
+                            Text(store.sites.first { $0.id == server.siteID }?.name ?? "")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let index = store.widgetServerIDs.firstIndex(of: server.id) {
+                            Text("#\(index + 1)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.toggleWidgetServer(server) }
+                }
+                if !store.widgetServerIDs.isEmpty {
+                    Button("清除选择（回到总览）") {
+                        store.widgetServerIDs = []
+                        store.publishSnapshot()
+                    }
+                }
             }
             Section("开源致谢") {
                 Text("卡片布局与指标参考 Komari（komari-monitor/komari，MIT License，Copyright (c) 2025 Komari Moniter）。Pulse 为独立 iOS 客户端，可直连 Komari 面板 API。")
@@ -632,6 +716,10 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .sheet(isPresented: $importingPanel) {
+            NavigationStack { PanelImportView() }
+        }
+        .onAppear { allCSVURL = store.exportHistoryCSVFile() }
         .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
                             titleVisibility: .visible) {
             Button("清空", role: .destructive) { store.clearHistory() }
