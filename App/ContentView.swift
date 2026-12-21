@@ -55,6 +55,7 @@ struct HomeModel {
     var expiringCount = 0
     var networkPoints: [NetworkPoint] = []
 
+    @MainActor
     static func make(store: ServerStore, query: String, groupFilter: String,
                      sort: ServerSort) -> HomeModel {
         var model = HomeModel()
@@ -98,6 +99,7 @@ struct HomeModel {
     /// 全站近 1 小时网络曲线：每台同一分钟先取平均再跨台求和（直接相加会按
     /// 刷新频率放大）；只从历史尾部往前扫到 1 小时前为止，不扫 30 天全量；
     /// 最后抽稀到至多 60 个点，Chart 绘制成本恒定。
+    @MainActor
     private static func networkPoints(store: ServerStore, servers: [ServerNode]) -> [NetworkPoint] {
         let cutoff = Date().addingTimeInterval(-3600)
         var perMinute: [Date: [UUID: (inSum: Double, outSum: Double, count: Double)]] = [:]
