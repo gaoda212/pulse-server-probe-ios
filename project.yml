@@ -16,6 +16,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse
+        PRODUCT_NAME: Pulse
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Pulse.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -36,6 +37,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse.widget
+        PRODUCT_NAME: PulseWidget
         INFOPLIST_FILE: Widget/Info.plist
         CODE_SIGN_ENTITLEMENTS: Widget/PulseWidget.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
