@@ -265,7 +265,7 @@ struct PingTasksView: View {
                 Button { adding = true } label: { Image(systemName: "plus") }
             }
         }
-        .sheet(isPresented: $adding) { PingEditView { ops.pingTasks.append($0) } }
+        .fullScreenCover(isPresented: $adding) { PingEditView { ops.pingTasks.append($0) } }
         .task { await ops.tick() }
     }
 }
@@ -431,7 +431,7 @@ struct RemoteFilesView: View {
             }
         }
         .navigationTitle("远程文件")
-        .sheet(isPresented: Binding(get: { editingFile != nil }, set: { if !$0 { editingFile = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { editingFile != nil }, set: { if !$0 { editingFile = nil } })) {
             NavigationStack {
                 TextEditor(text: $fileText).font(.system(.caption, design: .monospaced))
                     .navigationTitle(editingFile ?? "文件")
@@ -557,7 +557,7 @@ struct ScheduledCommandsView: View {
         }
         .navigationTitle("定时命令")
         .toolbar { Button { adding = true } label: { Image(systemName: "plus") } }
-        .sheet(isPresented: $adding) { CommandEditView { ops.commands.append($0) } }
+        .fullScreenCover(isPresented: $adding) { CommandEditView { ops.commands.append($0) } }
         .task {
             for cmd in ops.commands where cmd.due { await run(cmd.id) }
         }
@@ -662,7 +662,7 @@ struct StatusPageView: View {
             }
         }
         .navigationTitle("状态页 / Agent")
-        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let shareURL { ShareSheet(items: [shareURL]) }
         }
     }

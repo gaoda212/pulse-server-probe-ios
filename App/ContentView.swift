@@ -79,10 +79,10 @@ struct ContentView: View {
             NavigationStack { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
-        .sheet(isPresented: $adding) {
+        .fullScreenCover(isPresented: $adding) {
             EditView(server: newServer()) { store.servers.append($0); store.scheduleExpiryReminders() }
         }
-        .sheet(item: $editing) { s in
+        .fullScreenCover(item: $editing) { s in
             EditView(server: s) { v in
                 if let i = store.servers.firstIndex(where: { $0.id == v.id }) { store.servers[i] = v }
                 store.scheduleExpiryReminders()
