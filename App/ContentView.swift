@@ -3,15 +3,6 @@ import Charts
 import UIKit
 import UserNotifications
 
-struct Glass: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.25)))
-    }
-}
-extension View { func glass() -> some View { modifier(Glass()) } }
-
 /// 本地主题：强调色 + 深浅色，设置页可换。
 enum PulseTheme: String, CaseIterable, Identifiable {
     case emerald = "翡翠绿", ocean = "海洋蓝", violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉", graphite = "石墨灰"
@@ -69,15 +60,15 @@ struct ContentView: View {
     var body: some View {
         TabView {
             NavigationStack { serverList }
-                .tabItem { Label("服务器", systemImage: "server.rack") }
-            NavigationStack { TrafficView() }
-                .tabItem { Label("流量", systemImage: "chart.bar") }
-            NavigationStack { OpsView() }
-                .tabItem { Label("运维", systemImage: "wrench.and.screwdriver") }
-            NavigationStack { AlertsView() }
-                .tabItem { Label("告警", systemImage: "bell.badge") }
-            NavigationStack { SettingsView() }
-                .tabItem { Label("设置", systemImage: "gearshape") }
+                .tabItem { Label("指标", systemImage: "gauge.with.dots.needle.67percent") }
+            NavigationStack { TerminalTabView() }
+                .tabItem { Label("终端", systemImage: "terminal") }
+            NavigationStack { RemoteFilesView() }
+                .tabItem { Label("文件", systemImage: "folder") }
+            NavigationStack { DockerView() }
+                .tabItem { Label("容器", systemImage: "shippingbox") }
+            NavigationStack { MoreView() }
+                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
         }
         .fullScreenCover(isPresented: $adding) {
             EditView(server: newServer()) { store.servers.append($0); store.scheduleExpiryReminders() }
@@ -101,7 +92,7 @@ struct ContentView: View {
 
     var serverList: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: PulseLayout.cardSpacing) {
                 sitePicker
                 summary
                 groupChips
@@ -119,11 +110,7 @@ struct ContentView: View {
                 } else if sort == .name && groupFilter == "全部" {
                     ForEach(groups) { group in
                         if groups.count > 1 {
-                            HStack {
-                                Text(group.name).font(.headline)
-                                Text("\(group.servers.count) 台").font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                            }
+                            SectionHeader(title: group.name, trailing: "\(group.servers.count) 台")
                         }
                         ForEach(group.servers) { s in serverRow(s) }
                     }
@@ -131,9 +118,11 @@ struct ContentView: View {
                     ForEach(list) { s in serverRow(s) }
                 }
             }
-            .padding()
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
         }
-        .navigationTitle("Pulse")
+        .pulsePage()
+        .navigationTitle("指标")
         .searchable(text: $query, prompt: "搜索服务器")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -176,8 +165,12 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 ForEach(["全部"] + groupNames, id: \.self) { name in
                     Button(name) { groupFilter = name }
-                        .buttonStyle(.bordered)
-                        .tint(groupFilter == name ? (PulseTheme(rawValue: themeRaw) ?? .emerald).color : .gray)
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .foregroundStyle(groupFilter == name ? Color.white : Color.primary)
+                        .background(groupFilter == name
+                            ? (PulseTheme(rawValue: themeRaw) ?? .emerald).color
+                            : Color(.secondarySystemGroupedBackground), in: Capsule())
                 }
             }
         }
@@ -236,47 +229,96 @@ struct ContentView: View {
             Spacer()
             Text("\(store.sites.count) 个站点").font(.caption).foregroundStyle(.secondary)
         }
-        .padding(.horizontal).padding(.vertical, 8).glass()
+        .padding(.horizontal, 4)
     }
 
+    /// NeoServer 式总览：所有服务器 + 三环 + Network/I/O 曲线。
     var summary: some View {
         let ms = store.siteServers.compactMap { store.metrics[$0.id] }.filter(\.online)
         func avg(_ key: KeyPath<Metrics, Double?>) -> Double? {
             let v = ms.compactMap { $0[keyPath: key] }
             return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
         }
-        let expiring = store.siteServers.filter { ($0.daysToExpiry ?? 999) <= $0.expiryRemindDays }.count
-        return VStack(spacing: 12) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text("\(store.onlineCount)/\(store.siteServers.count) 在线").font(.title2.bold())
+        let totalIn = ms.compactMap(\.netIn).reduce(0, +)
+        let totalOut = ms.compactMap(\.netOut).reduce(0, +)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("所有服务器").font(.title3.bold())
                     Text(store.refreshing ? "刷新中…"
-                         : "每 \(Int(store.intervalSec)) 秒实时刷新"
-                           + (store.lastRefreshAt.map { " · 上次 \($0.formatted(date: .omitted, time: .standard))" } ?? ""))
-                        .foregroundStyle(.secondary).font(.caption)
+                         : "\(store.onlineCount)/\(store.siteServers.count) 在线 · 每 \(Int(store.intervalSec)) 秒刷新"
+                           + (store.lastRefreshAt.map { " · \($0.formatted(date: .omitted, time: .standard))" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName: "waveform.path.ecg").font(.largeTitle).foregroundStyle(.green)
+                StatusPill(online: store.onlineCount > 0)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 8) {
-                statTile("平均CPU", pct(avg(\.cpu)))
-                statTile("平均内存", pct(avg(\.memory)))
-                statTile("总下行", rate(ms.compactMap(\.netIn).reduce(0, +)))
-                statTile("总上行", rate(ms.compactMap(\.netOut).reduce(0, +)))
+            HStack(spacing: 8) {
+                RingGauge(title: "CPU", value: avg(\.cpu))
+                RingGauge(title: "Memory", value: avg(\.memory))
+                RingGauge(title: "Disk", value: avg(\.disk))
+            }
+            Divider()
+            HStack {
+                Text("Network / I/O").font(.subheadline.bold())
+                Spacer()
+                Label(rate(totalIn), systemImage: "arrow.down")
+                Label(rate(totalOut), systemImage: "arrow.up")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            networkChart
+            HStack(spacing: 8) {
                 statTile("离线", "\(store.siteServers.count - store.onlineCount) 台")
                 statTile("分组", "\(groupNames.count) 组")
-                statTile("即将到期", "\(expiring) 台")
                 statTile("累计流量", bytes(ms.compactMap(\.trafficTotal).reduce(0, +)))
+                statTile("即将到期", "\(store.siteServers.filter { ($0.daysToExpiry ?? 999) <= $0.expiryRemindDays }.count) 台")
             }
         }
-        .padding().glass()
+        .padding(PulseLayout.cardPadding).heroGlass()
     }
+
+    /// 全站网络曲线：各台历史按分钟聚合求和。
+    var networkChart: some View {
+        let cutoff = Date().addingTimeInterval(-3600)
+        var buckets: [Date: (inRate: Double, outRate: Double)] = [:]
+        for server in store.siteServers {
+            for point in store.history[server.id] ?? [] where point.date >= cutoff {
+                let minute = Calendar.current.dateInterval(of: .minute, for: point.date)?.start ?? point.date
+                var bucket = buckets[minute] ?? (0, 0)
+                bucket.inRate += point.netIn
+                bucket.outRate += point.netOut
+                buckets[minute] = bucket
+            }
+        }
+        let points = buckets.sorted { $0.key < $1.key }
+        return Group {
+            if points.count < 2 {
+                Text("刷新两次后显示 Network 曲线")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 72)
+            } else {
+                Chart {
+                    ForEach(points, id: \.key) { date, value in
+                        LineMark(x: .value("时间", date), y: .value("下行", value.inRate / 1048576))
+                            .foregroundStyle(.green).interpolationMethod(.catmullRom)
+                        AreaMark(x: .value("时间", date), y: .value("下行", value.inRate / 1048576))
+                            .foregroundStyle(.green.opacity(0.14)).interpolationMethod(.catmullRom)
+                        LineMark(x: .value("时间", date), y: .value("上行", value.outRate / 1048576))
+                            .foregroundStyle(.blue).interpolationMethod(.catmullRom)
+                    }
+                }
+                .chartYAxisLabel("MB/s")
+                .frame(height: 110)
+            }
+        }
+    }
+
     func statTile(_ title: String, _ value: String) -> some View {
         VStack(spacing: 3) {
             Text(value).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
             Text(title).font(.caption2).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity).padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
     }
 
     var empty: some View {
@@ -307,63 +349,63 @@ struct ServerCard: View {
     let metrics: Metrics?
     var compact = false
 
+    var subtitle: String {
+        [server.region, server.host.isEmpty ? server.url : server.host, metrics?.os ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Circle().fill(metrics?.online == true ? Color.green : Color.red).frame(width: 10, height: 10)
-                Text(server.name).bold()
-                Spacer()
-                if let text = expiryText(server), let days = server.daysToExpiry, days <= server.expiryRemindDays {
-                    Label(text, systemImage: "calendar.badge.exclamationmark")
-                        .font(.caption2).foregroundStyle(days < 0 ? .red : .orange)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(server.name).font(.headline).lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                Text(server.kind.rawValue).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                StatusPill(online: metrics?.online == true)
             }
-            Text([server.region, server.host.isEmpty ? server.url : server.host, metrics?.os ?? ""]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            if !compact, server.priceText != nil || !server.tags.isEmpty {
-                HStack {
-                    if let price = server.priceText { Label(price, systemImage: "creditcard") }
-                    if !server.tags.isEmpty { Label(server.tags, systemImage: "tag") }
-                    Spacer()
-                    Text("运行 \(formatUptime(metrics?.uptime))")
-                }.font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            if let text = expiryText(server), let days = server.daysToExpiry, days <= server.expiryRemindDays {
+                Label(text, systemImage: "calendar.badge.exclamationmark")
+                    .font(.caption2.bold()).foregroundStyle(days < 0 ? .red : .orange)
             }
             if let m = metrics, !m.online, !m.message.isEmpty {
                 Label(m.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red).lineLimit(2)
             }
-            HStack(spacing: 12) {
-                mini("CPU", metrics?.cpu)
-                mini("内存", metrics?.memory)
-                mini("磁盘", metrics?.disk)
+            HStack(spacing: 8) {
+                RingGauge(title: "CPU", value: metrics?.cpu, size: compact ? 56 : 68)
+                RingGauge(title: "Memory", value: metrics?.memory, size: compact ? 56 : 68)
+                RingGauge(title: "Disk", value: metrics?.disk, size: compact ? 56 : 68)
             }
-            HStack {
+            .padding(.vertical, 4)
+            HStack(spacing: 14) {
                 Label(rate(metrics?.netIn), systemImage: "arrow.down")
                 Label(rate(metrics?.netOut), systemImage: "arrow.up")
                 Spacer()
-                if let l = metrics?.latencyMs { Text("\(Int(l)) ms").font(.caption) }
+                if let l = metrics?.latencyMs {
+                    Text("\(Int(l)) ms").monospacedDigit()
+                }
+                if !compact {
+                    Text("负载 \(metrics?.load1.map { String(format: "%.2f", $0) } ?? "—")")
+                        .monospacedDigit()
+                }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Label(bytes(metrics?.trafficIn), systemImage: "arrow.down.circle")
-                Label(bytes(metrics?.trafficOut), systemImage: "arrow.up.circle")
-                Spacer()
-                Text("负载 \(metrics?.load1.map { String(format: "%.2f", $0) } ?? "—")").font(.caption)
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !compact {
+                HStack(spacing: 14) {
+                    Label(bytes(metrics?.trafficIn), systemImage: "arrow.down.circle")
+                    Label(bytes(metrics?.trafficOut), systemImage: "arrow.up.circle")
+                    Spacer()
+                    if let price = server.priceText { Label(price, systemImage: "creditcard") }
+                    Text("运行 \(formatUptime(metrics?.uptime))")
+                }
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
-            .font(.caption).foregroundStyle(.secondary)
         }
-        .padding().glass()
-    }
-
-    func mini(_ t: String, _ v: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack { Text(t).font(.caption); Spacer(); Text(pct(v)).font(.caption.bold()) }
-            ProgressView(value: min(max((v ?? 0) / 100, 0), 1))
-                .tint((v ?? 0) > 90 ? .red : (v ?? 0) > 70 ? .orange : .green)
-        }
-        .frame(maxWidth: .infinity)
+        .padding(PulseLayout.cardPadding)
+        .plainCard()
     }
 }
 
@@ -378,7 +420,7 @@ struct DetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: PulseLayout.cardSpacing) {
                 ServerCard(server: live, metrics: m)
                 NavigationLink { SSHView(server: live) } label: {
                     HStack {
@@ -401,8 +443,10 @@ struct DetailView: View {
                 loadChart(rangedHistory)
                 infoCard
             }
-            .padding()
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
         }
+        .pulsePage()
         .navigationTitle(server.name)
         .refreshable { await store.refresh() }
         .onAppear { csvURL = store.exportHistoryCSVFile(server: live) }
@@ -649,6 +693,7 @@ struct EditView: View {
                     }
                 }
             }
+            .pulsePage()
             .navigationTitle("编辑服务器")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -689,7 +734,7 @@ struct AlertsView: View {
         List {
             Section("当前问题") {
                 if store.servers.isEmpty {
-                    Text("还没有服务器，先去「服务器」页添加").foregroundStyle(.secondary)
+                    Text("还没有服务器，先去「指标」页添加").foregroundStyle(.secondary)
                 } else if currentIssues.isEmpty {
                     Label("一切正常", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 }
@@ -742,6 +787,7 @@ struct AlertsView: View {
                 }
             }
         }
+        .pulsePage()
         .navigationTitle("告警")
     }
 
@@ -915,6 +961,7 @@ struct SettingsView: View {
                     .font(.footnote)
             }
         }
+        .pulsePage()
         .navigationTitle("设置")
         .onAppear { allCSVURL = store.exportHistoryCSVFile() }
         .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
@@ -930,5 +977,60 @@ struct SettingsView: View {
             default: notifStatus = "未决定"
             }
         }
+    }
+}
+
+/// 终端 Tab：选服务器进 SSH。
+struct TerminalTabView: View {
+    @EnvironmentObject var store: ServerStore
+    var body: some View {
+        List {
+            if store.servers.isEmpty {
+                Text("还没有服务器，先去「指标」页添加").foregroundStyle(.secondary)
+            }
+            ForEach(store.servers) { server in
+                NavigationLink { SSHView(server: server) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "terminal.fill").foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name).bold()
+                            Text(server.sshCommand).font(.caption.monospaced())
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        StatusPill(online: store.metrics[server.id]?.online == true)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .pulsePage()
+        .navigationTitle("终端")
+    }
+}
+
+/// 更多 Tab：流量 / 告警 / 运维 / 设置目录。
+struct MoreView: View {
+    var body: some View {
+        List {
+            Section {
+                NavigationLink { TrafficView() } label: {
+                    Label("流量", systemImage: "chart.bar")
+                }
+                NavigationLink { AlertsView() } label: {
+                    Label("告警", systemImage: "bell.badge")
+                }
+                NavigationLink { OpsView() } label: {
+                    Label("运维", systemImage: "wrench.and.screwdriver")
+                }
+            }
+            Section {
+                NavigationLink { SettingsView() } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
+            }
+        }
+        .pulsePage()
+        .navigationTitle("更多")
     }
 }

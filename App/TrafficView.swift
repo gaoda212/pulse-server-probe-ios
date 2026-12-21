@@ -9,15 +9,17 @@ struct TrafficView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: PulseLayout.cardSpacing) {
                 summary
                 ForEach(ServerSort.traffic.sorted(store.siteServers, metrics: store.metrics)) { s in row(s) }
                 if store.siteServers.isEmpty {
-                    Text("当前站点还没有服务器").foregroundStyle(.secondary).padding().glass()
+                    Text("当前站点还没有服务器").foregroundStyle(.secondary).padding(PulseLayout.cardPadding).plainCard()
                 }
             }
-            .padding()
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
         }
+        .pulsePage()
         .navigationTitle("流量")
         .refreshable { await store.refresh() }
     }
@@ -37,7 +39,7 @@ struct TrafficView: View {
                 Label("实时上行 \(rate(store.siteServers.compactMap { store.metrics[$0.id]?.netOut }.reduce(0, +)))", systemImage: "arrow.up")
             }.font(.caption).foregroundStyle(.secondary)
         }
-        .padding().glass()
+        .padding(PulseLayout.cardPadding).heroGlass()
     }
 
     func row(_ s: ServerNode) -> some View {
@@ -66,7 +68,7 @@ struct TrafficView: View {
             }
             rateChart(store.history[s.id] ?? [])
         }
-        .padding().glass()
+        .padding(PulseLayout.cardPadding).plainCard()
     }
 
     @ViewBuilder func rateChart(_ h: [HistoryPoint]) -> some View {

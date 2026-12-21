@@ -119,6 +119,7 @@ struct SSHView: View {
                 Button("保存") { save() }
             }
         }
+        .pulsePage()
         .navigationTitle("SSH · \(server.name)")
         .onAppear {
             hasIdentity = SSHIdentity.privateKey(serverID: server.id) != nil

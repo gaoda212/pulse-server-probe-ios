@@ -226,6 +226,7 @@ struct OpsView: View {
                 }
             }
         }
+        .pulsePage()
         .navigationTitle("运维")
         .task { await ops.tick() }
     }
@@ -256,6 +257,7 @@ struct PingTasksView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .pulsePage()
         .navigationTitle("延迟任务")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -289,6 +291,7 @@ struct PingEditView: View {
                 Stepper("间隔 \(task.intervalSec) 秒", value: $task.intervalSec, in: 10...3600, step: 10)
                 Toggle("启用", isOn: $task.enabled)
             }
+            .pulsePage()
             .navigationTitle("延迟任务")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -335,6 +338,7 @@ struct PingDetailView: View {
                 }
             }
         }
+        .pulsePage()
         .navigationTitle(task?.name ?? "延迟")
     }
 }
@@ -357,6 +361,7 @@ struct UptimeView: View {
                 }
             }.padding(.vertical, 4)
         }
+        .pulsePage()
         .navigationTitle("90 天可用率")
     }
     func uptimeDays(_ s: ServerNode) -> [Double] {
@@ -430,10 +435,12 @@ struct RemoteFilesView: View {
                 }
             }
         }
-        .navigationTitle("远程文件")
+        .pulsePage()
+        .navigationTitle("文件")
         .fullScreenCover(isPresented: Binding(get: { editingFile != nil }, set: { if !$0 { editingFile = nil } })) {
             NavigationStack {
                 TextEditor(text: $fileText).font(.system(.caption, design: .monospaced))
+                    .pulsePage()
                     .navigationTitle(editingFile ?? "文件")
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -516,7 +523,8 @@ struct DockerView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Docker")
+        .pulsePage()
+        .navigationTitle("容器")
     }
     func run(_ cmd: String) async {
         guard let server else { return }
@@ -555,6 +563,7 @@ struct ScheduledCommandsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .pulsePage()
         .navigationTitle("定时命令")
         .toolbar { Button { adding = true } label: { Image(systemName: "plus") } }
         .fullScreenCover(isPresented: $adding) { CommandEditView { ops.commands.append($0) } }
@@ -593,6 +602,7 @@ struct CommandEditView: View {
                 Stepper("每 \(cmd.intervalHours, specifier: "%.0f") 小时", value: $cmd.intervalHours, in: 1...720)
                 Toggle("启用自动执行", isOn: $cmd.enabled)
             }
+            .pulsePage()
             .navigationTitle("远程命令")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -634,6 +644,7 @@ struct NotifyChannelsView: View {
             Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .pulsePage()
         .navigationTitle("通知渠道")
     }
 }
@@ -661,6 +672,7 @@ struct StatusPageView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .pulsePage()
         .navigationTitle("状态页 / Agent")
         .fullScreenCover(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let shareURL { ShareSheet(items: [shareURL]) }
