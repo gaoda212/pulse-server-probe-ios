@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip -o /tmp/xcodegen.zip && unzip -q /tmp/xcodegen.zip -d /tmp && sudo cp /tmp/xcodegen/bin/xcodegen /usr/local/bin/xcodegen && xcodegen --version
       - name: Generate project
         run: xcodegen generate
       - name: Build (no signing)
