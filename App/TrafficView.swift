@@ -55,7 +55,7 @@ struct TrafficView: View {
                 summary(model)
                 if model.rows.isEmpty {
                     EmptyStateCard(systemImage: "chart.bar", title: "当前站点还没有服务器",
-                                   message: "先去「指标」页添加服务器。")
+                                   message: "先去「服务器」页添加服务器。")
                 } else {
                     SectionHeader(title: "每台服务器", trailing: "\(model.rows.count) 台")
                     ForEach(model.rows) { item in

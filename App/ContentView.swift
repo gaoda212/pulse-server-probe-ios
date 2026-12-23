@@ -129,7 +129,7 @@ struct HomeModel {
     }
 }
 
-// MARK: - 根视图：底部 指标 / 终端 / 文件 / 容器 / 更多
+// MARK: - 根视图：只看数据，底部药丸 服务器 / 总览 / 告警 / 设置（无运维入口）
 
 struct ContentView: View {
     @EnvironmentObject var store: ServerStore
@@ -144,23 +144,33 @@ struct ContentView: View {
     @AppStorage("serverViewMode") private var viewModeRaw = ServerViewMode.card.rawValue
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @State private var tab: PulseTab = .servers
+    @State private var keyboardVisible = false
+    @Namespace private var pillNamespace
 
     var viewMode: ServerViewMode { ServerViewMode(rawValue: viewModeRaw) ?? .card }
     var sort: ServerSort { ServerSort(rawValue: sortRaw) ?? .name }
 
     var body: some View {
-        TabView {
-            NavigationStack { serverList }
-                .tabItem { Label("指标", systemImage: "gauge.with.dots.needle.67percent") }
-            NavigationStack { TerminalTabView() }
-                .tabItem { Label("终端", systemImage: "terminal") }
-            NavigationStack { RemoteFilesView() }
-                .tabItem { Label("文件", systemImage: "folder") }
-            NavigationStack { DockerView() }
-                .tabItem { Label("容器", systemImage: "shippingbox") }
-            NavigationStack { MoreView() }
-                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
+        TabView(selection: $tab) {
+            NavigationStack { serverList }.tag(PulseTab.servers)
+            NavigationStack { overview }.tag(PulseTab.overview)
+            NavigationStack { AlertsView() }.tag(PulseTab.alerts)
+            NavigationStack { SettingsView() }.tag(PulseTab.settings)
         }
+        // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom) {
+            if !keyboardVisible {
+                PulsePillTabBar(selection: $tab, namespace: pillNamespace)
+                    .padding(.horizontal, PulseLayout.page)
+                    .padding(.bottom, 6)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .fullScreenCover(isPresented: $adding) {
             EditView(server: newServer(), isNew: true) {
                 store.servers.append($0)
@@ -188,7 +198,7 @@ struct ContentView: View {
         return server
     }
 
-    // MARK: 指标首页
+    // MARK: 服务器列表
 
     var serverList: some View {
         // 派生数据整页只算一次；搜索已防抖、列表分页截断，滑动只画可见行。
@@ -196,7 +206,10 @@ struct ContentView: View {
                                    groupFilter: groupFilter, sort: sort)
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
-                summary(model)
+                sitePicker
+                    .padding(.horizontal, PulseLayout.cardPadding)
+                    .padding(.vertical, 4)
+                    .plainCard()
                 if !model.groupNames.isEmpty { groupChips(model) }
                 serverSection(model)
                 if model.list.count > visibleLimit {
@@ -210,7 +223,7 @@ struct ContentView: View {
             .padding(.vertical, PulseLayout.cardSpacing)
         }
         .pulsePage()
-        .navigationTitle("指标")
+        .navigationTitle("服务器")
         .searchable(text: $query, prompt: "搜索服务器")
         .task(id: query) {
             // 搜索防抖 250ms：逐字输入不再逐字全表过滤排序。
@@ -265,6 +278,40 @@ struct ContentView: View {
             // 分组被改名/删除后筛选还停在旧分组，列表会空着且芯片也选不回来。
             if groupFilter != "全部" && !names.contains(groupFilter) { groupFilter = "全部" }
         }
+    }
+
+    // MARK: 总览（汇总三环 + 网络曲线 + 流量入口，只看数据）
+
+    var overview: some View {
+        let model = HomeModel.make(store: store, query: "",
+                                   groupFilter: "全部", sort: sort)
+        return ScrollView {
+            LazyVStack(spacing: PulseLayout.cardSpacing) {
+                summary(model)
+                VStack(spacing: 0) {
+                    NavigationLink { TrafficView() } label: {
+                        MenuRow(title: "流量",
+                                subtitle: "本站累计与每台配额",
+                                systemImage: "chart.bar")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
+            }
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
+        }
+        .pulsePage()
+        .navigationTitle("总览")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
+                    Task { await store.refresh() }
+                }
+            }
+        }
+        .refreshable { await store.refresh() }
     }
 
     @ViewBuilder
@@ -704,11 +751,6 @@ struct DetailView: View {
 
     func actions(pointCount: Int) -> some View {
         VStack(spacing: 0) {
-            NavigationLink { SSHView(server: live) } label: {
-                MenuRow(title: "SSH 终端", subtitle: live.sshCommand, systemImage: "terminal.fill")
-            }
-            .buttonStyle(.plain)
-            Divider().padding(.leading, 48)
             if let csvURL {
                 ShareLink(item: csvURL) {
                     MenuRow(title: "历史数据",
@@ -911,11 +953,6 @@ struct EditView: View {
                             .foregroundStyle(testResult.hasPrefix("连接成功") ? .green : .red)
                     }
                 }
-                Section("SSH") {
-                    TextField("用户名", text: $server.sshUser)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Stepper("SSH 端口 \(server.sshPort)", value: $server.sshPort, in: 1...65535)
-                }
                 Section("到期与流量") {
                     Toggle("设置到期日", isOn: $hasExpiry)
                     if hasExpiry {
@@ -1045,7 +1082,7 @@ struct AlertsView: View {
                       trailing: items.isEmpty ? nil : "\(items.count) 台")
         if store.servers.isEmpty {
             EmptyStateCard(systemImage: "server.rack", title: "还没有服务器",
-                           message: "先去「指标」页添加服务器。")
+                           message: "先去「服务器」页添加服务器。")
         } else if items.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -1225,6 +1262,9 @@ struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @State private var tab: PulseTab = .servers
+    @State private var keyboardVisible = false
+    @Namespace private var pillNamespace
 
     var body: some View {
         ScrollView {
@@ -1269,6 +1309,13 @@ struct SettingsView: View {
                         MenuRow(title: "数据与通知",
                                 subtitle: "历史曲线 \(store.historyPointCount) 个点",
                                 systemImage: "chart.xyaxis.line")
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 48)
+                    NavigationLink { NotifyChannelsView() } label: {
+                        MenuRow(title: "通知渠道",
+                                subtitle: "告警转发 Webhook / Telegram / Bark",
+                                systemImage: "paperplane")
                     }
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 48)
@@ -1366,6 +1413,9 @@ struct SitesSettingsView: View {
 struct AppearanceSettingsView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @State private var tab: PulseTab = .servers
+    @State private var keyboardVisible = false
+    @Namespace private var pillNamespace
 
     var body: some View {
         Form {
@@ -1613,8 +1663,13 @@ struct AboutSettingsView: View {
                 .plainCard()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Agent 安装").font(.headline)
-                    Text("安装命令在「更多 → 运维 → 状态页 / Agent」里可一键复制。")
+                    Text("在服务器上运行自带 agent（纯 Python 标准库），然后添加服务器选「自建 Agent」，地址填 http://服务器IP:9100/metrics。")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    Button("复制安装命令") {
+                        UIPasteboard.general.string =
+                            "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=改成你的密码 python3 pulse-agent.py"
+                    }
+                    .buttonStyle(PulseSecondaryButtonStyle())
                 }
                 .padding(PulseLayout.cardPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1625,102 +1680,5 @@ struct AboutSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("说明")
-    }
-}
-
-// MARK: - 终端 Tab / 更多 Tab（一级目录）
-
-struct TerminalTabView: View {
-    @EnvironmentObject var store: ServerStore
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                if store.servers.isEmpty {
-                    EmptyStateCard(systemImage: "terminal", title: "还没有服务器",
-                                   message: "先去「指标」页添加服务器，再回来开 SSH 终端。")
-                } else {
-                    SectionHeader(title: "SSH 终端", trailing: "\(store.servers.count) 台")
-                    VStack(spacing: 0) {
-                        ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
-                            if index > 0 { Divider().padding(.leading, 48) }
-                            NavigationLink { SSHView(server: server) } label: {
-                                MenuRow(title: server.name,
-                                        subtitle: server.sshCommand,
-                                        systemImage: "terminal.fill",
-                                        trailing: store.metrics[server.id] == nil ? "未测"
-                                            : store.metrics[server.id]?.online == true
-                                              ? "在线" : "离线")
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, PulseLayout.cardPadding)
-                    .plainCard()
-                }
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("终端")
-    }
-}
-
-struct MoreView: View {
-    @EnvironmentObject var store: ServerStore
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                SectionHeader(title: "监控")
-                VStack(spacing: 0) {
-                    NavigationLink { TrafficView() } label: {
-                        MenuRow(title: "流量",
-                                subtitle: "本站累计与每台配额",
-                                systemImage: "chart.bar")
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
-                    NavigationLink { AlertsView() } label: {
-                        MenuRow(title: "告警",
-                                subtitle: "当前问题、到期与阈值",
-                                systemImage: "bell.badge")
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
-                SectionHeader(title: "运维")
-                VStack(spacing: 0) {
-                    NavigationLink { OpsView() } label: {
-                        MenuRow(title: "运维",
-                                subtitle: "延迟任务、命令、通知渠道",
-                                systemImage: "wrench.and.screwdriver")
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
-                SectionHeader(title: "系统")
-                VStack(spacing: 0) {
-                    NavigationLink { SettingsView() } label: {
-                        MenuRow(title: "设置",
-                                subtitle: "站点、外观、备份、小组件",
-                                systemImage: "gearshape",
-                                trailing: "\(store.servers.count) 台服务器")
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("更多")
     }
 }

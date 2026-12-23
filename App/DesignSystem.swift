@@ -360,3 +360,95 @@ struct InfoRow: View {
         .frame(minHeight: 44)
     }
 }
+
+// MARK: - 悬浮液态玻璃药丸底栏（同 Orbit 口径）
+// 全圆角胶囊悬浮于底部安全区上方；iOS 26 原生 glassEffect interactive，
+// 低版本 ultraThinMaterial + 细描边回退；选中项主色胶囊高亮 + 描边，
+// matchedGeometry 弹簧滑动跟随。键盘弹出时由根视图收起。
+
+enum PulseTab: String, CaseIterable, Identifiable {
+    case servers = "服务器"
+    case overview = "总览"
+    case alerts = "告警"
+    case settings = "设置"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .servers: return "server.rack"
+        case .overview: return "gauge.with.dots.needle.67percent"
+        case .alerts: return "bell.badge"
+        case .settings: return "gearshape"
+        }
+    }
+    var selectedIcon: String {
+        switch self {
+        case .servers: return "server.rack"
+        case .overview: return "gauge.with.dots.needle.67percent"
+        case .alerts: return "bell.badge.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+struct PulsePillTabBar: View {
+    @Binding var selection: PulseTab
+    let namespace: Namespace.ID
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PulseTab.allCases) { tab in
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        selection = tab
+                    }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: selection == tab ? tab.selectedIcon : tab.icon)
+                            .font(.system(size: 19, weight: .semibold))
+                        Text(tab.rawValue)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(selection == tab ? Color.accentColor : Color.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background {
+                        if selection == tab {
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.16))
+                                .overlay(Capsule().stroke(Color.accentColor.opacity(0.45),
+                                                          lineWidth: 1))
+                                .matchedGeometryEffect(id: "pulsePillSelection",
+                                                       in: namespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityAddTraits(selection == tab ? [.isSelected] : [])
+            }
+        }
+        .padding(6)
+        .modifier(PulsePillGlass())
+    }
+}
+
+private struct PulsePillGlass: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            material(content)
+        }
+        #else
+        material(content)
+        #endif
+    }
+
+    func material(_ content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+    }
+}
