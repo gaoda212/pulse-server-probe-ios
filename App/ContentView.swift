@@ -146,7 +146,6 @@ struct ContentView: View {
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .servers
     @State private var keyboardVisible = false
-    @Namespace private var pillNamespace
 
     var viewMode: ServerViewMode { ServerViewMode(rawValue: viewModeRaw) ?? .card }
     var sort: ServerSort { ServerSort(rawValue: sortRaw) ?? .name }
@@ -162,7 +161,7 @@ struct ContentView: View {
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             if !keyboardVisible {
-                PulsePillTabBar(selection: $tab, namespace: pillNamespace)
+                PulsePillTabBar(selection: $tab)
                     .padding(.horizontal, PulseLayout.page)
                     .padding(.bottom, 6)
             }

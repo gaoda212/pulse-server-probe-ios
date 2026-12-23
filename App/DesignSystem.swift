@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Pulse 设计系统（全 UI 唯一来源）
 //
@@ -362,9 +363,16 @@ struct InfoRow: View {
 }
 
 // MARK: - 悬浮液态玻璃药丸底栏（同 Orbit 口径）
-// 全圆角胶囊悬浮于底部安全区上方；iOS 26 原生 glassEffect interactive，
-// 低版本 ultraThinMaterial + 细描边回退；选中项主色胶囊高亮 + 描边，
-// matchedGeometry 弹簧滑动跟随。键盘弹出时由根视图收起。
+// iPhone 15 Pro Max 430×932pt 为基准：页边距 16 → 药丸宽 398、
+// 高 64，四项每项约 95×52，图标 20pt + 小字 10pt，不挤不空；
+// 全圆角胶囊悬浮于底部安全区上方 6pt，避开 Home 指示条；
+// iOS 26 原生 glassEffect interactive，低版本 ultraThinMaterial
+// + 细描边回退。交互学 iOS 自带分段控件/底栏：手指按住横向
+// 滑动，选中胶囊实时跟随手指（连续位置驱动 offset），图标/文字
+// 按胶囊距离渐变高亮放大，跨过 Tab 时轻触感反馈，松手弹簧
+// 吸附到最近 Tab 并切换（甩动按预测落点吸附）；轻点同样吸附
+// 切换。非滑动时选中胶囊走 matchedGeometry 弹簧滑动。
+// 键盘弹出时由根视图收起。
 
 enum PulseTab: String, CaseIterable, Identifiable {
     case servers = "服务器"
@@ -392,43 +400,199 @@ enum PulseTab: String, CaseIterable, Identifiable {
 
 struct PulsePillTabBar: View {
     @Binding var selection: PulseTab
-    let namespace: Namespace.ID
+    @Namespace private var namespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 滑动中的胶囊连续位置（Tab 下标为单位，
+    /// 如 1.5 = 一、二项正中间）；nil = 未滑动。
+    @State private var dragPosition: CGFloat?
+    @State private var lastHapticIndex: Int?
+    @State private var dragSession = 0
+
+    private let spacing: CGFloat = 2
+    private let itemHeight: CGFloat = 52
+    private var tabs: [PulseTab] { PulseTab.allCases }
+    private var selectedIndex: Int {
+        tabs.firstIndex(of: selection) ?? 0
+    }
+    private var effectivePosition: CGFloat {
+        dragPosition ?? CGFloat(selectedIndex)
+    }
+    private var snapAnimation: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.15)
+            : .spring(response: 0.38, dampingFraction: 0.78)
+    }
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(PulseTab.allCases) { tab in
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        selection = tab
+        GeometryReader { geo in
+            let count = CGFloat(tabs.count)
+            let itemWidth =
+                (geo.size.width - spacing * (count - 1)) / count
+            let step = itemWidth + spacing
+            ZStack(alignment: .leading) {
+                dragCapsule(itemWidth: itemWidth, step: step)
+                HStack(spacing: spacing) {
+                    ForEach(Array(tabs.enumerated()),
+                            id: \.offset) { index, tab in
+                        item(tab, index: index, width: itemWidth)
                     }
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: selection == tab ? tab.selectedIcon : tab.icon)
-                            .font(.system(size: 19, weight: .semibold))
-                        Text(tab.rawValue)
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(selection == tab ? Color.accentColor : Color.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background {
-                        if selection == tab {
-                            Capsule()
-                                .fill(Color.accentColor.opacity(0.16))
-                                .overlay(Capsule().stroke(Color.accentColor.opacity(0.45),
-                                                          lineWidth: 1))
-                                .matchedGeometryEffect(id: "pulsePillSelection",
-                                                       in: namespace)
-                        }
-                    }
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.rawValue)
-                .accessibilityAddTraits(selection == tab ? [.isSelected] : [])
             }
+            .contentShape(Capsule())
+            .gesture(dragGesture(step: step, itemWidth: itemWidth))
         }
+        .frame(height: itemHeight)
         .padding(6)
         .modifier(PulsePillGlass())
+        .animation(snapAnimation, value: selection)
+    }
+
+    /// 滑动胶囊：与静止选中胶囊同尺寸同配色，
+    /// 滑动时显形跟随手指，吸附完成后淡出、
+    /// 静止胶囊在同一位置接棒，无跳变。
+    private func dragCapsule(itemWidth: CGFloat,
+                             step: CGFloat) -> some View {
+        Capsule()
+            .fill(Color.accentColor.opacity(0.16))
+            .overlay(Capsule().stroke(
+                Color.accentColor.opacity(0.45), lineWidth: 1))
+            .frame(width: itemWidth, height: itemHeight)
+            .scaleEffect(dragPosition == nil || reduceMotion
+                         ? 1 : 1.02)
+            .offset(x: effectivePosition * step)
+            .opacity(dragPosition == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.15),
+                       value: dragPosition == nil)
+    }
+
+    private func item(_ tab: PulseTab, index: Int,
+                      width: CGFloat) -> some View {
+        // 高亮强度：胶囊正对该项为 1，偏离一项为 0，
+        // 滑动中连续渐变（变色 + 放大）。
+        let intensity = max(
+            0, 1 - abs(effectivePosition - CGFloat(index)))
+        let selected = selection == tab
+        return VStack(spacing: 2) {
+            ZStack {
+                Image(systemName: tab.icon)
+                    .foregroundStyle(Color.secondary)
+                    .opacity(1 - intensity)
+                Image(systemName: tab.selectedIcon)
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(intensity)
+            }
+            .font(.system(size: 20, weight: .semibold))
+            .frame(height: 24)
+            .scaleEffect(reduceMotion ? 1 : 1 + 0.10 * intensity)
+            ZStack {
+                Text(tab.rawValue)
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(Color.secondary)
+                    .opacity(1 - intensity)
+                Text(tab.rawValue)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(intensity)
+            }
+            .lineLimit(1)
+            .scaleEffect(reduceMotion ? 1 : 1 + 0.05 * intensity)
+        }
+        .frame(width: width, height: itemHeight)
+        .background {
+            if selected {
+                Capsule()
+                    .fill(Color.accentColor.opacity(0.16))
+                    .overlay(Capsule().stroke(
+                        Color.accentColor.opacity(0.45),
+                        lineWidth: 1))
+                    .matchedGeometryEffect(
+                        id: "pulsePillSelection", in: namespace)
+                    .opacity(dragPosition == nil ? 1 : 0)
+            }
+        }
+        .contentShape(Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tab.rawValue)
+        .accessibilityAddTraits(
+            selected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction {
+            withAnimation(snapAnimation) {
+                selection = tab
+            }
+        }
+    }
+
+    /// 手指 x → 胶囊连续位置；两端橡皮筋阻尼，
+    /// 胶囊最多探出内边距，不冲出药丸。
+    private func position(forX x: CGFloat, step: CGFloat,
+                          itemWidth: CGFloat) -> CGFloat {
+        let raw = (x - itemWidth / 2) / step
+        let maxPosition = CGFloat(tabs.count - 1)
+        if raw < 0 { return max(raw * 0.35, -0.08) }
+        if raw > maxPosition {
+            return min(maxPosition + (raw - maxPosition) * 0.35,
+                       maxPosition + 0.08)
+        }
+        return raw
+    }
+
+    private func dragGesture(step: CGFloat,
+                             itemWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let pos = position(forX: value.location.x,
+                                   step: step, itemWidth: itemWidth)
+                if dragPosition == nil {
+                    // 按下：胶囊弹簧滑到手指下（同系统
+                    // 分段控件按下即选中反馈），之后实时跟随。
+                    dragSession += 1
+                    lastHapticIndex = nearestIndex(pos)
+                    withAnimation(snapAnimation) {
+                        dragPosition = pos
+                    }
+                } else {
+                    dragPosition = pos
+                    let nearest = nearestIndex(pos)
+                    if nearest != lastHapticIndex {
+                        lastHapticIndex = nearest
+                        UISelectionFeedbackGenerator()
+                            .selectionChanged()
+                    }
+                }
+            }
+            .onEnded { value in
+                let current = dragPosition ?? CGFloat(selectedIndex)
+                // 甩动按预测落点吸附，但最多越过
+                // 当前位置一项多，避免轻甩跳两页。
+                let predicted = position(
+                    forX: value.predictedEndLocation.x,
+                    step: step, itemWidth: itemWidth)
+                let limited = min(max(predicted, current - 1.25),
+                                  current + 1.25)
+                let target = nearestIndex(limited)
+                let changed = tabs[target] != selection
+                let session = dragSession
+                withAnimation(snapAnimation) {
+                    dragPosition = CGFloat(target)
+                    selection = tabs[target]
+                }
+                if changed {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                // 吸附动画落定后撤下滑动胶囊，静止胶囊
+                // 同位接棒；期间若开始新一轮滑动则不撤。
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.42) {
+                    if dragSession == session {
+                        dragPosition = nil
+                        lastHapticIndex = nil
+                    }
+                }
+            }
+    }
+
+    private func nearestIndex(_ pos: CGFloat) -> Int {
+        min(max(Int(pos.rounded()), 0), tabs.count - 1)
     }
 }
 
