@@ -67,9 +67,7 @@ struct SurgeStatus: Decodable, Equatable {
         profile = try c.decodeIfPresent(String.self, forKey: .profile)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         uptime = SurgeDecode.flexibleDouble(c, forKey: .uptime)
-        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName)
-            ?? c.decodeIfPresent(String.self, forKey: .deviceNameCamel)
-            ?? c.decodeIfPresent(String.self, forKey: .deviceNameSnake)
+        deviceName = SurgeDecode.firstString(c, keys: [.deviceName, .deviceNameCamel, .deviceNameSnake])
         features = SurgeDecode.flexibleBoolDict(c, forKey: .features)
     }
 }
@@ -110,16 +108,11 @@ struct SurgePolicyOption: Decodable, Equatable, Identifiable {
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        typeDescription = try c.decodeIfPresent(String.self, forKey: .typeDescription)
-            ?? c.decodeIfPresent(String.self, forKey: .typeDescriptionHyphen)
-            ?? c.decodeIfPresent(String.self, forKey: .description)
-            ?? c.decodeIfPresent(String.self, forKey: .type)
+        name = SurgeDecode.firstString(c, keys: [.name]) ?? ""
+        typeDescription = SurgeDecode.firstString(
+            c, keys: [.typeDescription, .typeDescriptionHyphen, .description, .type])
         enabled = SurgeDecode.flexibleBool(c, forKey: .enabled) ?? true
-        isGroup = SurgeDecode.flexibleBool(c, forKey: .isGroup)
-            ?? SurgeDecode.flexibleBool(c, forKey: .isGroupHyphen)
-            ?? SurgeDecode.flexibleBool(c, forKey: .isGroupSnake)
-            ?? false
+        isGroup = SurgeDecode.firstBool(c, keys: [.isGroup, .isGroupHyphen, .isGroupSnake]) ?? false
     }
 }
 
@@ -147,15 +140,10 @@ struct SurgePolicyGroup: Decodable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        type = try c.decodeIfPresent(String.self, forKey: .type)
-        selected = try c.decodeIfPresent(String.self, forKey: .selected)
-            ?? c.decodeIfPresent(String.self, forKey: .current)
-            ?? c.decodeIfPresent(String.self, forKey: .selection)
-        options = (try? c.decodeIfPresent([SurgePolicyOption].self, forKey: .options)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyOption].self, forKey: .policies)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyOption].self, forKey: .choices)) ?? nil
-            ?? []
+        name = SurgeDecode.firstString(c, keys: [.name]) ?? ""
+        type = SurgeDecode.firstString(c, keys: [.type])
+        selected = SurgeDecode.firstString(c, keys: [.selected, .current, .selection])
+        options = SurgeDecode.firstArray(c, keys: [.options, .policies, .choices]) ?? []
     }
 }
 
@@ -195,25 +183,17 @@ struct SurgeRequest: Decodable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        remoteHost = try c.decodeIfPresent(String.self, forKey: .remoteHost)
-            ?? c.decodeIfPresent(String.self, forKey: .remoteHostHyphen)
-            ?? c.decodeIfPresent(String.self, forKey: .host)
-            ?? c.decodeIfPresent(String.self, forKey: .url)
-            ?? ""
-        policyName = try c.decodeIfPresent(String.self, forKey: .policyName)
-            ?? c.decodeIfPresent(String.self, forKey: .policyNameHyphen)
-            ?? c.decodeIfPresent(String.self, forKey: .policy)
-        rule = try c.decodeIfPresent(String.self, forKey: .rule)
-        method = try c.decodeIfPresent(String.self, forKey: .method)
+        remoteHost = SurgeDecode.firstString(
+            c, keys: [.remoteHost, .remoteHostHyphen, .host, .url]) ?? ""
+        policyName = SurgeDecode.firstString(
+            c, keys: [.policyName, .policyNameHyphen, .policy])
+        rule = SurgeDecode.firstString(c, keys: [.rule])
+        method = SurgeDecode.firstString(c, keys: [.method])
         failed = SurgeDecode.flexibleBool(c, forKey: .failed) ?? false
-        inBytes = SurgeDecode.flexibleInt64(c, forKey: .inBytes)
-            ?? SurgeDecode.flexibleInt64(c, forKey: .inBytesHyphen)
-            ?? SurgeDecode.flexibleInt64(c, forKey: .downloadBytes)
-            ?? 0
-        outBytes = SurgeDecode.flexibleInt64(c, forKey: .outBytes)
-            ?? SurgeDecode.flexibleInt64(c, forKey: .outBytesHyphen)
-            ?? SurgeDecode.flexibleInt64(c, forKey: .uploadBytes)
-            ?? 0
+        inBytes = SurgeDecode.firstInt64(
+            c, keys: [.inBytes, .inBytesHyphen, .downloadBytes]) ?? 0
+        outBytes = SurgeDecode.firstInt64(
+            c, keys: [.outBytes, .outBytesHyphen, .uploadBytes]) ?? 0
     }
 }
 
@@ -243,18 +223,11 @@ struct SurgePolicyTestResult: Decodable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name)
-            ?? c.decodeIfPresent(String.self, forKey: .policy)
-            ?? ""
-        latencyMs = SurgeDecode.flexibleDouble(c, forKey: .latencyMs)
-            ?? SurgeDecode.flexibleDouble(c, forKey: .latency)
-            ?? SurgeDecode.flexibleDouble(c, forKey: .delay)
-            ?? SurgeDecode.flexibleDouble(c, forKey: .ms)
-            ?? SurgeDecode.flexibleDouble(c, forKey: .rtt)
-        success = SurgeDecode.flexibleBool(c, forKey: .success)
-            ?? SurgeDecode.flexibleBool(c, forKey: .ok)
-        message = try c.decodeIfPresent(String.self, forKey: .message)
-            ?? c.decodeIfPresent(String.self, forKey: .error)
+        name = SurgeDecode.firstString(c, keys: [.name, .policy]) ?? ""
+        latencyMs = SurgeDecode.firstDouble(
+            c, keys: [.latencyMs, .latency, .delay, .ms, .rtt])
+        success = SurgeDecode.firstBool(c, keys: [.success, .ok])
+        message = SurgeDecode.firstString(c, keys: [.message, .error])
     }
 }
 
@@ -274,12 +247,8 @@ struct SurgePolicyGroupList: Decodable {
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        groups = (try? c.decodeIfPresent([SurgePolicyGroup].self, forKey: .groups)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyGroup].self, forKey: .policyGroups)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyGroup].self, forKey: .policies)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyGroup].self, forKey: .items)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyGroup].self, forKey: .data)) ?? nil
-            ?? []
+        groups = SurgeDecode.firstArray(
+            c, keys: [.groups, .policyGroups, .policies, .items, .data]) ?? []
     }
 }
 
@@ -297,11 +266,8 @@ struct SurgeRequestList: Decodable {
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        requests = (try? c.decodeIfPresent([SurgeRequest].self, forKey: .requests)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgeRequest].self, forKey: .items)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgeRequest].self, forKey: .records)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgeRequest].self, forKey: .data)) ?? nil
-            ?? []
+        requests = SurgeDecode.firstArray(
+            c, keys: [.requests, .items, .records, .data]) ?? []
     }
 }
 
@@ -326,17 +292,53 @@ struct SurgePolicyTestResultList: Decodable {
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        results = (try? c.decodeIfPresent([SurgePolicyTestResult].self, forKey: .results)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyTestResult].self, forKey: .policies)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyTestResult].self, forKey: .items)) ?? nil
-            ?? (try? c.decodeIfPresent([SurgePolicyTestResult].self, forKey: .data)) ?? nil
-            ?? []
+        results = SurgeDecode.firstArray(
+            c, keys: [.results, .policies, .items, .data]) ?? []
     }
 }
 
 // MARK: - 宽容解码小工具
 
 enum SurgeDecode {
+    // 按别名顺序取第一个有值的字段。必须用循环逐个取，不能写
+    // `try decode ?? try decode ?? …` 长链：类型检查器会在长链上爆炸
+    // （本文件曾单文件 typecheck 超过 60 秒，CI 有同样风险）。
+    static func firstString<K: CodingKey>(_ c: KeyedDecodingContainer<K>, keys: [K]) -> String? {
+        for key in keys {
+            if let v = try? c.decodeIfPresent(String.self, forKey: key) { return v }
+        }
+        return nil
+    }
+
+    static func firstBool<K: CodingKey>(_ c: KeyedDecodingContainer<K>, keys: [K]) -> Bool? {
+        for key in keys {
+            if let v = flexibleBool(c, forKey: key) { return v }
+        }
+        return nil
+    }
+
+    static func firstDouble<K: CodingKey>(_ c: KeyedDecodingContainer<K>, keys: [K]) -> Double? {
+        for key in keys {
+            if let v = flexibleDouble(c, forKey: key) { return v }
+        }
+        return nil
+    }
+
+    static func firstInt64<K: CodingKey>(_ c: KeyedDecodingContainer<K>, keys: [K]) -> Int64? {
+        for key in keys {
+            if let v = flexibleInt64(c, forKey: key) { return v }
+        }
+        return nil
+    }
+
+    static func firstArray<T: Decodable, K: CodingKey>(
+        _ c: KeyedDecodingContainer<K>, keys: [K]) -> [T]? {
+        for key in keys {
+            if let v = try? c.decodeIfPresent([T].self, forKey: key) { return v }
+        }
+        return nil
+    }
+
     static func flexibleBool<K: CodingKey>(_ c: KeyedDecodingContainer<K>, forKey key: K) -> Bool? {
         if let v = try? c.decodeIfPresent(Bool.self, forKey: key) { return v }
         if let v = try? c.decodeIfPresent(Int.self, forKey: key) { return v != 0 }
