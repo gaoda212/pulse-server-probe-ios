@@ -84,10 +84,9 @@ extension View {
             .background(PulseBackground())
     }
 
-    /// 头卡：平涂深卡面 + 细描边。真机反馈滚动一卡一卡，
-    /// 滚动中的大卡不再用玻璃/材质模糊（每帧 backdrop blur），
-    /// 玻璃只留底部药丸功能层。
-    func heroGlass() -> some View { plainCard() }
+    /// 头卡：点阵玻璃 + 环境光（强档）。静态栅格化背景，
+    /// 无 backdrop blur，滚动不卡。
+    func heroGlass() -> some View { modifier(NexusCardModifier(intensity: 1)) }
 
     /// 可交互玻璃（浮动主按钮等）：iOS 26 interactive 玻璃。
     @ViewBuilder
@@ -139,16 +138,103 @@ extension View {
                     lineWidth: 1)
     }
 
-    /// 普通信息卡：深卡面平涂 + 渐变描边、无阴影，成排滑动不掉帧。
-    func plainCard() -> some View {
-        background(NexusPalette.card,
-                   in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-                .stroke(NexusPalette.stroke, lineWidth: 1))
-    }
+    /// 普通信息卡：点阵玻璃 + 环境光（标准档），所有卡片统一。
+    func plainCard() -> some View { modifier(NexusCardModifier(intensity: 0.55)) }
 
     /// 兼容旧调用：普通卡。
     func glass() -> some View { plainCard() }
+}
+
+// MARK: - 点阵玻璃卡面（所有卡片）
+//
+// 用户定版：药丸的点阵凝胶 + 环境光用在所有卡片上。
+// 环境光颜色随当前 Tab 主题色（总览青/Surge 靛蓝/AI 紫粉/
+// 设备绿/告警琥珀），经 Environment 注入，卡片自动跟随。
+// 性能：背景层 drawingGroup 静态栅格化；点阵单 Path 一次
+// 填充 + 线性渐变衰减；辉光径向渐变；无 backdrop blur、
+// 无阴影，滚动只搬运已栅格化纹理，不回退卡顿修复。
+
+private struct NexusAmbientKey: EnvironmentKey {
+    static let defaultValue: Color = NexusPalette.cyan
+}
+extension EnvironmentValues {
+    var nexusAmbient: Color {
+        get { self[NexusAmbientKey.self] }
+        set { self[NexusAmbientKey.self] = newValue }
+    }
+}
+
+private struct NexusCardModifier: ViewModifier {
+    @Environment(\.nexusAmbient) private var ambient
+    let intensity: Double
+    func body(content: Content) -> some View {
+        content
+            .background { NexusCardSurface(color: ambient, intensity: intensity) }
+            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                .stroke(LinearGradient(
+                    colors: [ambient.opacity(0.45 * intensity + 0.10),
+                             NexusPalette.stroke],
+                    startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1))
+    }
+}
+
+private struct NexusCardSurface: View {
+    let color: Color
+    let intensity: Double
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                .fill(NexusPalette.card)
+            // 环境光辉光：左上光源径向衰减，洒满卡面。
+            RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                .fill(RadialGradient(
+                    colors: [color.opacity(0.22 * intensity),
+                             color.opacity(0.07 * intensity), .clear],
+                    center: .topLeading, startRadius: 0, endRadius: 340))
+            // 点阵凝胶：单 Path 全部圆点，渐变控制衰减。
+            NexusCardDots(color: color, intensity: intensity)
+                .clipShape(RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
+            // 顶部高光：玻璃边缘反光。
+            RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                .stroke(LinearGradient(
+                    colors: [Color.white.opacity(0.18 * intensity), .clear],
+                    startPoint: .top, endPoint: .center), lineWidth: 1)
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+    }
+}
+
+/// 卡面点阵：间距 16pt、半径 1pt，左上最亮向右下渐隐。
+/// 全部点拼成单个 Path 一次填充，避免逐点绘制开销。
+private struct NexusCardDots: View {
+    let color: Color
+    let intensity: Double
+    var body: some View {
+        Canvas { context, size in
+            let spacing: CGFloat = 16
+            let radius: CGFloat = 1
+            var path = Path()
+            var y = spacing / 2
+            while y < size.height {
+                var x = spacing / 2
+                while x < size.width {
+                    path.addEllipse(in: CGRect(x: x - radius, y: y - radius,
+                                               width: radius * 2, height: radius * 2))
+                    x += spacing
+                }
+                y += spacing
+            }
+            context.fill(path, with: .linearGradient(
+                Gradient(colors: [color.opacity(0.38 * intensity),
+                                  color.opacity(0.10 * intensity),
+                                  color.opacity(0.02 * intensity)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: size.width, y: size.height)))
+        }
+        .allowsHitTesting(false)
+    }
 }
 
 // MARK: - 统一按钮
@@ -490,6 +576,16 @@ enum PulseTab: String, CaseIterable, Identifiable {
         case .ai: return "sparkles"
         case .devices: return "server.rack"
         case .alerts: return "bell.badge"
+        }
+    }
+    /// 环境光主题色：药丸与所有卡片共用。
+    var ambientColor: Color {
+        switch self {
+        case .overview: return Color(red: 0.13, green: 0.83, blue: 0.93)
+        case .surge: return Color(red: 0.38, green: 0.45, blue: 0.98)
+        case .ai: return Color(red: 0.85, green: 0.45, blue: 0.95)
+        case .devices: return Color(red: 0.20, green: 0.85, blue: 0.60)
+        case .alerts: return Color(red: 0.98, green: 0.65, blue: 0.25)
         }
     }
     var selectedIcon: String {

@@ -185,6 +185,8 @@ struct ContentView: View {
             NavigationStack { serverList }.tag(PulseTab.devices)
             NavigationStack { AlertsView() }.tag(PulseTab.alerts)
         }
+        // 环境光注入：所有卡片点阵/辉光随当前 Tab 主题色。
+        .environment(\.nexusAmbient, tab.ambientColor)
         // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
