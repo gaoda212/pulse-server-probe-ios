@@ -134,7 +134,7 @@ enum SSHIdentity {
     private var interactiveHostKeyPrompt = true
     private var keepaliveTask: Task<Void, Never>?
 
-    private static let clientBanner = "SSH-2.0-Pulse"
+    private static let clientBanner = "SSH-2.0-Nexus"
 
     // MARK: 对外接口
 
