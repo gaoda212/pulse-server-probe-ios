@@ -268,7 +268,7 @@ struct AIControlView: View {
         }
         .padding(.horizontal, PulseLayout.page)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .background(NexusPalette.pageBackground)
         .overlay(alignment: .top) { Divider() }
     }
 
@@ -923,7 +923,7 @@ struct AISettingsView: View {
                     .disabled(!endpointIsValid)
                     .padding(.horizontal, PulseLayout.page)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
+                    .background(NexusPalette.pageBackground)
             }
             .confirmationDialog("删除已保存的 Key？",
                                 isPresented: $showDeleteKeyConfirm,

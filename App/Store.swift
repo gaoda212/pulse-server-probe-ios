@@ -10,8 +10,8 @@ import WidgetKit
     @Published var servers: [ServerNode] = [] { didSet { save() } }
     @Published var metrics: [UUID: Metrics] = [:]
     @Published var history: [UUID: [HistoryPoint]] = [:]
-    @Published var refreshing = false
-    @Published var lastRefreshAt: Date?
+    var refreshing = false
+    var lastRefreshAt: Date?
     @Published var intervalSec = 30.0 { didSet { UserDefaults.standard.set(intervalSec, forKey: "interval") } }
     @Published var backgroundAlerts = true {
         didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "bgAlerts") }
@@ -217,15 +217,28 @@ import WidgetKit
                     historyChanged = true
                 }
             }
-            let usageGB = TrafficQuota.cycleUsage(
-                currentTotal: result.trafficTotal,
-                history: newHistory[server.id] ?? [],
-                resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+            let usageGB: Double? = server.trafficQuotaGB > 0
+                ? TrafficQuota.cycleUsage(
+                    currentTotal: result.trafficTotal,
+                    history: newHistory[server.id] ?? [],
+                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+                : nil
             checkAlert(server, result, trafficUsageGB: usageGB)
         }
         let liveIDs = Set(servers.map(\.id))
-        metrics = newMetrics.filter { liveIDs.contains($0.key) }
-        history = newHistory.filter { liveIDs.contains($0.key) }
+        var filteredMetrics = newMetrics.filter { liveIDs.contains($0.key) }
+        // 值没变不发布（updatedAt 每轮都变，比对时先对齐旧值）：
+        // 每轮无条件赋值会让五 Tab 全部重绘，滑动必卡。
+        for (id, value) in filteredMetrics {
+            if let old = metrics[id] {
+                var probe = value; probe.updatedAt = old.updatedAt
+                if probe == old { filteredMetrics[id] = old }
+            }
+        }
+        if filteredMetrics != metrics { metrics = filteredMetrics }
+        if historyChanged {
+            history = newHistory.filter { liveIDs.contains($0.key) }
+        }
         if historyChanged {
             // 整份历史 JSON 编码可能不小，放后台串行队列，别堵主线程滑动。
             let snapshot = history
@@ -291,7 +304,7 @@ import WidgetKit
         var debouncer = debouncers[s.id] ?? AlertDebouncer()
         let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m, trafficUsageGB: trafficUsageGB),
                                        confirmCount: alertConfirmCount)
-        debouncers[s.id] = debouncer
+        if debouncers[s.id] != debouncer { debouncers[s.id] = debouncer }
         if !events.triggered.isEmpty {
             notify(id: "alert-\(s.id.uuidString)-\(Int(Date().timeIntervalSince1970))",
                    title: s.name,

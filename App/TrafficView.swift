@@ -71,6 +71,7 @@ struct TrafficView: View {
         }
         .pulsePage()
         .navigationTitle("流量")
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.refresh() }
     }
 

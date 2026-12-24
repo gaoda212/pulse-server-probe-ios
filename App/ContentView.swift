@@ -125,8 +125,8 @@ struct HomeModel {
         for server in servers {
             for point in (store.history[server.id] ?? []).reversed() {
                 if point.date < cutoff { break }
-                let minute = Calendar.current.dateInterval(of: .minute, for: point.date)?.start
-                    ?? point.date
+                let minute = Date(timeIntervalSince1970:
+                    (point.date.timeIntervalSince1970 / 60).rounded(.down) * 60)
                 var bucket = perMinute[minute]?[server.id] ?? (0, 0, 0)
                 bucket.inSum += point.netIn
                 bucket.outSum += point.netOut
@@ -190,8 +190,8 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom) {
             if !keyboardVisible {
                 PulsePillTabBar(selection: $tab)
-                    .padding(.horizontal, PulseLayout.page)
-                    .padding(.bottom, 6)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 4)
             }
         }
         .onReceive(NotificationCenter.default.publisher(
@@ -544,7 +544,7 @@ struct ContentView: View {
                         .background(NexusPalette.brandGradient,
                                     in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Surge 网关").foregroundStyle(.primary)
+                        Text("Surge").foregroundStyle(.primary)
                         Text(surgeStatus.isEmpty ? "未连接，点这里去 Surge 页连接" : surgeStatus)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -558,8 +558,8 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(surgeStatus.isEmpty ? "Surge 未连接，去连接" : "Surge \(surgeStatus)")
             HStack(spacing: 8) {
-                quickAction(title: "Surge 控制", icon: "bolt.shield.fill") { tab = .surge }
-                quickAction(title: "AI 指令", icon: "sparkles") { tab = .ai }
+                quickAction(title: "Surge", icon: "bolt.shield.fill") { tab = .surge }
+                quickAction(title: "AI", icon: "sparkles") { tab = .ai }
                 quickAction(title: "设备", icon: "server.rack") { tab = .devices }
                 quickAction(title: "告警", icon: "bell.badge.fill") { tab = .alerts }
             }
@@ -758,15 +758,18 @@ struct DetailView: View {
     @State private var range: HistoryRange = .h1
     @State private var aggregation: ChartAggregation = .raw
     @State private var editing = false
+    @State private var cachedHistory: [HistoryPoint] = []
+    @State private var confirmingDelete = false
+    @Environment(\.dismiss) private var dismiss
     let server: ServerNode
 
     var metrics: Metrics? { store.metrics[server.id] }
     var live: ServerNode { store.servers.first { $0.id == server.id } ?? server }
 
     var body: some View {
-        // 历史聚合整页只算一次，四个图表共用，不再每图各算一遍。
-        let history = HistoryStats.aggregate(
-            range.filter(store.history[server.id] ?? []), mode: aggregation)
+        // 历史聚合缓存：只在点数/范围/聚合变化时后台重算，
+        // body 重绘（每轮刷新）不再主线程重聚合四图。
+        let history = cachedHistory
         let pointCount = store.history[server.id]?.count ?? 0
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
@@ -835,6 +838,7 @@ struct DetailView: View {
         }
         .pulsePage()
         .navigationTitle(live.name)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 PulseIconButton(systemImage: "pencil", label: "编辑设备") { editing = true }
@@ -850,6 +854,13 @@ struct DetailView: View {
             }
         }
         .refreshable { await store.refresh() }
+        .task(id: "\(pointCount)-\(range.rawValue)-\(aggregation.rawValue)") {
+            let points = store.history[server.id] ?? []
+            let r = range; let mode = aggregation
+            cachedHistory = await Task.detached(priority: .userInitiated) {
+                HistoryStats.aggregate(r.filter(points), mode: mode)
+            }.value
+        }
         // CSV 随历史点数变化在后台重生成：只在进页面生成一次的话，
         // 停留期间的新数据导不出去；同步写文件又会卡滑动。
         .task(id: pointCount) {
@@ -877,7 +888,6 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(live.name).font(.title3.bold()).lineLimit(1)
                     Text([live.region, live.host.isEmpty ? live.url : live.host]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -912,16 +922,35 @@ struct DetailView: View {
         VStack(spacing: 0) {
             if let csvURL {
                 ShareLink(item: csvURL) {
-                    MenuRow(title: "历史数据",
+                    MenuRow(title: "导出历史 CSV",
                             subtitle: "\(pointCount) 个点 · 保留 30 天",
                             systemImage: "chart.xyaxis.line",
                             trailing: "导出 CSV")
                 }
                 .buttonStyle(.plain)
             } else {
-                MenuRow(title: "历史数据", subtitle: "暂无历史，刷新两次后生成",
+                MenuRow(title: "导出历史 CSV", subtitle: "暂无历史，刷新两次后生成",
                         systemImage: "chart.xyaxis.line")
             }
+            Divider().padding(.leading, 48)
+            Button { editing = true } label: {
+                MenuRow(title: "编辑设备", systemImage: "pencil")
+            }.buttonStyle(.plain)
+            Divider().padding(.leading, 48)
+            Button { store.duplicateServer(live) } label: {
+                MenuRow(title: "复制设备", systemImage: "doc.on.doc")
+            }.buttonStyle(.plain)
+            Divider().padding(.leading, 48)
+            Button(role: .destructive) { confirmingDelete = true } label: {
+                MenuRow(title: "删除设备", systemImage: "trash", tint: .red)
+            }.buttonStyle(.plain)
+        }
+        .confirmationDialog("删除这台设备？", isPresented: $confirmingDelete,
+                            titleVisibility: .visible) {
+            Button("删除 \(live.name)", role: .destructive) {
+                store.deleteServer(live); dismiss()
+            }
+            Button("取消", role: .cancel) {}
         }
         .padding(.horizontal, PulseLayout.cardPadding)
         .plainCard()
@@ -1180,7 +1209,7 @@ struct EditView: View {
                 .disabled(!server.validationIssues.isEmpty)
                 .padding(.horizontal, PulseLayout.page)
                 .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
+                .background(NexusPalette.pageBackground)
             }
             .onAppear {
                 hasExpiry = server.expiryDate != nil
@@ -1201,10 +1230,12 @@ struct AlertsView: View {
         var result: [AlertIssueItem] = []
         for server in store.servers {
             guard let metrics = store.metrics[server.id] else { continue }
-            let usageGB: Double? = TrafficQuota.cycleUsage(
-                currentTotal: metrics.trafficTotal,
-                history: store.history[server.id] ?? [],
-                resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+            let usageGB: Double? = server.trafficQuotaGB > 0
+                ? TrafficQuota.cycleUsage(
+                    currentTotal: metrics.trafficTotal,
+                    history: store.history[server.id] ?? [],
+                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+                : nil
             let messages: [String] = AlertEngine.messages(
                 server: server, metrics: metrics, trafficUsageGB: usageGB)
             if !messages.isEmpty {
@@ -1255,7 +1286,7 @@ struct AlertsView: View {
             VStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { Divider().padding(.leading, 48) }
-                    AlertIssueRow(item: item)
+                    NavigationLink { DetailView(server: item.server) } label: { AlertIssueRow(item: item) }.buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, PulseLayout.cardPadding)
@@ -1277,7 +1308,7 @@ struct AlertsView: View {
             VStack(spacing: 0) {
                 ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
                     if index > 0 { Divider().padding(.leading, 48) }
-                    AlertExpiryRow(server: server)
+                    NavigationLink { DetailView(server: server) } label: { AlertExpiryRow(server: server) }.buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, PulseLayout.cardPadding)
@@ -1291,8 +1322,10 @@ struct AlertsView: View {
         VStack(spacing: 0) {
             ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
                 if index > 0 { Divider().padding(.leading, 48) }
-                AlertThresholdRow(server: server,
-                                  online: store.metrics[server.id]?.online)
+                NavigationLink { DetailView(server: server) } label: {
+                    AlertThresholdRow(server: server,
+                                      online: store.metrics[server.id]?.online)
+                }.buttonStyle(.plain)
             }
             if store.servers.isEmpty {
                 Text("还没有服务器").foregroundStyle(.secondary)
@@ -1480,7 +1513,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 48)
                     NavigationLink { DataSettingsView() } label: {
-                        MenuRow(title: "数据与通知",
+                        MenuRow(title: "历史与通知权限",
                                 subtitle: "历史曲线 \(store.historyPointCount) 个点",
                                 systemImage: "chart.xyaxis.line")
                     }
@@ -1508,7 +1541,7 @@ struct SettingsView: View {
                 SectionHeader(title: "关于")
                 VStack(spacing: 0) {
                     NavigationLink { AboutSettingsView() } label: {
-                        MenuRow(title: "说明",
+                        MenuRow(title: "连接与 Agent 安装",
                                 subtitle: "连接方式与 Agent 安装",
                                 systemImage: "info.circle")
                     }
@@ -1522,6 +1555,7 @@ struct SettingsView: View {
         }
         .pulsePage()
         .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1568,6 +1602,7 @@ struct SitesSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("站点")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("删除站点「\(deletingSite?.name ?? "")」？",
                             isPresented: Binding(
                                 get: { deletingSite != nil },
@@ -1620,6 +1655,7 @@ struct AppearanceSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("外观")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1645,6 +1681,7 @@ struct RefreshSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("刷新与后台")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1698,6 +1735,7 @@ struct BackupSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("备份与恢复")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1747,7 +1785,8 @@ struct DataSettingsView: View {
             }
         }
         .pulsePage()
-        .navigationTitle("数据与通知")
+        .navigationTitle("历史与通知权限")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { allCSVURL = store.exportHistoryCSVFile() }
         .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
                             titleVisibility: .visible) {
@@ -1809,6 +1848,7 @@ struct WidgetSettingsView: View {
         }
         .pulsePage()
         .navigationTitle("小组件")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1850,6 +1890,7 @@ struct AboutSettingsView: View {
             .padding(.vertical, PulseLayout.cardSpacing)
         }
         .pulsePage()
-        .navigationTitle("说明")
+        .navigationTitle("连接与 Agent 安装")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

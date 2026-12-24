@@ -472,7 +472,7 @@ struct PingEditView: View {
                     .disabled(task.target.trimmingCharacters(in: .whitespaces).isEmpty)
                     .padding(.horizontal, PulseLayout.page)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
+                    .background(NexusPalette.pageBackground)
             }
         }
     }
@@ -693,7 +693,7 @@ struct RemoteFilesView: View {
                             .buttonStyle(PulsePrimaryButtonStyle())
                             .padding(.horizontal, PulseLayout.page)
                             .padding(.vertical, 8)
-                            .background(.ultraThinMaterial)
+                            .background(NexusPalette.pageBackground)
                     }
             }
         }
@@ -986,7 +986,7 @@ struct CommandEditView: View {
                     .disabled(cmd.command.isEmpty || cmd.serverID == nil)
                     .padding(.horizontal, PulseLayout.page)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
+                    .background(NexusPalette.pageBackground)
             }
         }
     }
@@ -1025,6 +1025,7 @@ struct NotifyChannelsView: View {
         }
         .pulsePage()
         .navigationTitle("通知渠道")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             webhook = OpsNotifier.secret("notifyWebhook")
             tgToken = OpsNotifier.secret("notifyTgToken")

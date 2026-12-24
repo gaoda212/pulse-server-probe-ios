@@ -21,10 +21,10 @@ enum NexusPalette {
     /// 品牌青（V 图标高光系）。
     static let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
     /// 品牌渐变：靛蓝 → 青，主按钮/选中态/仪表共用。
-    static var brandGradient: LinearGradient {
+    static let brandGradient: LinearGradient = {
         LinearGradient(colors: [indigo, cyan],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+    }()
     /// 页面底：深色深靛蓝近黑，浅色带靛蓝 tint 的浅灰。
     static let pageBackground = dynamic(
         dark: UIColor(red: 0.027, green: 0.043, blue: 0.102, alpha: 1),
@@ -69,12 +69,11 @@ struct PulseBackground: View {
     var body: some View {
         ZStack {
             NexusPalette.pageBackground
-            RadialGradient(colors: [NexusPalette.indigo.opacity(0.42), .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 520)
-            RadialGradient(colors: [NexusPalette.cyan.opacity(0.20), .clear],
-                           center: .topTrailing, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [NexusPalette.indigo.opacity(0.30), .clear],
+                           center: .top, startRadius: 0, endRadius: 460)
         }
         .ignoresSafeArea()
+        .drawingGroup()
     }
 }
 
@@ -85,22 +84,10 @@ extension View {
             .background(PulseBackground())
     }
 
-    /// 玻璃功能层（每页最多一块大卡 + 浮动按钮）：iOS 26 原生液态
-    /// 玻璃带靛蓝 tint，低版本回退材质 + 着色 + 渐变高光描边。
-    @ViewBuilder
-    func heroGlass() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            glassEffect(.regular.tint(NexusPalette.indigo.opacity(0.35)),
-                        in: .rect(cornerRadius: PulseLayout.cardRadius))
-                .overlay(gradientStroke(radius: PulseLayout.cardRadius))
-        } else {
-            materialCard()
-        }
-        #else
-        materialCard()
-        #endif
-    }
+    /// 头卡：平涂深卡面 + 细描边。真机反馈滚动一卡一卡，
+    /// 滚动中的大卡不再用玻璃/材质模糊（每帧 backdrop blur），
+    /// 玻璃只留底部药丸功能层。
+    func heroGlass() -> some View { plainCard() }
 
     /// 可交互玻璃（浮动主按钮等）：iOS 26 interactive 玻璃。
     @ViewBuilder
@@ -156,7 +143,8 @@ extension View {
     func plainCard() -> some View {
         background(NexusPalette.card,
                    in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-            .overlay(gradientStroke(radius: PulseLayout.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                .stroke(NexusPalette.stroke, lineWidth: 1))
     }
 
     /// 兼容旧调用：普通卡。
@@ -285,10 +273,7 @@ struct MenuRow: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
-                .background(LinearGradient(
-                    colors: [tint.opacity(0.95), NexusPalette.indigo.opacity(0.95)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 10))
+                .background(tint, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 if let subtitle {
@@ -367,8 +352,6 @@ struct StatusPill: View, Equatable {
         HStack(spacing: 5) {
             Circle().fill(online ? Color.green : Color.red)
                 .frame(width: 7, height: 7)
-                .shadow(color: (online ? Color.green : Color.red).opacity(0.8),
-                        radius: 4)
             Text(online ? "在线" : "离线")
         }
         .font(.caption2.bold())
@@ -528,7 +511,7 @@ struct PulsePillTabBar: View {
     @State private var lastSample: (position: CGFloat, time: Date)?
 
     private let spacing: CGFloat = 2
-    private let itemHeight: CGFloat = 52
+    private let itemHeight: CGFloat = 44
     private var tabs: [PulseTab] { PulseTab.allCases }
     private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
     private var effectivePosition: CGFloat {
@@ -558,9 +541,9 @@ struct PulsePillTabBar: View {
             .gesture(dragGesture(step: step, itemWidth: itemWidth))
         }
         .frame(height: itemHeight)
-        .padding(6)
+        .padding(5)
         .modifier(PulsePillGlass())
-        .shadow(color: NexusPalette.indigo.opacity(0.35), radius: 18, y: 6)
+        .shadow(color: NexusPalette.indigo.opacity(0.18), radius: 6, y: 3)
         .animation(snapAnimation, value: selection)
     }
 
@@ -577,17 +560,17 @@ struct PulsePillTabBar: View {
         let squeeze = min(overshoot * 1.6, 0.22)
         let widthFactor = reduceMotion
             ? 1
-            : (1 + 0.10 * (isPressing ? 1 : 0) + 0.55 * stretch)
+            : (1 + 0.04 * (isPressing ? 1 : 0) + 0.32 * stretch)
                 * (1 - squeeze)
         let heightFactor = reduceMotion
             ? 1
-            : 1 + 0.14 * (isPressing ? 1 : 0) + 0.10 * stretch
+            : 1 + 0.06 * (isPressing ? 1 : 0) + 0.04 * stretch
                 + squeeze * 0.7
         let width = itemWidth * widthFactor
         let height = itemHeight * heightFactor
         // 中心对齐当前项中心，再向前缘方向探出（后缘自然拖尾）。
         let centerX = pos * step + itemWidth / 2
-            + dragDirection * stretch * step * 0.16
+            + dragDirection * stretch * step * 0.10
         return Capsule()
             .fill(Color.clear)
             .frame(width: width, height: height)
@@ -615,11 +598,11 @@ struct PulsePillTabBar: View {
                     .foregroundStyle(NexusPalette.cyan)
                     .opacity(crossfade)
             }
-            .font(.system(size: 20, weight: .semibold))
-            .frame(height: 24)
+            .font(.system(size: 19, weight: .semibold))
+            .frame(height: 22)
             // 非均匀放大 = 折射扭曲感：横向拉得比纵向多。
-            .scaleEffect(x: reduceMotion ? 1 : 1 + 0.20 * focus,
-                         y: reduceMotion ? 1 : 1 + 0.30 * focus)
+            .scaleEffect(x: reduceMotion ? 1 : 1 + 0.10 * focus,
+                         y: reduceMotion ? 1 : 1 + 0.14 * focus)
             ZStack {
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .regular))
@@ -631,7 +614,7 @@ struct PulsePillTabBar: View {
                     .opacity(crossfade)
             }
             .lineLimit(1)
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.08 * focus)
+            .scaleEffect(reduceMotion ? 1 : 1 + 0.04 * focus)
         }
         .frame(width: width, height: itemHeight)
         .contentShape(Capsule())

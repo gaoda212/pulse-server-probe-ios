@@ -83,7 +83,7 @@ struct SurgeControlView: View {
             .padding(.bottom, 72)
         }
         .pulsePage()
-        .navigationTitle("Surge 控制")
+        .navigationTitle("Surge")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
@@ -721,7 +721,7 @@ private struct SurgeMCPConfigEditView: View {
                 .disabled(!canSave)
                 .padding(.horizontal, PulseLayout.page)
                 .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
+                .background(NexusPalette.pageBackground)
             }
         }
     }
