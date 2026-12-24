@@ -107,7 +107,10 @@ struct SurgeMCPClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // 上限 32MB：list_requests / 配置文本可以不小，但不能无界；
+            // 超了及时断开，不让异常响应把内存吃满。
+            (data, response) = try await BoundedHTTP.shared.fetch(
+                request, limit: 32 * 1024 * 1024)
         } catch {
             throw SurgeMCPError.transport(FriendlyError.message(for: error))
         }
@@ -169,19 +172,23 @@ struct SurgeMCPClient {
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return Data("{}".utf8) }
-        // text 本身是 JSON 就原样返回；是纯文本就包成 JSON 字符串。
-        if let inner = trimmed.data(using: .utf8),
-           (try? JSONSerialization.jsonObject(with: inner)) != nil {
-            return inner
+        // text 以 JSON 起始字符开头就原样返回（调用方还会再解码一遍，
+        // 这里不再整段 JSONSerialization 校验，避免大响应解析两次）；
+        // 纯文本包成 JSON 字符串。
+        if let first = trimmed.first, "{[\"".contains(first) {
+            return Data(trimmed.utf8)
         }
         return (try? JSONEncoder().encode(trimmed)) ?? Data("{}".utf8)
     }
 
     /// MCP 的 streamable HTTP 有时会用 SSE（event:/data: 行）返回，抽出 data 行拼回 JSON。
     private static func unwrapEventStream(_ data: Data) -> Data {
+        // 先看首字节：普通 JSON 响应不必整段转 String 再 trim 复制两遍。
+        let head = data.prefix(64)
+        let headText = String(decoding: head, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard headText.hasPrefix("event:") || headText.hasPrefix("data:") else { return data }
         let text = String(decoding: data, as: UTF8.self)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("event:") || trimmed.hasPrefix("data:") else { return data }
         let payloads = text.split(separator: "\n", omittingEmptySubsequences: false)
             .compactMap { line -> String? in
                 let line = line.trimmingCharacters(in: .whitespaces)
@@ -211,6 +218,16 @@ struct SurgeMCPClient {
     @Published var config: SurgeMCPConfig {
         didSet { config.save() }
     }
+
+    /// 正在跑的 refresh：并发调用合并成一次，不重复发请求、
+    /// 不让慢的旧响应覆盖新状态。
+    private var refreshTask: Task<Void, Never>?
+    /// loadRequests 代次：只应用最后一次调用的结果。
+    private var requestsGeneration = 0
+    /// 请求记录最多留 500 条、测速结果最多留 2000 个节点，
+    /// 服务端返回再多也不无界占内存（界面也只展示最近的）。
+    private static let maxRequests = 500
+    private static let maxTestResults = 2000
 
     init() {
         config = SurgeMCPConfig.load()
@@ -245,8 +262,20 @@ struct SurgeMCPClient {
 
     // MARK: - 读取
 
-    /// 拉状态 + 策略组。
+    /// 拉状态 + 策略组。已有一轮在跑时直接等它，不重复发请求
+    /// （下拉刷新、AI 页、写后自动刷新经常撞在一起）。
     func refresh() async {
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        let task = Task { @MainActor in await self.performRefresh() }
+        refreshTask = task
+        await task.value
+        if refreshTask == task { refreshTask = nil }
+    }
+
+    private func performRefresh() async {
         guard let client = makeClient() else { return }
         isLoading = true
         defer { isLoading = false }
@@ -263,16 +292,21 @@ struct SurgeMCPClient {
     /// 拉最近请求记录。failedOnly 时只留失败的（服务端参数 + 本地再过滤一遍）。
     func loadRequests(failedOnly: Bool = false) async {
         guard let client = makeClient() else { return }
+        requestsGeneration += 1
+        let generation = requestsGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == requestsGeneration { isLoading = false } }
         do {
             let arguments: [String: Any] = failedOnly ? ["failedOnly": true] : [:]
             var list = try await client.call(SurgeRequestList.self, tool: "list_requests",
                                              arguments: arguments).requests
             if failedOnly { list = list.filter(\.failed) }
-            requests = list
+            // 期间又发起过更新的加载：旧结果丢弃，不覆盖新筛选。
+            guard generation == requestsGeneration else { return }
+            requests = Array(list.prefix(Self.maxRequests))
             lastError = nil
         } catch {
+            guard generation == requestsGeneration else { return }
             lastError = SurgeMCPStore.friendly(error)
         }
     }
@@ -289,6 +323,13 @@ struct SurgeMCPClient {
                                                 arguments: ["names": names]).results
             for result in results where !result.name.isEmpty {
                 testResults[result.name] = result
+            }
+            // 节点改名/换订阅后旧名字会一直留在字典里，封顶：
+            // 超了只保留本轮结果，旧的整批丢掉。
+            if testResults.count > Self.maxTestResults {
+                testResults = Dictionary(
+                    results.filter { !$0.name.isEmpty }.map { ($0.name, $0) },
+                    uniquingKeysWith: { _, last in last })
             }
             lastError = nil
             return results
@@ -349,6 +390,12 @@ struct SurgeMCPClient {
         }
         isLoading = false
         lastError = nil
+        // 写之前启动的那轮 refresh 拿到的是旧状态，不能合并：
+        // 等它结束后再真正刷一次，界面才是写完之后的状态。
+        if let inFlight = refreshTask {
+            await inFlight.value
+            if refreshTask == inFlight { refreshTask = nil }
+        }
         await refresh()
         return true
     }

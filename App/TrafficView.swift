@@ -10,6 +10,10 @@ struct TrafficView: View {
         let server: ServerNode
         let metrics: Metrics?
         let chartPoints: [HistoryPoint]
+        /// 本账期用量（预计算）：row 求值时不再逐行扫整份历史。
+        let cycleTotal: Double?
+        /// 距下次流量重置天数（预计算，含日历运算）。
+        let daysToReset: Int
         var id: UUID { server.id }
     }
 
@@ -19,25 +23,60 @@ struct TrafficView: View {
         var totalOut = 0.0
         var rateIn = 0.0
         var rateOut = 0.0
+        var anyOnline = false
     }
 
+    // 模型缓存：与 HomeModel 同口径，store.dataVersion 没变就复用，
+    // body 反复求值（滑动、其它 Tab 发布）不再重排序/抽稀/扫历史。
+    // daysToReset 随日期变，缓存最多复用 60 秒。
+    private struct CacheEntry {
+        let storeID: ObjectIdentifier
+        let version: Int
+        let computedAt: Date
+        let model: Model
+    }
+    @MainActor private static var cache: CacheEntry?
+
+    @MainActor
     func makeModel() -> Model {
+        let now = Date()
+        if let entry = Self.cache,
+           entry.storeID == ObjectIdentifier(store),
+           entry.version == store.dataVersion,
+           now.timeIntervalSince(entry.computedAt) < 60 {
+            return entry.model
+        }
         var model = Model()
         let sorted = ServerSort.traffic.sorted(store.siteServers, metrics: store.metrics)
         model.rows = sorted.map { server in
-            Row(server: server,
-                metrics: store.metrics[server.id],
-                chartPoints: Self.downsample(store.history[server.id] ?? [], limit: 48))
+            let metrics = store.metrics[server.id]
+            let history = store.history[server.id] ?? []
+            return Row(
+                server: server,
+                metrics: metrics,
+                chartPoints: Self.downsample(history, limit: 48),
+                // 没设配额就不扫历史算账期用量。
+                cycleTotal: server.trafficQuotaGB > 0
+                    ? TrafficQuota.cycleUsage(
+                        currentTotal: metrics?.trafficTotal,
+                        history: history,
+                        resetDay: server.trafficResetDay)
+                    : nil,
+                daysToReset: server.daysToTrafficReset())
         }
         for row in model.rows {
             model.totalIn += row.metrics?.trafficIn ?? 0
             model.totalOut += row.metrics?.trafficOut ?? 0
             // 实时速率只算在线的，离线台的旧速率不能冒充当前流量。
             if row.metrics?.online == true {
+                model.anyOnline = true
                 model.rateIn += row.metrics?.netIn ?? 0
                 model.rateOut += row.metrics?.netOut ?? 0
             }
         }
+        Self.cache = CacheEntry(storeID: ObjectIdentifier(store),
+                                version: store.dataVersion,
+                                computedAt: now, model: model)
         return model
     }
 
@@ -84,7 +123,7 @@ struct TrafficView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                StatusPill(online: store.onlineCount > 0).equatable()
+                StatusPill(online: model.anyOnline).equatable()
             }
             HStack(spacing: 8) {
                 StatTile(title: "累计下行", value: bytes(model.totalIn)).equatable()
@@ -102,12 +141,9 @@ struct TrafficView: View {
     func row(_ row: Row) -> some View {
         let server = row.server
         let metrics = row.metrics
-        // 配额比的是本账期用量，不是开机累计量；没基线时 total 为 nil，
-        // 进度条不画、文字如实说数据不足。
-        let cycleTotal = TrafficQuota.cycleUsage(
-            currentTotal: metrics?.trafficTotal,
-            history: store.history[server.id] ?? [],
-            resetDay: server.trafficResetDay)
+        // 配额比的是本账期用量（makeModel 预计算），不是开机累计量；
+        // 没基线时 total 为 nil，进度条不画、文字如实说数据不足。
+        let cycleTotal = row.cycleTotal
         let total = cycleTotal ?? 0
         let quota = server.trafficQuotaGB * 1073741824
         return VStack(alignment: .leading, spacing: 10) {
@@ -123,7 +159,7 @@ struct TrafficView: View {
                 Label(bytes(metrics?.trafficIn), systemImage: "arrow.down")
                 Label(bytes(metrics?.trafficOut), systemImage: "arrow.up")
                 Spacer()
-                Text("每月 \(server.trafficResetDay) 日重置 · 还有 \(server.daysToTrafficReset()) 天")
+                Text("每月 \(server.trafficResetDay) 日重置 · 还有 \(row.daysToReset) 天")
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             if quota > 0, cycleTotal != nil {

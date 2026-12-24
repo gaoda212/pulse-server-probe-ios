@@ -6,10 +6,12 @@ enum PulseShared {
     static let snapshotKey = "pulse.snapshot.v1"
     /// 小组件选中的服务器 id 列表（空 = 总览模式）。App 内设置页写入，小组件读取。
     static let widgetSelectionKey = "pulse.widgetSelection.v1"
-    static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
+    /// 缓存 suite 实例，不每次访问都新建 UserDefaults。
+    static let defaults: UserDefaults? = UserDefaults(suiteName: appGroup)
 
     static func loadWidgetSelection() -> [String] {
-        defaults?.stringArray(forKey: widgetSelectionKey) ?? []
+        // 小组件最多展示 8 台；封顶 64，防异常数据让查找无界。
+        Array((defaults?.stringArray(forKey: widgetSelectionKey) ?? []).prefix(64))
     }
     static func saveWidgetSelection(_ ids: [String]) {
         defaults?.set(ids, forKey: widgetSelectionKey)
@@ -62,7 +64,25 @@ struct PulseSnapshot: Codable {
     /// 选中的服务器（按选择顺序，已删的跳过）；没选返回空。
     func pickedServers(selection: [String]) -> [WidgetServer] {
         let pool = allServers.isEmpty ? servers : allServers
-        return selection.compactMap { id in pool.first { $0.id == id } }
+        // 字典一次建好再查，不逐个 id 线性扫全表。
+        var byID: [String: WidgetServer] = [:]
+        byID.reserveCapacity(pool.count)
+        for server in pool where byID[server.id] == nil { byID[server.id] = server }
+        return selection.compactMap { byID[$0] }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(siteName, forKey: .siteName)
+        try c.encode(onlineCount, forKey: .onlineCount)
+        try c.encode(totalCount, forKey: .totalCount)
+        try c.encode(servers, forKey: .servers)
+        // allServers 与 servers 相同时不重复存一份（解码时回退
+        // servers），快照体积和解码成本直接减半。
+        if allServers != servers {
+            try c.encode(allServers, forKey: .allServers)
+        }
     }
     /// 小组件实际显示的列表：选了且还存在就显示选中的，否则保持总览（当前站点）。
     func displayServers(selection: [String]) -> [WidgetServer] {

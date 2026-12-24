@@ -452,9 +452,10 @@ struct AIControlView: View {
     @MainActor
     private func allPolicyNames() -> [String] {
         var names: [String] = []
+        var seen = Set<String>()
         for group in surge.groups {
             for option in group.options where option.enabled && !option.isGroup {
-                if !names.contains(option.name) { names.append(option.name) }
+                if seen.insert(option.name).inserted { names.append(option.name) }
             }
         }
         return names
@@ -704,7 +705,12 @@ struct AIControlView: View {
     // MARK: 历史消息
 
     private func appendMessage(role: AIChatMessage.Role, text: String) {
-        messages.append(AIChatMessage(role: role, text: text))
+        // 单条封顶 4000 字：历史只限条数不限长度时，一条超长粘贴/
+        // 异常回复就能把 UserDefaults 和列表渲染拖垮。
+        let capped = text.count > AIChatHistoryStore.maxTextLength
+            ? String(text.prefix(AIChatHistoryStore.maxTextLength)) + "…"
+            : text
+        messages.append(AIChatMessage(role: role, text: capped))
         if messages.count > AIChatHistoryStore.limit {
             messages.removeFirst(messages.count - AIChatHistoryStore.limit)
         }
@@ -744,13 +750,21 @@ struct AIChatMessage: Identifiable, Codable, Equatable {
 /// 历史消息存 UserDefaults，上限 100 条，可清空。
 enum AIChatHistoryStore {
     static let limit = 100
+    static let maxTextLength = 4000
     private static let defaultsKey = "aiChatHistory"
 
     static func load() -> [AIChatMessage] {
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
               let messages = try? JSONDecoder().decode([AIChatMessage].self, from: data)
         else { return [] }
-        return Array(messages.suffix(limit))
+        // 旧版本存的超长消息读出来也截断，不带进列表渲染。
+        return messages.suffix(limit).map { message in
+            var message = message
+            if message.text.count > maxTextLength {
+                message.text = String(message.text.prefix(maxTextLength)) + "…"
+            }
+            return message
+        }
     }
 
     static func save(_ messages: [AIChatMessage]) {

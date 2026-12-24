@@ -5,7 +5,7 @@ import SwiftUI
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // 只看数据：不再常驻运维调度（定时命令/延迟任务代码保留但不启动）。
+        // 只看数据：无运维调度常驻。
         let store = ServerStore()
         _store = StateObject(wrappedValue: store)
         BackgroundRefresh.register(store: store)

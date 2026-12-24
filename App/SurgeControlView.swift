@@ -48,6 +48,10 @@ struct SurgeControlView: View {
     @State private var didInitialLoad = false
     @State private var expandedGroups: Set<String> = []
     @State private var testingGroups: Set<String> = []
+    @State private var testingAll = false
+    @State private var testAllDone = 0
+    @State private var testAllTotal = 0
+    @State private var testAllCurrentGroup = ""
     @State private var failedOnly = true
     @State private var pendingMode: SurgeOutboundMode?
     @State private var pendingSelection: PendingPolicySelection?
@@ -69,6 +73,7 @@ struct SurgeControlView: View {
                 }
                 if store.isConfigured {
                     statusCard
+                    allTestButton
                     modeCard
                     toolsRow
                     groupsSection
@@ -85,10 +90,13 @@ struct SurgeControlView: View {
         .pulsePage()
         .navigationTitle("Surge")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            // 左边：刷新 + App「设置」齿轮；右边齿轮是「Surge 连接设置」，
+            // 两齿轮靠位置与无障碍标签区分。
+            ToolbarItemGroup(placement: .topBarLeading) {
                 PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
                     Task { await reloadAll() }
                 }
+                SettingsGearLink()
             }
             ToolbarItem(placement: .topBarTrailing) {
                 PulseIconButton(systemImage: "gearshape", label: "Surge 连接设置") {
@@ -305,6 +313,58 @@ struct SurgeControlView: View {
         return value
     }
 
+    // MARK: 全部测速（一级按钮，逐组测，不用逐组展开点）
+
+    private var testableGroups: [SurgePolicyGroup] {
+        store.groups.filter { !testableNames($0).isEmpty }
+    }
+
+    private var allTestButton: some View {
+        Button { testAllGroups() } label: {
+            Label(testingAll
+                  ? "测速中 \(testAllDone)/\(testAllTotal) 组"
+                      + (testAllCurrentGroup.isEmpty
+                         ? "" : " · \(testAllCurrentGroup)")
+                  : "全部测速",
+                  systemImage: "speedometer")
+                .lineLimit(1)
+        }
+        .buttonStyle(PulsePrimaryButtonStyle())
+        .disabled(testingAll || store.isLoading || testableGroups.isEmpty)
+        .accessibilityLabel(testingAll
+            ? "全部测速进行中，已完成 \(testAllDone) 组，共 \(testAllTotal) 组"
+            : "全部测速")
+    }
+
+    private func testAllGroups() {
+        // 先快照本轮要测的组：测速中途刷新换了 groups 也不影响本轮。
+        let groups = testableGroups
+        guard !testingAll, !groups.isEmpty else { return }
+        testingAll = true
+        testAllDone = 0
+        testAllTotal = groups.count
+        testAllCurrentGroup = ""
+        Task {
+            // 同一节点常出现在多个组里，本轮测过就不再重复测：
+            // 结果已进 store.testResults，各组展开都能看到。
+            var tested: Set<String> = []
+            for group in groups {
+                testAllCurrentGroup = group.name
+                let names = testableNames(group)
+                    .filter { !tested.contains($0) }
+                if !names.isEmpty {
+                    testingGroups.insert(group.name)
+                    await store.testPolicies(names: names)
+                    testingGroups.remove(group.name)
+                    tested.formUnion(names)
+                }
+                testAllDone += 1
+            }
+            testAllCurrentGroup = ""
+            testingAll = false
+        }
+    }
+
     // MARK: 出站模式
 
     private var modeCard: some View {
@@ -343,7 +403,7 @@ struct SurgeControlView: View {
                 Label(store.isLoading ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
             }
             .buttonStyle(PulseSecondaryButtonStyle())
-            .disabled(store.isLoading)
+            .disabled(store.isLoading || testingAll)
 
             Button {
                 confirmingFlushDNS = true
@@ -351,7 +411,7 @@ struct SurgeControlView: View {
                 Label("清 DNS 缓存", systemImage: "trash")
             }
             .buttonStyle(PulseSecondaryButtonStyle())
-            .disabled(store.isLoading)
+            .disabled(store.isLoading || testingAll)
         }
     }
 
@@ -427,7 +487,8 @@ struct SurgeControlView: View {
                           systemImage: "speedometer")
                 }
                 .buttonStyle(PulseSecondaryButtonStyle())
-                .disabled(store.isLoading || testingGroups.contains(group.name)
+                .disabled(store.isLoading || testingAll
+                          || testingGroups.contains(group.name)
                           || testableNames(group).isEmpty)
                 .padding(.vertical, 8)
             }

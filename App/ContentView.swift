@@ -59,9 +59,35 @@ struct HomeModel {
     var expiringCount = 0
     var networkPoints: [NetworkPoint] = []
 
+    // 共享快照缓存：overview（空查询/全部分组）与 serverList（搜索/
+    // 分组筛选）各一份、按 key 并存，一轮刷新里两 Tab 先后求值互不
+    // 驱逐；同 key 且 store.dataVersion 没变就直接返回上次结果，
+    // 不再重复过滤/排序/扫历史算告警数与网络曲线。
+    // networkPoints 是近 1 小时时间窗、expiringCount 随日期变，
+    // 数据没变时最多复用 60 秒，过期重算。
+    private struct CacheKey: Hashable {
+        let storeID: ObjectIdentifier
+        let query: String
+        let groupFilter: String
+        let sort: String
+    }
+    private struct CacheEntry {
+        let version: Int
+        let computedAt: Date
+        let model: HomeModel
+    }
+    @MainActor private static var cache: [CacheKey: CacheEntry] = [:]
+
     @MainActor
     static func make(store: ServerStore, query: String, groupFilter: String,
                      sort: ServerSort) -> HomeModel {
+        let now = Date()
+        let key = CacheKey(storeID: ObjectIdentifier(store), query: query,
+                           groupFilter: groupFilter, sort: sort.rawValue)
+        if let entry = cache[key], entry.version == store.dataVersion,
+           now.timeIntervalSince(entry.computedAt) < 60 {
+            return entry.model
+        }
         var model = HomeModel()
         let siteServers = store.siteServers
         model.groupNames = ServerGrouping.groups(siteServers).map(\.name)
@@ -112,6 +138,11 @@ struct HomeModel {
             return days >= 0 && days <= $0.expiryRemindDays
         }.count
         model.networkPoints = networkPoints(store: store, servers: siteServers)
+        // 搜索词防抖后逐个都会产生新 key，缓存封顶防无限涨：满 8 份
+        // 且是新 key 就整表清掉，overview/serverList 随即重算回填。
+        if cache.count >= 8, cache[key] == nil { cache.removeAll() }
+        cache[key] = CacheEntry(version: store.dataVersion, computedAt: now,
+                                model: model)
         return model
     }
 
@@ -146,7 +177,23 @@ struct HomeModel {
     }
 }
 
-// MARK: - 根视图：家庭网络中控，底部药丸 总览 / Surge / AI / 设备 / 告警；设置在总览右上角
+/// 设置入口（齿轮）：各 Tab 工具栏共用，设置全 Tab 可达。
+/// 入口名「设置」= SettingsView 的 navigationTitle。
+/// 目的地靠环境里的 ServerStore，各 Tab 都已注入。
+struct SettingsGearLink: View {
+    var body: some View {
+        NavigationLink { SettingsView() } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: PulseLayout.iconButtonSize,
+                       height: PulseLayout.iconButtonSize)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("设置")
+    }
+}
+
+// MARK: - 根视图：家庭网络中控，底部药丸 总览 / Surge / AI / 设备 / 告警；设置各 Tab 工具栏齿轮可达
 
 struct ContentView: View {
     @EnvironmentObject var store: ServerStore
@@ -178,10 +225,20 @@ struct ContentView: View {
                 .environmentObject(store)
                 .environmentObject(surgeStore)
                 .tag(PulseTab.surge)
-            NavigationStack { AIControlView() }
-                .environmentObject(store)
-                .environmentObject(surgeStore)
-                .tag(PulseTab.ai)
+            NavigationStack {
+                AIControlView()
+                    // AI 页 trailing 已有清空 + AI 接口设置两个图标，
+                    // 设置齿轮放 leading 不挤（不改 AIControlView 本身，
+                    // toolbar 与其内部 toolbar 按 placement 合并）。
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            SettingsGearLink()
+                        }
+                    }
+            }
+            .environmentObject(store)
+            .environmentObject(surgeStore)
+            .tag(PulseTab.ai)
             NavigationStack { serverList }.tag(PulseTab.devices)
             NavigationStack { AlertsView() }.tag(PulseTab.alerts)
         }
@@ -294,6 +351,7 @@ struct ContentView: View {
                 }
                 .accessibilityLabel("视图与排序")
                 PulseIconButton(systemImage: "plus", label: "添加设备") { adding = true }
+                SettingsGearLink()
             }
         }
         .confirmationDialog("删除这台设备？", isPresented: Binding(
@@ -369,16 +427,9 @@ struct ContentView: View {
                     Task { await store.refresh() }
                 }
             }
-            // 设置不再占 Tab，入口固定在总览右上角。
+            // 设置入口固定在右上角齿轮（各 Tab 同位置/同入口）。
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { SettingsView() } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: PulseLayout.iconButtonSize,
-                               height: PulseLayout.iconButtonSize)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("设置")
+                SettingsGearLink()
             }
         }
         .refreshable { await store.refresh() }
@@ -1286,6 +1337,11 @@ struct AlertsView: View {
         }
         .pulsePage()
         .navigationTitle("告警")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SettingsGearLink()
+            }
+        }
     }
 
     @ViewBuilder
@@ -1358,7 +1414,7 @@ struct AlertsView: View {
     }
 
     /// 通知渠道入口：离线/阈值告警同步转发 Webhook / Telegram / Bark
-    /// （配置页 NotifyChannelsView 在 OpsView，设置里也有同一入口）。
+    /// （配置页 NotifyChannelsView 在 OpsView.swift，设置里也有同一入口）。
     @ViewBuilder
     private var notifySection: some View {
         SectionHeader(title: "通知渠道")
@@ -1375,7 +1431,7 @@ struct AlertsView: View {
     }
 
     private var footnote: some View {
-        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在总览右上角「设置 → 刷新与后台」里可改次数。")
+        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在右上角「设置 → 刷新与后台」里可改次数。")
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -28,9 +28,11 @@ struct PulseWidgetView: View {
 
     var body: some View {
         // 当前站点为空但选中了别的站点的服务器时也要显示选中的，不能只看 totalCount。
+        // shown 只算一次往下传，不在 body/content 里反复重算。
         if let snap = entry.snapshot,
-           !snap.displayServers(selection: entry.selection).isEmpty {
-            content(snap)
+           case let shown = snap.displayServers(selection: entry.selection),
+           !shown.isEmpty {
+            content(snap, shown: shown)
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
@@ -39,17 +41,15 @@ struct PulseWidgetView: View {
         }
     }
 
-    @ViewBuilder func content(_ snap: PulseSnapshot) -> some View {
+    @ViewBuilder func content(_ snap: PulseSnapshot, shown: [WidgetServer]) -> some View {
         // 锁屏小组件空间小，单独布局，不能把桌面列表硬塞进去。
         if family == .accessoryCircular {
-            let shown = snap.displayServers(selection: entry.selection)
             let online = shown.filter(\.online).count
             VStack(spacing: 1) {
                 Image(systemName: "waveform.path.ecg")
                 Text("\(online)/\(shown.count)").font(.caption.bold())
             }
         } else if family == .accessoryRectangular {
-            let shown = snap.displayServers(selection: entry.selection)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Nexus \(shown.filter(\.online).count)/\(shown.count) 在线")
                     .font(.caption.bold()).lineLimit(1)
@@ -57,13 +57,13 @@ struct PulseWidgetView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            desktopContent(snap)
+            desktopContent(snap, shown: shown)
         }
     }
 
-    @ViewBuilder func desktopContent(_ snap: PulseSnapshot) -> some View {
+    @ViewBuilder func desktopContent(_ snap: PulseSnapshot,
+                                     shown: [WidgetServer]) -> some View {
         let picked = snap.pickedServers(selection: entry.selection)
-        let shown = snap.displayServers(selection: entry.selection)
         let online = picked.isEmpty ? snap.onlineCount : picked.filter(\.online).count
         let total = picked.isEmpty ? snap.totalCount : picked.count
         VStack(alignment: .leading, spacing: 6) {

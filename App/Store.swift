@@ -3,13 +3,39 @@ import UserNotifications
 import WidgetKit
 
 @MainActor final class ServerStore: ObservableObject {
-    @Published var sites: [Site] = [] { didSet { saveSites() } }
-    @Published var currentSiteID: UUID? {
-        didSet { UserDefaults.standard.set(currentSiteID?.uuidString, forKey: "currentSite") }
+    /// 派生数据版本号：HomeModel 共享快照缓存的失效键。只在下面五项
+    /// 真变化时递增（didSet 里比对 oldValue，等值赋值不算）。
+    /// 故意不用 @Published：变化本身已由对应 @Published 触发重绘，
+    /// 再发布一次只会让全 Tab 多重绘一轮；本值只在 make 时被读。
+    /// init 里赋值不触发 didSet，版本保持 0——缓存此时为空，
+    /// 首次 make 必算，不影响正确性。
+    private(set) var dataVersion = 0
+    @Published var sites: [Site] = [] {
+        didSet {
+            if oldValue != sites { dataVersion &+= 1 }
+            saveSites()
+        }
     }
-    @Published var servers: [ServerNode] = [] { didSet { save() } }
-    @Published var metrics: [UUID: Metrics] = [:]
-    @Published var history: [UUID: [HistoryPoint]] = [:]
+    @Published var currentSiteID: UUID? {
+        didSet {
+            if oldValue != currentSiteID { dataVersion &+= 1 }
+            UserDefaults.standard.set(currentSiteID?.uuidString, forKey: "currentSite")
+        }
+    }
+    @Published var servers: [ServerNode] = [] {
+        didSet {
+            if oldValue != servers { dataVersion &+= 1 }
+            save()
+        }
+    }
+    @Published var metrics: [UUID: Metrics] = [:] {
+        didSet { if oldValue != metrics { dataVersion &+= 1 } }
+    }
+    @Published var history: [UUID: [HistoryPoint]] = [:] {
+        didSet {
+            if Self.historyChanged(from: oldValue, to: history) { dataVersion &+= 1 }
+        }
+    }
     var refreshing = false
     var lastRefreshAt: Date?
     @Published var intervalSec = 30.0 { didSet { UserDefaults.standard.set(intervalSec, forKey: "interval") } }
@@ -94,6 +120,24 @@ import WidgetKit
         if !servers.isEmpty { requestNotificationAuthorization() }
         restartTimer()
         scheduleExpiryReminders()
+    }
+
+    /// 历史是否真变化只看指纹（键集 + 每台点数 + 首尾点 id/时间）：
+    /// HistoryPoint 没 Equatable，全量比对在等值赋值时要扫完每台
+    /// 至多 6000 个点，反而拖慢刷新。现有写入只有追加/修剪/清空/
+    /// 删台，都会改指纹；原地改中间点的数值不改指纹，但没有这种
+    /// 写入路径，且 HomeModel 缓存 60 秒过期兜底。
+    private static func historyChanged(from old: [UUID: [HistoryPoint]],
+                                       to new: [UUID: [HistoryPoint]]) -> Bool {
+        guard old.count == new.count else { return true }
+        for (id, oldPoints) in old {
+            guard let newPoints = new[id],
+                  newPoints.count == oldPoints.count,
+                  newPoints.first?.id == oldPoints.first?.id,
+                  newPoints.last?.id == oldPoints.last?.id,
+                  newPoints.last?.date == oldPoints.last?.date else { return true }
+        }
+        return false
     }
 
     func requestNotificationAuthorization() {

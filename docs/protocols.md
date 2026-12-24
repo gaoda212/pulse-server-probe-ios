@@ -31,7 +31,3 @@ Export one server from its detail page or all servers from Settings: `timestamp_
 ## Widget server selection
 
 In Settings → Widgets, pick up to 8 servers (across sites) for the widget to show; with none picked it shows the current site overview.
-
-## Built-in SSH terminal
-
-A pure-Swift SSH-2 subset with no third-party libraries: curve25519-sha256 key exchange, aes128/256-gcm@openssh.com, ed25519 / ecdsa-nistp256 / RSA host-key signature verification plus fingerprint pinning (TOFU), password / keyboard-interactive / in-app ed25519 key authentication (add the public key to the server's `authorized_keys`), and an 80×24 PTY shell. Passwords, private keys and host fingerprints live only in the iOS Keychain. Limitations: simplified ANSI rendering (full-screen programs will look garbled), no jump hosts, SFTP, port forwarding or rekey.

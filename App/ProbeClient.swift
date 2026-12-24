@@ -1,7 +1,124 @@
 import Foundation
 import Network
 
+/// 响应体上限错误：对端返回超大 body 时及时断开，不让整包进内存。
+struct ResponseTooLargeError: LocalizedError {
+    var errorDescription: String? { "服务器返回的数据过大，已中断读取，检查接口地址是否填对" }
+}
+
+/// 有上限的 HTTP 拉取（全 App 共用一个 session，保留连接池）。
+/// URLSession.data(for:) 会把整个响应体读进内存：Agent 地址填错成
+/// 大文件、或对端异常返回几百 MB 时直接爆内存。这里用 delegate
+/// 分块累积，超过上限立即取消并释放已读数据。
+/// truncate=true 时超限不报错，返回已收到的响应头 + 空 body
+/// （HTTP 探活只看状态码，不需要 body）。
+final class BoundedHTTP: NSObject, URLSessionDataDelegate {
+    static let shared = BoundedHTTP()
+
+    private struct Pending {
+        var data = Data()
+        var response: URLResponse?
+        let limit: Int
+        let truncate: Bool
+        var exceeded = false
+        let continuation: CheckedContinuation<(Data, URLResponse), Error>
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: Pending] = [:]
+    private lazy var session = URLSession(configuration: .default,
+                                          delegate: self, delegateQueue: nil)
+
+    func fetch(_ request: URLRequest, limit: Int,
+               truncate: Bool = false) async throws -> (Data, URLResponse) {
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                pending[task.taskIdentifier] = Pending(
+                    limit: limit, truncate: truncate, continuation: continuation)
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock()
+        pending[dataTask.taskIdentifier]?.response = response
+        // 已知总长就超限：不用等 body 读进来再断。
+        let overLimit = response.expectedContentLength > 0
+            && pending[dataTask.taskIdentifier].map {
+                response.expectedContentLength > Int64($0.limit)
+            } == true
+        if overLimit { pending[dataTask.taskIdentifier]?.exceeded = true }
+        if !overLimit, response.expectedContentLength > 0 {
+            pending[dataTask.taskIdentifier]?.data
+                .reserveCapacity(Int(response.expectedContentLength))
+        }
+        lock.unlock()
+        completionHandler(overLimit ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive data: Data) {
+        // 原地 append：先把 Pending 拷出来再 append 会因 COW
+        // 每块都复制一遍已累积的 body，大响应 O(n^2)。
+        lock.lock()
+        // 只读标量，不把 Pending（连同 Data）拷出来持有，
+        // 否则 append 时 COW 仍会整段复制。
+        guard let exceeded = pending[dataTask.taskIdentifier]?.exceeded, !exceeded,
+              let currentCount = pending[dataTask.taskIdentifier]?.data.count,
+              let limit = pending[dataTask.taskIdentifier]?.limit else {
+            lock.unlock()
+            return
+        }
+        if currentCount + data.count > limit {
+            pending[dataTask.taskIdentifier]?.exceeded = true
+            pending[dataTask.taskIdentifier]?.data = Data()  // 立刻释放已累积的 body
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        pending[dataTask.taskIdentifier]?.data.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        lock.lock()
+        let entry = pending.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let entry else { return }
+        if entry.exceeded {
+            if entry.truncate, let response = entry.response {
+                entry.continuation.resume(returning: (Data(), response))
+            } else {
+                entry.continuation.resume(throwing: ResponseTooLargeError())
+            }
+            return
+        }
+        if let error {
+            entry.continuation.resume(throwing: error)
+        } else if let response = entry.response {
+            entry.continuation.resume(returning: (entry.data, response))
+        } else {
+            entry.continuation.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+}
+
 enum ProbeClient {
+    /// Agent metrics JSON 上限：正常几 KB，带几千台 Tailscale peer
+    /// 也在 1MB 内；4MB 足够宽容，又能挡住填错地址拉大文件。
+    static let metricsLimit = 4 * 1024 * 1024
+    /// HTTP 探活只看状态码，body 读到 64KB 就断开不再下载。
+    static let httpPingLimit = 64 * 1024
+
     static func fetch(_ s: ServerNode) async -> Metrics {
         let start = Date()
         do {
@@ -19,7 +136,8 @@ enum ProbeClient {
                     r.setValue("Bearer \(s.token)", forHTTPHeaderField: "Authorization")
                     r.setValue(s.token, forHTTPHeaderField: "X-API-Key")
                 }
-                let (_, resp) = try await URLSession.shared.data(for: r)
+                let (_, resp) = try await BoundedHTTP.shared.fetch(
+                    r, limit: httpPingLimit, truncate: true)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 return Metrics(online: (200..<500).contains(code),
                                latencyMs: Date().timeIntervalSince(start) * 1000,
@@ -32,7 +150,8 @@ enum ProbeClient {
                     r.setValue("Bearer \(s.token)", forHTTPHeaderField: "Authorization")
                     r.setValue(s.token, forHTTPHeaderField: "X-API-Key")
                 }
-                let (data, resp) = try await URLSession.shared.data(for: r)
+                let (data, resp) = try await BoundedHTTP.shared.fetch(
+                    r, limit: metricsLimit)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(code) else {
                     return Metrics(online: false,
@@ -54,23 +173,34 @@ enum ProbeClient {
 
     static func tcp(host: String, port: Int) async throws {
         guard (1...65535).contains(port) else { throw URLError(.badURL) }
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            let conn = NWConnection(host: NWEndpoint.Host(host),
-                                    port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 22,
-                                    using: .tcp)
-            let box = ResumeBox(c)
-            conn.stateUpdateHandler = { st in
-                switch st {
-                case .ready: box.resume(); conn.cancel()
-                case .failed(let e): box.resume(e); conn.cancel()
-                case .waiting(let e): box.resume(e); conn.cancel()
-                default: break
+        let conn = NWConnection(host: NWEndpoint.Host(host),
+                                port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 22,
+                                using: .tcp)
+        // 任务被取消（后台巡检过期、刷新被放弃）时立刻断连接，
+        // 不能干等 8 秒超时才释放 continuation。
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let box = ResumeBox(c)
+                // 超时任务在连接先结束时取消掉，不再白白保留
+                // conn/box 闭包 8 秒（高频探活时堆积）。
+                let timeout = DispatchWorkItem {
+                    box.resume(URLError(.timedOut)); conn.cancel()
                 }
+                box.onResume = { timeout.cancel() }
+                conn.stateUpdateHandler = { st in
+                    switch st {
+                    case .ready: box.resume(); conn.cancel()
+                    case .failed(let e): box.resume(e); conn.cancel()
+                    case .waiting(let e): box.resume(e); conn.cancel()
+                    case .cancelled: box.resume(URLError(.cancelled))
+                    default: break
+                    }
+                }
+                conn.start(queue: .global())
+                DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timeout)
             }
-            conn.start(queue: .global())
-            DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
-                box.resume(URLError(.timedOut)); conn.cancel()
-            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 
@@ -83,9 +213,13 @@ enum ProbeClient {
 final class ResumeBox {
     private var c: CheckedContinuation<Void, Error>?
     private let lock = NSLock()
+    /// 首次 resume 时回调一次（取消超时任务用）。
+    var onResume: (() -> Void)?
     init(_ c: CheckedContinuation<Void, Error>) { self.c = c }
     func resume(_ e: Error? = nil) {
-        lock.lock(); let cc = c; c = nil; lock.unlock()
+        lock.lock(); let cc = c; c = nil; let callback = onResume; onResume = nil; lock.unlock()
+        guard cc != nil else { return }
+        callback?()
         if let e { cc?.resume(throwing: e) } else { cc?.resume() }
     }
 }

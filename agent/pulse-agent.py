@@ -129,9 +129,15 @@ def net_totals():
 
 
 def cpu_model():
-    for line in read("/proc/cpuinfo").splitlines():
-        if line.lower().startswith("model name") and ":" in line:
-            return line.split(":", 1)[1].strip()
+    # cpuinfo 在多核机器上可以很大，逐行读到 model name 就停，
+    # 不整文件读进内存（结果还会进下面的静态信息缓存）。
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.lower().startswith("model name") and ":" in line:
+                    return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
     return platform.processor() or ""
 
 
@@ -147,13 +153,18 @@ def virtualization():
 
 
 def connection_count():
+    # 流式数行：连接表大时不把整个文件和行列表都 materialize。
     total = 0
     seen = False
     for path in ("/proc/net/tcp", "/proc/net/tcp6"):
-        lines = read(path).splitlines()[1:]
-        if lines:
+        try:
+            with open(path) as f:
+                count = sum(1 for _ in f) - 1  # 去表头
+        except Exception:
+            continue
+        if count > 0:
             seen = True
-            total += len(lines)
+            total += count
     return total if seen else None
 
 
@@ -272,6 +283,9 @@ def parse_tailscale_status(data):
             })
     # 在线靠前、同组按主机名排，输出顺序稳定
     peers.sort(key=lambda p: (not p["online"], p["hostname"].lower()))
+    # 封顶 1000 台（在线优先保留）：超大 tailnet 不让 /metrics
+    # 响应无界膨胀到 App 侧读不下。
+    peers = peers[:1000]
     return {
         "self": {
             "hostname": _ts_str(self_node.get("HostName")),
@@ -330,6 +344,9 @@ def _add_peer_latencies(peers):
     没赶上/失败的 peer latency_ms 保持 None。"""
     targets = [(peer, _ping_target(peer)) for peer in peers if peer["online"]]
     targets = [(peer, target) for peer, target in targets if target]
+    # 最多 ping 前 128 台在线 peer（已按在线+主机名排序）：
+    # futures/子进程队列不随 tailnet 规模无界增长。
+    targets = targets[:128]
     if not targets:
         return
     executor = ThreadPoolExecutor(max_workers=min(32, len(targets)))
@@ -388,18 +405,49 @@ def tailscale_info(now=None):
 
 
 _expensive_cache = (0.0, "", None, None)  # (时刻, gpu 名, gpu%, docker 数)
+_expensive_lock = threading.Lock()
 
 
 def _expensive_info():
-    """nvidia-smi / docker ps 是子进程，每次请求都跑太重，缓存 15 秒。"""
+    """nvidia-smi / docker ps 是子进程，每次请求都跑太重，缓存 15 秒。
+    带锁双检：缓存过期瞬间并发请求只让一个去 spawn 子进程，
+    其余等它填好缓存，不 stampede。"""
     global _expensive_cache
     now = time.time()
     if now - _expensive_cache[0] < 15:
         return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
-    gpu_name, gpu_pct = gpu_info()
-    docker_count = docker_containers()
-    _expensive_cache = (now, gpu_name, gpu_pct, docker_count)
-    return gpu_name, gpu_pct, docker_count
+    with _expensive_lock:
+        now = time.time()
+        if now - _expensive_cache[0] < 15:
+            return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
+        gpu_name, gpu_pct = gpu_info()
+        docker_count = docker_containers()
+        _expensive_cache = (now, gpu_name, gpu_pct, docker_count)
+        return gpu_name, gpu_pct, docker_count
+
+
+_static_info = None
+
+
+def _static_info_cached():
+    """不变的机器信息只算一次：cpu 型号/内核/架构/虚拟化/主机名/OS
+    以前每次请求都重读 /proc、重调 platform/socket。"""
+    global _static_info
+    if _static_info is None:
+        try:
+            os_name = os.uname().sysname + " " + os.uname().release
+        except Exception:
+            os_name = ""
+        _static_info = {
+            "cpu_model": cpu_model(),
+            "cpu_cores": os.cpu_count(),
+            "kernel": platform.release(),
+            "arch": platform.machine(),
+            "virtualization": virtualization(),
+            "hostname": socket.gethostname(),
+            "os": os_name,
+        }
+    return _static_info
 
 
 _last_net = None  # (timestamp, rx, tx)
@@ -438,11 +486,7 @@ def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
         load1, load5, load15 = (round(v, 2) for v in os.getloadavg())
     except Exception:
         load1 = load5 = load15 = None
-    try:
-        os_name = os.uname().sysname + " " + os.uname().release
-    except Exception:
-        os_name = ""
-
+    static = _static_info_cached()
     gpu_name, gpu_pct, docker_count = expensive or _expensive_info()
     if tailscale is _UNSET:
         tailscale = tailscale_info()
@@ -452,11 +496,11 @@ def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
         "gpu": gpu_name, "gpu_percent": gpu_pct, "cpu_temp": cpu_temp(),
         "docker_containers": docker_count,
         "cpu": cpu_percent(),
-        "cpu_cores": os.cpu_count(),
-        "cpu_model": cpu_model(),
-        "kernel": platform.release(),
-        "arch": platform.machine(),
-        "virtualization": virtualization(),
+        "cpu_cores": static["cpu_cores"],
+        "cpu_model": static["cpu_model"],
+        "kernel": static["kernel"],
+        "arch": static["arch"],
+        "virtualization": static["virtualization"],
         "connections": connection_count(),
         "memory": percent(mem_used, mem_total),
         "mem_used": mem_used,
@@ -476,8 +520,8 @@ def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
         "traffic_out": tx,
         "process_count": process_count(),
         "uptime": uptime_seconds(),
-        "hostname": socket.gethostname(),
-        "os": os_name,
+        "hostname": static["hostname"],
+        "os": static["os"],
     }
 
 
@@ -499,6 +543,40 @@ def authorized(headers, token):
     token_bytes = token.encode("utf-8")
     return (hmac.compare_digest(bearer, b"Bearer " + token_bytes)
             or hmac.compare_digest(api_key, token_bytes))
+
+
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """并发连接封顶：ThreadingHTTPServer 每连接一线程且无上限，
+    慢连接/连接洪泛能把线程和内存堆爆。超过上限直接回 503。"""
+    daemon_threads = True
+    allow_reuse_address = True
+    max_concurrent = 32
+
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(self.max_concurrent)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -551,10 +629,10 @@ if __name__ == "__main__":
     host = os.environ.get("PULSE_HOST", "0.0.0.0")
     print(f"pulse-agent 监听 {host}:{port}，GET /metrics", flush=True)
     collect_metrics()  # 预热 CPU/网速差值采样，第一次请求就有数
-    # 多线程：一个慢请求（子进程探测）不能堵住健康检查和其他请求。
-    class Server(ThreadingHTTPServer):
-        daemon_threads = True
-        allow_reuse_address = True
+    # 多线程（并发封顶 32）：一个慢请求（子进程探测）不能堵住
+    # 健康检查和其他请求，连接洪泛也不能把线程堆爆。
+    class Server(_BoundedThreadingHTTPServer):
+        pass
     if ":" in host:  # IPv6 监听
         import socket as _socket
         Server.address_family = _socket.AF_INET6

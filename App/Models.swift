@@ -294,10 +294,16 @@ struct TailscaleStatus: Codable, Equatable {
     var source = "agent"
 
     var allPeers: [TailscalePeer] { (selfPeer.map { [$0] } ?? []) + peers }
-    var totalCount: Int { allPeers.count }
-    var onlineCount: Int { allPeers.filter(\.online).count }
-    var directCount: Int { peers.filter(\.isDirect).count }
-    var relayedCount: Int { peers.filter(\.isRelayed).count }
-    var exitNodeCount: Int { allPeers.filter(\.exitNode).count }
+    // 计数不走 allPeers：那会每次分配一整份新数组，summary 一屏
+    // 要算五个数，等于白拷五遍 peer 列表。
+    var totalCount: Int { peers.count + (selfPeer == nil ? 0 : 1) }
+    var onlineCount: Int {
+        peers.reduce(selfPeer?.online == true ? 1 : 0) { $0 + ($1.online ? 1 : 0) }
+    }
+    var directCount: Int { peers.reduce(0) { $0 + ($1.isDirect ? 1 : 0) } }
+    var relayedCount: Int { peers.reduce(0) { $0 + ($1.isRelayed ? 1 : 0) } }
+    var exitNodeCount: Int {
+        peers.reduce(selfPeer?.exitNode == true ? 1 : 0) { $0 + ($1.exitNode ? 1 : 0) }
+    }
     var isEmpty: Bool { selfPeer == nil && peers.isEmpty }
 }

@@ -295,35 +295,6 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(decoded.allServers.map(\.id), ["a"])
     }
 
-    // MARK: - SSH wire / ANSI
-
-    func testSSHWireEncoding() {
-        XCTAssertEqual([UInt8](SSHWire.uint32(0x01020304)), [1, 2, 3, 4])
-        XCTAssertEqual([UInt8](SSHWire.string("ab")), [0, 0, 0, 2, 0x61, 0x62])
-        // mpint：最高位为 1 补 0x00，前导零去掉，全零为空
-        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0x80, 0x01]))), [0, 0, 0, 3, 0, 0x80, 0x01])
-        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0, 0, 0x7f]))), [0, 0, 0, 1, 0x7f])
-        XCTAssertEqual([UInt8](SSHWire.mpint(Data([0, 0]))), [0, 0, 0, 0])
-        for len in 0..<64 {
-            let plain = SSHWire.plainPadding(payloadLength: len)
-            XCTAssertGreaterThanOrEqual(plain, 4)
-            XCTAssertEqual((4 + 1 + len + plain) % 8, 0)
-            let gcm = SSHWire.gcmPadding(payloadLength: len)
-            XCTAssertGreaterThanOrEqual(gcm, 4)
-            XCTAssertEqual((1 + len + gcm) % 16, 0)
-        }
-        var reader = SSHReader(data: SSHWire.string("hi") + SSHWire.uint32(7) + SSHWire.boolean(true))
-        XCTAssertEqual(reader.string(), "hi")
-        XCTAssertEqual(reader.uint32(), 7)
-        XCTAssertTrue(reader.boolean())
-    }
-
-    func testANSISanitize() {
-        XCTAssertEqual(ANSITerminal.sanitize("\u{1B}[31mred\u{1B}[0m ok\r\nnext"), "red ok\nnext")
-        XCTAssertEqual(ANSITerminal.sanitize("\u{1B}]0;title\u{07}prompt$ "), "prompt$ ")
-        XCTAssertEqual(ANSITerminal.sanitize("abc\u{08}d"), "abd")
-    }
-
     func testOldServerJSONSSHAuthDefault() throws {
         let old = #"{"name":"old","host":"1.2.3.4"}"#
         let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
@@ -380,7 +351,7 @@ final class PulseTests: XCTestCase {
         XCTAssertNil(UptimeCalculator.rate(points: [], now: now))
     }
 
-    // MARK: - IPv6 / URL / 排序 / 流量账期 / RSA 验签
+    // MARK: - IPv6 / URL / 排序 / 流量账期
 
     func testIPv6AndHostPortURLs() throws {
         var s = ServerNode(name: "v6")
@@ -445,27 +416,6 @@ final class PulseTests: XCTestCase {
         var server = ServerNode(name: "vps")
         server.trafficResetDay = 31
         XCTAssertEqual(server.daysToTrafficReset(now: date(2026, 2, 27), calendar: cal), 1)
-    }
-
-    func testRSAHostSignatureVerify() {
-        // 测试向量：openssl 生成的 RSA-2048 密钥对 rsa-sha2-256 签名
-        let blob = Data(base64Encoded: "AAAAB3NzaC1yc2EAAAADAQABAAABAQCpEPY9Sbg4ySjn8zuUQnswoShkpvEq1y7RAyiZkWNgXzfp3c5jEdViim+Bha/BoFYBHyXMxsdWOo94dudAZuvDMZJ6IGGiLpHd3Ab9x0sLOzu6gy3BxQkIGnyy+m8NXmQZoIeYlPWu6xJ6pRHmeXem0FnKSxBM8wBwle+auCesR08RhSEM6GaJvklbg4DsQJBVKEmu0BiXsXrm6hfRBDh/HqT0FLxjsa43zWMdmlVprcmlOzI41FyoKbOtZzK3uHNtWR7XU7/G3bXeTQW/CRD1Iw8xj/z8mCpJGTD4GMfeiNToLA9oKe4jLbhqzMtmZnUB20oWkK+0NVK6w+/p9CMD")!
-        let signature = Data(base64Encoded: "m2OXikjGPPqHqoKIIOg48tc4Y+LHnEh8Yge9xjkZEdchFLZTZSgC++j7hQ2kZcnh4iR3D6KnnX+GQfDG71S1/tNQNrsXvDmFz+1GURIvmrwAEoiVF/Vf0w7bSZjFnp+FP6zz04nI6/bG6U3/YukDs8K4OozYRIRdUbHr/siJmd65dmEp+BTxVx7SKDaRtSu7ed6wDdwaJWpjAlNm+MQRsz3znsxOCXRLQO+7304XOqH2nSf9aX8wcJMclcoyjdi/XMMvVaiMXFf41dReiK4leaoyqs+7xHqiJFkrZvTeZYFicWiokcgtysJzkpxgXS8CD6RDXAp9Kvc8T7/XItDUuA==")!
-        let message = Data(base64Encoded: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")!
-        XCTAssertTrue(SSHRSAVerify.verify(hostKeyBlob: blob,
-                                          signatureAlgorithm: "rsa-sha2-256",
-                                          signature: signature, message: message))
-        // 篡改消息/签名必须验不过（只固定指纹挡不住冒充，验签才行）
-        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
-                                           signatureAlgorithm: "rsa-sha2-256",
-                                           signature: signature, message: Data([0])))
-        var bad = signature; bad[0] ^= 0xff
-        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
-                                           signatureAlgorithm: "rsa-sha2-256",
-                                           signature: bad, message: message))
-        XCTAssertFalse(SSHRSAVerify.verify(hostKeyBlob: blob,
-                                           signatureAlgorithm: "rsa-sha2-512",
-                                           signature: signature, message: message))
     }
 
     func testParseTailscaleFromAgent() {

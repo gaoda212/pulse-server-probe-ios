@@ -60,9 +60,18 @@ enum KeychainHelper {
         SecItemDelete(query as CFDictionary)
     }
 
-    /// 是否已存有非空值（不把值本身暴露给调用方判断时用）。
+    /// 是否已存有值（save 传空等同删除，所以存在即非空）。
+    /// 只查存在性、不把密钥本身读进内存：界面每次出现都会查
+    /// isConfigured，没必要为此复制一份密钥。
     static func hasValue(key: String) -> Bool {
-        guard let value = load(key: key) else { return false }
-        return !value.isEmpty
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
     }
 }

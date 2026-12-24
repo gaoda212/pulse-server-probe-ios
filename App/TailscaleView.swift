@@ -83,7 +83,9 @@ enum TailscaleAPIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // fields=all 在大 tailnet 下不小，16MB 上限封顶。
+            (data, response) = try await BoundedHTTP.shared.fetch(
+                request, limit: 16 * 1024 * 1024)
         } catch {
             throw TailscaleAPIError.transport(FriendlyError.message(for: error))
         }
@@ -159,7 +161,14 @@ struct TailscaleView: View {
 
     /// Agent 来源：本站设备优先，其次全部设备，任一带 tailscale 的即可。
     private var agentSource: (serverName: String, status: TailscaleStatus)? {
-        for server in store.siteServers + store.servers {
+        // 不拼 siteServers + servers 新数组（body 每次求值都分配），
+        // 两段顺序扫，语义不变。
+        for server in store.siteServers {
+            if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
+                return (server.name, status)
+            }
+        }
+        for server in store.servers {
             if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
                 return (server.name, status)
             }
@@ -294,6 +303,7 @@ struct TailscaleView: View {
         }
     }
 
+    @MainActor
     private func refreshAll() async {
         await store.refresh()
         await loadAPIIfNeeded(force: true)
@@ -301,6 +311,7 @@ struct TailscaleView: View {
 
     /// 只有 Agent 没数据且配置了 API 时才拉备选源；
     /// force 时（手动刷新/改完设置）配置变了或还没拉到才重拉，避免重复请求。
+    @MainActor
     private func loadAPIIfNeeded(force: Bool = false) async {
         guard agentSource == nil, TailscaleAPIConfig.isConfigured, !loadingAPI else { return }
         // 非强制（进页面/metrics 变化）且已拉到、配置没变就不重复请求；

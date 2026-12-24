@@ -77,7 +77,9 @@ struct AIConfig: Codable, Equatable {
         return key
     }
 
-    static var hasAPIKey: Bool { storedAPIKey != nil }
+    /// 只查钥匙串里有没有，不把 Key 本身读进内存（界面出现/发送前
+    /// 都会查，没必要每次都复制一份密钥出来）。
+    static var hasAPIKey: Bool { KeychainHelper.hasValue(key: apiKeyKeychainKey) }
 
     /// 保存 Key；传空字符串等同删除。
     static func saveAPIKey(_ key: String) {
@@ -228,7 +230,9 @@ struct AIClient {
     /// - context 由调用方拼（策略组、当前选中、设备在线情况），
     ///   不要把任何 Token / Key / 主机地址放进 context。
     func parse(command: String, context: String) async throws -> AIAction {
-        let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 指令长度上限：粘贴进来的超长文本不该原样进解析和请求体。
+        let text = String(command.trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(2000))
         guard !text.isEmpty else {
             return .unknown(text: "先说一句指令吧，比如「查状态」或「切到某个节点」。")
         }
@@ -276,7 +280,9 @@ struct AIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // 解析结果只需要一小段 JSON，2MB 上限挡住异常大响应。
+            (data, response) = try await BoundedHTTP.shared.fetch(
+                request, limit: 2 * 1024 * 1024)
         } catch {
             throw AIClientError.network(error.localizedDescription)
         }
@@ -314,7 +320,7 @@ struct AIClient {
         4. 和管设备、管 Surge 无关的闲聊返回 unknown，text 里简单说明你只能帮忙管设备和 Surge。
 
         当前上下文：
-        \(context.isEmpty ? "（暂无上下文）" : context)
+        \(context.isEmpty ? "（暂无上下文）" : String(context.prefix(12000)))
         """
     }
 
@@ -381,14 +387,16 @@ struct AIClient {
 
     /// names 可能是数组，也可能是逗号分隔的字符串。
     private static func namesField(_ value: Any?) -> [String] {
+        // 上限 512：AI 返回再多也只取前 512 个，免得测速名单无界膨胀。
         if let array = value as? [String] {
-            return array
+            return array.prefix(512)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         }
         if let text = value as? String {
             return text
                 .components(separatedBy: CharacterSet(charactersIn: ",，、;；"))
+                .prefix(512)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         }
@@ -518,10 +526,12 @@ struct AIClient {
     private static func matchedOptionNames(in raw: String,
                                            groups: [SurgePolicyGroup]) -> [String] {
         var names: [String] = []
+        var seen = Set<String>()
         for group in groups {
             for option in group.options where option.name.count >= 2 {
-                if raw.contains(option.name), !names.contains(option.name) {
+                if seen.insert(option.name).inserted, raw.contains(option.name) {
                     names.append(option.name)
+                    if names.count >= 512 { return names }
                 }
             }
         }
@@ -540,10 +550,13 @@ struct AIClient {
         // 只出现节点名：唯一命中直接定组；多组都有同名节点则 group 留空，
         // 界面会请用户补充是哪个组。
         var hits: [(group: String, policy: String)] = []
-        for group in groups {
+        outer: for group in groups {
             for option in group.options
             where option.name.count >= 2 && raw.contains(option.name) {
                 hits.append((group.name, option.name))
+                // 只需要区分 0 / 1 / 多个，命中第二个就可以停，
+                // 不必把全部策略组扫完。
+                if hits.count > 1 { break outer }
             }
         }
         if hits.count == 1 {
@@ -623,6 +636,7 @@ struct AIClient {
         }
         return text
             .components(separatedBy: CharacterSet(charactersIn: " ,，、;；/"))
+            .prefix(512)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

@@ -73,7 +73,8 @@ struct PulseBackground: View {
                            center: .top, startRadius: 0, endRadius: 460)
         }
         .ignoresSafeArea()
-        .drawingGroup()
+        // 不用 drawingGroup：全屏栅格化纹理在 3x 屏约 14MB，
+        // 五个 Tab 各一份就是几十 MB；静态渐变直接画同样便宜。
     }
 }
 
@@ -213,7 +214,9 @@ private struct NexusCardDots: View {
     let intensity: Double
     var body: some View {
         Canvas { context, size in
-            let spacing: CGFloat = 16
+            // 间距 16pt 为基准；超大卡面（整页高卡）按面积放大间距，
+            // 点数封顶约 700，Path 不随卡面无界膨胀。常规卡不变。
+            let spacing = max(16, (size.width * size.height / 700).squareRoot())
             let radius: CGFloat = 1
             var path = Path()
             var y = spacing / 2
@@ -877,6 +880,11 @@ private struct NexusDotMatrix: View {
             // 椭圆归一化距离：1 = 透镜边缘，点在边缘完全渐隐。
             let rx = max(size.width / 2, 1)
             let ry = max(size.height / 2, 1)
+            // alpha 分 8 档合并成 8 条 Path 一次填充：拖动时每帧
+            // 重绘，逐点 fill 是上百次绘制调用，分桶后只剩 8 次，
+            // 肉眼看不出档位差（中心 0.55、边缘衰减到 0 不变）。
+            let buckets = 8
+            var paths = [Path](repeating: Path(), count: buckets)
             var y = spacing / 2
             while y < size.height {
                 var x = spacing / 2
@@ -885,16 +893,20 @@ private struct NexusDotMatrix: View {
                     let dy = (y - center.y) / ry
                     let d = sqrt(dx * dx + dy * dy)
                     if d < 1 {
-                        // 中心 alpha 0.55，边缘平滑衰减到 0。
                         let alpha = 0.55 * (1 - d) * (1 - d)
-                        let rect = CGRect(x: x - radius, y: y - radius,
-                                          width: radius * 2, height: radius * 2)
-                        context.fill(Path(ellipseIn: rect),
-                                     with: .color(color.opacity(alpha)))
+                        let bucket = min(Int(alpha / 0.55 * CGFloat(buckets)),
+                                         buckets - 1)
+                        paths[bucket].addEllipse(in: CGRect(
+                            x: x - radius, y: y - radius,
+                            width: radius * 2, height: radius * 2))
                     }
                     x += spacing
                 }
                 y += spacing
+            }
+            for (bucket, path) in paths.enumerated() where !path.isEmpty {
+                let alpha = 0.55 * (CGFloat(bucket) + 0.5) / CGFloat(buckets)
+                context.fill(path, with: .color(color.opacity(alpha)))
             }
         }
         .allowsHitTesting(false)
