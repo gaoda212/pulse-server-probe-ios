@@ -224,6 +224,19 @@ struct SurgeControlView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                ForEach(Array([Color.red, Color.yellow, Color.green].enumerated()), id: \.offset) { _, color in
+                    Circle().fill(color.opacity(0.85)).frame(width: 9, height: 9)
+                }
+                Text("SURGE // MCP CONSOLE")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                Spacer()
+                Text(store.status == nil ? "OFFLINE" : "ONLINE")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundStyle(store.status == nil ? Color.red : NexusPalette.cyan)
+            }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusTitle).font(.title3.bold()).lineLimit(1)
@@ -376,9 +389,9 @@ struct SurgeControlView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
-                        .background(Color.accentColor.opacity(0.14),
+                        .background(NexusPalette.brandGradient,
                                     in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.name).font(.body).lineLimit(1)
@@ -388,10 +401,10 @@ struct SurgeControlView: View {
                     Spacer(minLength: 8)
                     Text(display(group.selected))
                         .font(.caption.bold())
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                         .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .background(NexusPalette.brandGradient, in: Capsule())
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.bold()).foregroundStyle(.tertiary)
                 }
@@ -458,7 +471,7 @@ struct SurgeControlView: View {
                 Image(systemName: option.isGroup
                       ? "folder" : (isSelected ? "checkmark.circle.fill" : "circle"))
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSelected ? NexusPalette.cyan : Color.secondary)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.name)
@@ -477,7 +490,7 @@ struct SurgeControlView: View {
                         .monospacedDigit()
                 }
                 if isSelected {
-                    Text("当前").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                    Text("当前").font(.caption.bold()).foregroundStyle(NexusPalette.cyan)
                 } else if !option.enabled {
                     Text("已停用").font(.caption).foregroundStyle(.secondary)
                 } else if option.isGroup {
@@ -581,7 +594,7 @@ struct SurgeControlView: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(request.remoteHost.isEmpty ? "（未知域名）" : request.remoteHost)
-                    .font(.subheadline.bold())
+                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
                     .foregroundStyle(failed ? Color.red : Color.primary)
                     .lineLimit(1)
                 Text(requestDetail(request, rejected: rejected, failed: failed))

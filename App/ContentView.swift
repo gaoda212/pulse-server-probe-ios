@@ -5,10 +5,11 @@ import UserNotifications
 
 /// 本地主题：强调色 + 深浅色，设置页「外观」可换。
 enum PulseTheme: String, CaseIterable, Identifiable {
-    case emerald = "翡翠绿", ocean = "海洋蓝", violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉", graphite = "石墨灰"
+    case nexus = "靛蓝青", emerald = "翡翠绿", ocean = "海洋蓝", violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉", graphite = "石墨灰"
     var id: String { rawValue }
     var color: Color {
         switch self {
+        case .nexus: return NexusPalette.cyan
         case .emerald: return .green; case .ocean: return .blue; case .violet: return .purple
         case .sunset: return .orange; case .rose: return .pink; case .graphite: return .gray
         }
@@ -158,9 +159,10 @@ struct ContentView: View {
     @State private var visibleLimit = 30
     @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
     @AppStorage("serverViewMode") private var viewModeRaw = ServerViewMode.card.rawValue
-    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
     @State private var tab: PulseTab = .overview
+    @AppStorage("nexusStyleV1") private var nexusStyleApplied = false
     @State private var keyboardVisible = false
     /// Surge 中控状态（另一块新建 SurgeMCPStore / SurgeControlView / AIControlView）：
     /// 同一份注入 Surge 页、AI 页，总览顶部也读它的 status。
@@ -212,9 +214,14 @@ struct ContentView: View {
                 store.scheduleExpiryReminders()
             }
         }
-        .tint((PulseTheme(rawValue: themeRaw) ?? .emerald).color)
-        .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
+        .tint((PulseTheme(rawValue: themeRaw) ?? .nexus).color)
+        .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .dark).scheme)
         .task {
+            if !nexusStyleApplied {
+                themeRaw = PulseTheme.nexus.rawValue
+                appearanceRaw = PulseAppearance.dark.rawValue
+                nexusStyleApplied = true
+            }
             await store.refresh()
             if surgeStore.isConfigured, surgeStore.status == nil {
                 await surgeStore.refresh()
@@ -471,13 +478,11 @@ struct ContentView: View {
         Button("删除设备", role: .destructive) { deleting = server }
     }
 
-    /// 家庭网络一屏卡：设备在线 / 总流量 / 平均延迟 / 告警数 + Surge 状态一行。
-    /// Surge 状态读 SurgeMCPStore.status: SurgeStatus?（nil = 未配置/未连接），
-    /// 拼成一行大白话（配置名 · 模式 · 已运行时长），点行进 Surge 页。
+    /// 总览大卡（本页唯一玻璃层）：Nexus 品牌头 + 在线大数字 +
+    /// 四项统计 + Surge 状态行 + 四个快捷入口，一屏管全家。
     func homeNetworkCard(_ model: HomeModel) -> some View {
         let surgeStatus: String = {
             guard let status = surgeStore.status else {
-                // 已填 Key 但还没拉到状态（或拉失败）：如实说，不装已连接。
                 return surgeStore.isConfigured
                     ? (surgeStore.lastError ?? "已配置，正在连接…") : ""
             }
@@ -489,25 +494,43 @@ struct ContentView: View {
             if let uptime = status.uptimeText { parts.append("已运行 \(uptime)") }
             return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
         }()
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("家庭网络").font(.headline)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "v.square.fill")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(NexusPalette.cyan)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nexus 家庭网络").font(.headline)
+                    Text(store.refreshing ? "刷新中…"
+                         : store.siteServers.isEmpty ? "还没添加设备"
+                         : "本站 \(store.siteServers.count) 台设备")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text(store.refreshing ? "刷新中…"
-                     : store.siteServers.isEmpty ? "还没添加设备"
-                     : "本站 \(store.siteServers.count) 台设备")
-                    .font(.caption).foregroundStyle(.secondary)
+                StatusPill(online: model.onlineCount > 0).equatable()
             }
             if store.siteServers.isEmpty {
                 Text("还没有设备数据。去「设备」页添加家里的服务器/NAS，或先去「Surge」页连接网关，这里就会显示在线数、流量和延迟。")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(model.onlineCount)")
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text("/ \(store.siteServers.count) 台在线")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(model.avgLatency.map { "\(Int($0.rounded())) ms" } ?? "—")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        Text("平均延迟").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 HStack(spacing: 8) {
-                    StatTile(title: "设备在线",
-                             value: "\(model.onlineCount)/\(store.siteServers.count)").equatable()
                     StatTile(title: "总流量", value: bytes(model.trafficTotal)).equatable()
-                    StatTile(title: "平均延迟",
-                             value: model.avgLatency.map { "\(Int($0.rounded())) ms" } ?? "—").equatable()
+                    StatTile(title: "下行", value: rate(model.totalIn)).equatable()
+                    StatTile(title: "上行", value: rate(model.totalOut)).equatable()
                     StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
                 }
             }
@@ -515,12 +538,13 @@ struct ContentView: View {
             Button { tab = .surge } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "bolt.shield.fill")
-                        .foregroundStyle(surgeStatus.isEmpty ? Color.secondary : Color.accentColor)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
-                        .background((surgeStatus.isEmpty ? Color.secondary : Color.accentColor).opacity(0.12),
+                        .background(NexusPalette.brandGradient,
                                     in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Surge").foregroundStyle(.primary)
+                        Text("Surge 网关").foregroundStyle(.primary)
                         Text(surgeStatus.isEmpty ? "未连接，点这里去 Surge 页连接" : surgeStatus)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -533,9 +557,35 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(surgeStatus.isEmpty ? "Surge 未连接，去连接" : "Surge \(surgeStatus)")
+            HStack(spacing: 8) {
+                quickAction(title: "Surge 控制", icon: "bolt.shield.fill") { tab = .surge }
+                quickAction(title: "AI 指令", icon: "sparkles") { tab = .ai }
+                quickAction(title: "设备", icon: "server.rack") { tab = .devices }
+                quickAction(title: "告警", icon: "bell.badge.fill") { tab = .alerts }
+            }
         }
-        .padding(PulseLayout.cardPadding)
-        .plainCard()
+        .padding(20)
+        .heroGlass()
+    }
+
+    private func quickAction(title: String, icon: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(NexusPalette.cyan)
+                Text(title).font(.caption.bold()).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(NexusPalette.inset,
+                        in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+            .overlay(RoundedRectangle(cornerRadius: PulseLayout.insetRadius)
+                .stroke(NexusPalette.stroke, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     /// NeoServer 式总览：所有设备 + 站点切换 + 三环 + Network/I/O 曲线。
@@ -580,7 +630,7 @@ struct ContentView: View {
             }
         }
         .padding(PulseLayout.cardPadding)
-        .heroGlass()
+        .plainCard()
     }
 
     var sitePicker: some View {
@@ -609,13 +659,13 @@ struct ContentView: View {
             Chart(points) { point in
                 LineMark(x: .value("时间", point.date),
                          y: .value("下行", point.inRate / 1048576))
-                    .foregroundStyle(.green).interpolationMethod(.catmullRom)
+                    .foregroundStyle(NexusPalette.cyan).interpolationMethod(.catmullRom)
                 AreaMark(x: .value("时间", point.date),
                          y: .value("下行", point.inRate / 1048576))
-                    .foregroundStyle(.green.opacity(0.14)).interpolationMethod(.catmullRom)
+                    .foregroundStyle(NexusPalette.cyan.opacity(0.16)).interpolationMethod(.catmullRom)
                 LineMark(x: .value("时间", point.date),
                          y: .value("上行", point.outRate / 1048576))
-                    .foregroundStyle(.blue).interpolationMethod(.catmullRom)
+                    .foregroundStyle(NexusPalette.indigo).interpolationMethod(.catmullRom)
             }
             .chartYAxisLabel("MB/s")
             .frame(height: 110)
@@ -640,9 +690,9 @@ struct ServerCard: View, Equatable {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "server.rack")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.14),
+                    .background(NexusPalette.brandGradient,
                                 in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.headline).lineLimit(1)
@@ -726,9 +776,9 @@ struct DetailView: View {
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date), y: .value("CPU", point.cpu))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(NexusPalette.cyan)
                         LineMark(x: .value("时间", point.date), y: .value("内存", point.memory))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(NexusPalette.indigo)
                         LineMark(x: .value("时间", point.date), y: .value("磁盘", point.disk))
                             .foregroundStyle(.orange)
                     }
@@ -743,13 +793,13 @@ struct DetailView: View {
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("下行", point.netIn / 1048576))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(NexusPalette.cyan)
                         LineMark(x: .value("时间", point.date),
                                  y: .value("上行", point.netOut / 1048576))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(NexusPalette.indigo)
                     }
                     .frame(height: 140)
-                    Text("绿下行 · 蓝上行").font(.caption2).foregroundStyle(.secondary)
+                    Text("青下行 · 靛蓝上行").font(.caption2).foregroundStyle(.secondary)
                 }
                 chartCard("延迟 ms", history: history) { points in
                     Chart(points) { point in
@@ -1387,8 +1437,8 @@ private struct AlertThresholdRow: View {
 
 struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
-    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
 
     var body: some View {
         ScrollView {
@@ -1535,8 +1585,8 @@ struct SitesSettingsView: View {
 }
 
 struct AppearanceSettingsView: View {
-    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
+    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
 
     var body: some View {
         Form {

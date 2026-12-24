@@ -1,18 +1,53 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Pulse 设计系统（全 UI 唯一来源）
+// MARK: - Nexus 设计系统（家庭网络中控 · 深色高级感）
 //
-// 规则（所有页面共同遵守，不再各页自创样式）：
-// 1. 液态玻璃只用在功能层：总览英雄卡、详情头卡、空状态、浮动主按钮、
-//    工具栏按钮。iOS 26 用原生 glassEffect / glass 按钮样式（编译期 +
-//    运行期双重隔离），低版本回退系统材质 ultraThinMaterial；不自绘假玻璃。
-//    成排出现的列表卡一律平涂 plainCard——逐行玻璃/重阴影是滑动掉帧主因。
-// 2. 按钮只有三种：主按钮（高 52、全宽）、次按钮（高 48）、图标按钮
-//    （44×44）。圆角统一 16 / 胶囊，命中区不小于 44pt。
-// 3. 菜单行只有一种 MenuRow：36pt 图标块 + 标题 + 副标题 + 箭头，高 ≥56。
-//    入口标题必须与目标页 navigationTitle 逐字一致。
-// 4. 间距只用 4 的倍数：页边距 16、卡间距 12、卡内边距 16、行内 8。
+// 风格定版（配合 V 图标）：深靛蓝底 + 青色高光，控制台式信息密度。
+// 1. 调色板唯一来源 NexusPalette：靛蓝 indigo + 青 cyan 渐变是品牌色，
+//    深色为默认外观；颜色全部动态色，浅色外观下自动换浅底深字，
+//    不会因为强制深色卡面在浅色模式里糊成一片。
+// 2. 玻璃只用在功能层：总览大卡、Surge 状态卡、空状态、浮动按钮、
+//    药丸底栏。iOS 26 原生 glassEffect（编译期 + 运行期双隔离），
+//    低版本回退 ultraThinMaterial + 靛蓝着色 + 高光描边，尽量接近。
+//    成排列表卡平涂深卡面 + 渐变细描边，逐行玻璃是滑动掉帧主因。
+// 3. 按钮三种：主（52 高、品牌渐变）、次（48 高、深卡面）、
+//    图标（44×44）。圆角统一，命中区 ≥44pt。
+// 4. 间距 4 的倍数：页边距 16、卡间距 12、卡内边距 16、行内 8。
+
+enum NexusPalette {
+    /// 品牌靛蓝（V 图标底色系）。
+    static let indigo = Color(red: 0.31, green: 0.27, blue: 0.90)
+    /// 品牌青（V 图标高光系）。
+    static let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+    /// 品牌渐变：靛蓝 → 青，主按钮/选中态/仪表共用。
+    static var brandGradient: LinearGradient {
+        LinearGradient(colors: [indigo, cyan],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    /// 页面底：深色深靛蓝近黑，浅色带靛蓝 tint 的浅灰。
+    static let pageBackground = dynamic(
+        dark: UIColor(red: 0.027, green: 0.043, blue: 0.102, alpha: 1),
+        light: UIColor(red: 0.937, green: 0.945, blue: 0.980, alpha: 1))
+    /// 卡面：深色抬升一档的靛蓝灰，浅色纯白。
+    static let card = dynamic(
+        dark: UIColor(red: 0.067, green: 0.090, blue: 0.180, alpha: 1),
+        light: .white)
+    /// 卡内嵌块（统计块/输入框底）。
+    static let inset = dynamic(
+        dark: UIColor(red: 0.102, green: 0.129, blue: 0.251, alpha: 1),
+        light: UIColor(red: 0.918, green: 0.933, blue: 0.976, alpha: 1))
+    /// 卡描边基色（配合渐变描边用）。
+    static let stroke = dynamic(
+        dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.09),
+        light: UIColor(red: 0.31, green: 0.27, blue: 0.90, alpha: 0.14))
+
+    private static func dynamic(dark: UIColor, light: UIColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+}
 
 enum PulseLayout {
     static let page: CGFloat = 16
@@ -28,14 +63,16 @@ enum PulseLayout {
     static let menuRowHeight: CGFloat = 56
 }
 
-/// 页面背景：系统分组底色 + 一层顶部强调色光晕，给玻璃功能层东西可透。
-/// 只用一个渐变且不参与列表滚动重绘（挂在 ScrollView 背景上）。
+/// 页面背景：深靛蓝底 + 顶部靛蓝/青双光晕，给玻璃功能层东西可透。
+/// 只用静态渐变且挂在 ScrollView 背景上，不参与列表滚动重绘。
 struct PulseBackground: View {
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground)
-            RadialGradient(colors: [Color.accentColor.opacity(0.20), .clear],
-                           center: .top, startRadius: 0, endRadius: 460)
+            NexusPalette.pageBackground
+            RadialGradient(colors: [NexusPalette.indigo.opacity(0.42), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 520)
+            RadialGradient(colors: [NexusPalette.cyan.opacity(0.20), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 420)
         }
         .ignoresSafeArea()
     }
@@ -48,13 +85,15 @@ extension View {
             .background(PulseBackground())
     }
 
-    /// 玻璃功能层（每页最多一块英雄区 + 浮动按钮）：iOS 26 原生液态玻璃，
-    /// 低版本回退 ultraThinMaterial + 细描边。不加阴影，避免离屏渲染。
+    /// 玻璃功能层（每页最多一块大卡 + 浮动按钮）：iOS 26 原生液态
+    /// 玻璃带靛蓝 tint，低版本回退材质 + 着色 + 渐变高光描边。
     @ViewBuilder
     func heroGlass() -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
-            glassEffect(.regular, in: .rect(cornerRadius: PulseLayout.cardRadius))
+            glassEffect(.regular.tint(NexusPalette.indigo.opacity(0.35)),
+                        in: .rect(cornerRadius: PulseLayout.cardRadius))
+                .overlay(gradientStroke(radius: PulseLayout.cardRadius))
         } else {
             materialCard()
         }
@@ -63,36 +102,61 @@ extension View {
         #endif
     }
 
-    /// 可交互玻璃（浮动主按钮等）：iOS 26 interactive 玻璃，低版本材质胶囊。
+    /// 可交互玻璃（浮动主按钮等）：iOS 26 interactive 玻璃。
     @ViewBuilder
     func interactiveGlass(cornerRadius: CGFloat = PulseLayout.controlRadius) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
-            glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
+            glassEffect(.regular.tint(NexusPalette.indigo.opacity(0.30)).interactive(),
+                        in: .rect(cornerRadius: cornerRadius))
+                .overlay(gradientStroke(radius: cornerRadius))
         } else {
-            background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
-                .overlay(RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 1))
+            materialFallback(radius: cornerRadius)
         }
         #else
-        background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        materialFallback(radius: cornerRadius)
         #endif
     }
 
     func materialCard() -> some View {
-        background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        background {
+            ZStack {
+                RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                    .fill(NexusPalette.indigo.opacity(0.16))
+            }
+        }
+        .overlay(gradientStroke(radius: PulseLayout.cardRadius))
     }
 
-    /// 普通信息卡：平涂次级底 + 细描边、无阴影，成排出现滑动不掉帧。
+    private func materialFallback(radius: CGFloat) -> some View {
+        background {
+            ZStack {
+                RoundedRectangle(cornerRadius: radius).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(NexusPalette.indigo.opacity(0.16))
+            }
+        }
+        .overlay(gradientStroke(radius: radius))
+    }
+
+    /// 品牌渐变细描边：左上靛蓝、右下青，低透明度，高级感来源。
+    func gradientStroke(radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius)
+            .stroke(LinearGradient(
+                colors: [NexusPalette.indigo.opacity(0.55),
+                         NexusPalette.cyan.opacity(0.35),
+                         NexusPalette.stroke],
+                startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1)
+    }
+
+    /// 普通信息卡：深卡面平涂 + 渐变描边、无阴影，成排滑动不掉帧。
     func plainCard() -> some View {
-        background(Color(.secondarySystemGroupedBackground),
+        background(NexusPalette.card,
                    in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-                .stroke(Color.primary.opacity(0.05), lineWidth: 1))
+            .overlay(gradientStroke(radius: PulseLayout.cardRadius))
     }
 
     /// 兼容旧调用：普通卡。
@@ -101,7 +165,7 @@ extension View {
 
 // MARK: - 统一按钮
 
-/// 主按钮：高 52、全宽、圆角 16。每页至多一个（保存/连接/添加）。
+/// 主按钮：高 52、全宽、品牌渐变。每页至多一个（保存/连接/添加）。
 struct PulsePrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
@@ -109,14 +173,16 @@ struct PulsePrimaryButtonStyle: ButtonStyle {
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: PulseLayout.primaryHeight)
             .foregroundStyle(Color.white)
-            .background(Color.accentColor.opacity(isEnabled ? 1 : 0.35),
+            .background(NexusPalette.brandGradient
+                            .opacity(isEnabled ? 1 : 0.35),
                         in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
             .contentShape(RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
     }
 }
 
-/// 次按钮：高 48、圆角 16、平涂次级底。成对出现时等宽（调用方 frame）。
+/// 次按钮：高 48、深卡面 + 渐变描边。成对出现时等宽（调用方 frame）。
 struct PulseSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
@@ -124,17 +190,17 @@ struct PulseSecondaryButtonStyle: ButtonStyle {
             .font(.subheadline.bold())
             .frame(maxWidth: .infinity, minHeight: PulseLayout.secondaryHeight)
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
-            .background(Color(.secondarySystemGroupedBackground),
+            .background(NexusPalette.inset,
                         in: RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
             .overlay(RoundedRectangle(cornerRadius: PulseLayout.controlRadius)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                .stroke(NexusPalette.stroke, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(RoundedRectangle(cornerRadius: PulseLayout.controlRadius))
     }
 }
 
-/// 工具栏图标按钮：统一 44×44 命中区、17pt 图标。iOS 26 工具栏自带玻璃，
-/// 这里只统一尺寸，不叠加自绘背景。
+/// 工具栏图标按钮：统一 44×44 命中区、17pt 图标。iOS 26 工具栏
+/// 自带玻璃，这里只统一尺寸，不叠加自绘背景。
 struct PulseIconButton: View {
     let systemImage: String
     let label: String
@@ -150,7 +216,7 @@ struct PulseIconButton: View {
     }
 }
 
-/// 筛选芯片：高 36、命中区补到 44，选中为强调色胶囊。
+/// 筛选芯片：高 36、命中区补到 44，选中为品牌渐变胶囊。
 struct PulseChip: View {
     let title: String
     let selected: Bool
@@ -163,9 +229,15 @@ struct PulseChip: View {
                 .padding(.horizontal, 16)
                 .frame(height: PulseLayout.chipHeight)
                 .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? Color.accentColor
-                            : Color(.secondarySystemGroupedBackground), in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(selected ? 0 : 0.06), lineWidth: 1))
+                .background {
+                    if selected {
+                        Capsule().fill(NexusPalette.brandGradient)
+                    } else {
+                        Capsule().fill(NexusPalette.inset)
+                    }
+                }
+                .overlay(Capsule().stroke(
+                    selected ? Color.clear : NexusPalette.stroke, lineWidth: 1))
                 .frame(minHeight: PulseLayout.iconButtonSize)
                 .contentShape(Capsule())
         }
@@ -176,22 +248,47 @@ struct PulseChip: View {
 
 // MARK: - 菜单行 / 分区 / 空状态
 
-/// 一级目录菜单行：图标块 + 标题（= 目标页标题）+ 副标题 + 箭头。
+/// 控制台式分区标题：青色小竖条 + 标题 + 右侧等宽说明。
+struct SectionHeader: View {
+    let title: String
+    var trailing: String?
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(NexusPalette.brandGradient)
+                .frame(width: 4, height: 16)
+            Text(title).font(.headline)
+            Spacer()
+            if let trailing {
+                Text(trailing)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.top, 8)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 一级目录菜单行：渐变图标块 + 标题（= 目标页标题）+ 副标题 + 箭头。
 /// 放在 plainCard 容器内，行间用 Divider 分隔，不要每行一张卡。
 struct MenuRow: View {
     let title: String
     var subtitle: String?
     let systemImage: String
-    var tint: Color = .accentColor
+    var tint: Color = NexusPalette.cyan
     var trailing: String?
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                .background(LinearGradient(
+                    colors: [tint.opacity(0.95), NexusPalette.indigo.opacity(0.95)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 if let subtitle {
@@ -210,24 +307,7 @@ struct MenuRow: View {
     }
 }
 
-/// 分区标题行：标题 + 右侧说明。
-struct SectionHeader: View {
-    let title: String
-    var trailing: String?
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.headline)
-            Spacer()
-            if let trailing {
-                Text(trailing).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.top, 8)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// 空状态卡：图标 + 标题 + 说明 + 可选主按钮，玻璃功能层。
+/// 空状态卡：渐变图标 + 标题 + 说明 + 可选主按钮，玻璃功能层。
 struct EmptyStateCard: View {
     let systemImage: String
     let title: String
@@ -238,8 +318,11 @@ struct EmptyStateCard: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(Color.accentColor)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(NexusPalette.brandGradient,
+                            in: RoundedRectangle(cornerRadius: 18))
             Text(title).font(.headline)
             Text(message)
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -256,29 +339,36 @@ struct EmptyStateCard: View {
     }
 }
 
-/// 小统计块：数值 + 标签，统一内嵌圆角。
+/// 小统计块：大数值 + 标签，深内嵌底。Equatable，值没变不重绘。
 struct StatTile: View, Equatable {
     let title: String
     let value: String
     var body: some View {
         VStack(spacing: 3) {
-            Text(value).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(value)
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.65)
                 .monospacedDigit()
             Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.05),
+        .padding(.vertical, 12)
+        .background(NexusPalette.inset,
                     in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+        .overlay(RoundedRectangle(cornerRadius: PulseLayout.insetRadius)
+            .stroke(NexusPalette.stroke, lineWidth: 1))
     }
 }
 
-/// 状态胶囊：在线绿 / 离线红，平涂着色。
+/// 状态胶囊：在线绿 / 离线红，发光点。
 struct StatusPill: View, Equatable {
     let online: Bool
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(online ? Color.green : Color.red).frame(width: 7, height: 7)
+            Circle().fill(online ? Color.green : Color.red)
+                .frame(width: 7, height: 7)
+                .shadow(color: (online ? Color.green : Color.red).opacity(0.8),
+                        radius: 4)
             Text(online ? "在线" : "离线")
         }
         .font(.caption2.bold())
@@ -288,14 +378,10 @@ struct StatusPill: View, Equatable {
     }
 }
 
-/// 指标条：标签 + 数值 + 圆角轨道，按阈值变色。
+/// 指标条：标签 + 数值 + 渐变轨道，按阈值变色。
 struct MetricBar: View, Equatable {
     let title: String
     let value: Double?
-    var color: Color {
-        let v = value ?? 0
-        return v > 90 ? .red : v > 70 ? .orange : .accentColor
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
@@ -306,8 +392,8 @@ struct MetricBar: View, Equatable {
             .font(.caption)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(color)
+                    Capsule().fill(NexusPalette.inset)
+                    Capsule().fill(barGradient)
                         .frame(width: geo.size.width * min(max((value ?? 0) / 100, 0), 1))
                 }
             }
@@ -315,24 +401,34 @@ struct MetricBar: View, Equatable {
         }
         .frame(maxWidth: .infinity)
     }
+    private var barGradient: LinearGradient {
+        let v = value ?? 0
+        if v > 90 {
+            return LinearGradient(colors: [.orange, .red],
+                                  startPoint: .leading, endPoint: .trailing)
+        }
+        if v > 70 {
+            return LinearGradient(colors: [.yellow, .orange],
+                                  startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(colors: [NexusPalette.indigo, NexusPalette.cyan],
+                              startPoint: .leading, endPoint: .trailing)
+    }
 }
 
-/// NeoServer 式环形仪表：CPU / Memory / Disk。Equatable，值没变不重绘。
+/// 环形仪表：CPU / Memory / Disk，品牌渐变描边。Equatable。
 struct RingGauge: View, Equatable {
     let title: String
     let value: Double?
     var size: CGFloat = 76
-    var color: Color {
-        let v = value ?? 0
-        return v > 90 ? .red : v > 70 ? .orange : .accentColor
-    }
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
-                Circle().stroke(Color.primary.opacity(0.08), lineWidth: 8)
+                Circle().stroke(NexusPalette.inset, lineWidth: 8)
                 Circle()
                     .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
-                    .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    .stroke(gaugeGradient,
+                            style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(pct(value))
                     .font(size < 52 ? .caption2.bold() : .subheadline.bold())
@@ -344,6 +440,18 @@ struct RingGauge: View, Equatable {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) \(pct(value))")
+    }
+    private var gaugeGradient: AngularGradient {
+        let v = value ?? 0
+        if v > 90 {
+            return AngularGradient(colors: [.orange, .red], center: .center)
+        }
+        if v > 70 {
+            return AngularGradient(colors: [.yellow, .orange], center: .center)
+        }
+        return AngularGradient(
+            colors: [NexusPalette.indigo, NexusPalette.cyan],
+            center: .center)
     }
 }
 
@@ -362,17 +470,19 @@ struct InfoRow: View {
     }
 }
 
-// MARK: - 悬浮液态玻璃药丸底栏（同 Orbit 口径）
-// iPhone 15 Pro Max 430×932pt 为基准：页边距 16 → 药丸宽 398、
-// 高 64，五项每项约 76×52，图标 20pt + 小字 10pt，不挤不空；
-// 全圆角胶囊悬浮于底部安全区上方 6pt，避开 Home 指示条；
-// iOS 26 原生 glassEffect interactive，低版本 ultraThinMaterial
-// + 细描边回退。交互学 iOS 自带分段控件/底栏：手指按住横向
-// 滑动，选中胶囊实时跟随手指（连续位置驱动 offset），图标/文字
-// 按胶囊距离渐变高亮放大，跨过 Tab 时轻触感反馈，松手弹簧
-// 吸附到最近 Tab 并切换（甩动按预测落点吸附）；轻点同样吸附
-// 切换。非滑动时选中胶囊走 matchedGeometry 弹簧滑动。
-// 键盘弹出时由根视图收起。
+// MARK: - 悬浮液态玻璃药丸底栏 + 可拖拽液态透镜指示器
+//
+// 标准（参考 Twitter/Threads 的 Liquid Glass 药丸）：
+// 悬浮胶囊栏半透明磨砂透内容色 + 高光描边；选中指示器是
+// 一块可拖拽的液态透镜——拖动时横向拉长跨约 1.5–2 个标签位、
+// 前缘探出后缘拖尾、高度胀大略超栏体、透镜下的图标被放大
+// 折射（非均匀缩放）；松手弹性吸附（低阻尼弹簧带过冲）；
+// 两端边缘挤压（橡皮筋 + 透镜压扁）；跨 Tab 轻触感。
+// iPhone 15 Pro Max 430×932pt 基准：页边距 16 → 栏宽 398、
+// 高 64，五项每项约 76×52，图标 20pt + 小字 10pt。
+// iOS 26 原生 glassEffect interactive（栏体与透镜都是真玻璃，
+// 透镜带品牌 tint），低版本 ultraThinMaterial + 着色 + 高光
+// 描边回退，形变逻辑同一套。键盘弹出时由根视图收起。
 
 /// 家庭网络中控五 Tab：总览 / Surge / AI / 设备 / 告警。
 /// 设置不再占 Tab，入口在总览右上角。
@@ -405,40 +515,41 @@ enum PulseTab: String, CaseIterable, Identifiable {
 
 struct PulsePillTabBar: View {
     @Binding var selection: PulseTab
-    @Namespace private var namespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 滑动中的胶囊连续位置（Tab 下标为单位，
-    /// 如 1.5 = 一、二项正中间）；nil = 未滑动。
+    /// 透镜连续位置（Tab 下标为单位）；nil = 未拖动。
     @State private var dragPosition: CGFloat?
+    /// 拖动速度归一化 0–1，驱动透镜拉长/拖尾；停手衰减回 0。
+    @State private var stretch: CGFloat = 0
+    /// 移动方向 -1 / 0 / 1，驱动前缘探出。
+    @State private var dragDirection: CGFloat = 0
+    @State private var isPressing = false
     @State private var lastHapticIndex: Int?
     @State private var dragSession = 0
+    @State private var lastSample: (position: CGFloat, time: Date)?
 
     private let spacing: CGFloat = 2
     private let itemHeight: CGFloat = 52
     private var tabs: [PulseTab] { PulseTab.allCases }
-    private var selectedIndex: Int {
-        tabs.firstIndex(of: selection) ?? 0
-    }
+    private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
     private var effectivePosition: CGFloat {
         dragPosition ?? CGFloat(selectedIndex)
     }
+    /// 弹性吸附：低阻尼带过冲，像液体回弹；减动效时平滑收尾。
     private var snapAnimation: Animation {
         reduceMotion
             ? .easeOut(duration: 0.15)
-            : .spring(response: 0.38, dampingFraction: 0.78)
+            : .spring(response: 0.42, dampingFraction: 0.72)
     }
 
     var body: some View {
         GeometryReader { geo in
             let count = CGFloat(tabs.count)
-            let itemWidth =
-                (geo.size.width - spacing * (count - 1)) / count
+            let itemWidth = (geo.size.width - spacing * (count - 1)) / count
             let step = itemWidth + spacing
             ZStack(alignment: .leading) {
-                dragCapsule(itemWidth: itemWidth, step: step)
+                lens(itemWidth: itemWidth, step: step)
                 HStack(spacing: spacing) {
-                    ForEach(Array(tabs.enumerated()),
-                            id: \.offset) { index, tab in
+                    ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
                         item(tab, index: index, width: itemWidth)
                     }
                 }
@@ -449,148 +560,160 @@ struct PulsePillTabBar: View {
         .frame(height: itemHeight)
         .padding(6)
         .modifier(PulsePillGlass())
+        .shadow(color: NexusPalette.indigo.opacity(0.35), radius: 18, y: 6)
         .animation(snapAnimation, value: selection)
     }
 
-    /// 滑动胶囊：与静止选中胶囊同尺寸同配色，
-    /// 滑动时显形跟随手指，吸附完成后淡出、
-    /// 静止胶囊在同一位置接棒，无跳变。
-    private func dragCapsule(itemWidth: CGFloat,
-                             step: CGFloat) -> some View {
-        Capsule()
-            .fill(Color.accentColor.opacity(0.16))
-            .overlay(Capsule().stroke(
-                Color.accentColor.opacity(0.45), lineWidth: 1))
-            .frame(width: itemWidth, height: itemHeight)
-            .scaleEffect(dragPosition == nil || reduceMotion
-                         ? 1 : 1.02)
-            .offset(x: effectivePosition * step)
-            .opacity(dragPosition == nil ? 0 : 1)
-            .animation(.easeOut(duration: 0.15),
-                       value: dragPosition == nil)
+    // MARK: 液态透镜
+
+    /// 透镜几何：静止 = 一项宽；按下胀高；拖动按速度横向拉长
+    /// （最高约 1.65 项宽）且中心向前缘探出；两端橡皮筋区
+    /// 压扁变高（边缘挤压）。高度最高约 64，略超栏内高 52、
+    /// 探出栏体上下缘，正是参考效果的胀大感。
+    private func lens(itemWidth: CGFloat, step: CGFloat) -> some View {
+        let pos = effectivePosition
+        let maxPosition = CGFloat(tabs.count - 1)
+        let overshoot = max(0, -pos) + max(0, pos - maxPosition)
+        let squeeze = min(overshoot * 1.6, 0.22)
+        let widthFactor = reduceMotion
+            ? 1
+            : (1 + 0.10 * (isPressing ? 1 : 0) + 0.55 * stretch)
+                * (1 - squeeze)
+        let heightFactor = reduceMotion
+            ? 1
+            : 1 + 0.14 * (isPressing ? 1 : 0) + 0.10 * stretch
+                + squeeze * 0.7
+        let width = itemWidth * widthFactor
+        let height = itemHeight * heightFactor
+        // 中心对齐当前项中心，再向前缘方向探出（后缘自然拖尾）。
+        let centerX = pos * step + itemWidth / 2
+            + dragDirection * stretch * step * 0.16
+        return Capsule()
+            .fill(Color.clear)
+            .frame(width: width, height: height)
+            .modifier(NexusLensGlass(active: isPressing))
+            .offset(x: centerX - width / 2,
+                    y: (itemHeight - height) / 2)
+            .allowsHitTesting(false)
     }
 
-    private func item(_ tab: PulseTab, index: Int,
-                      width: CGFloat) -> some View {
-        // 高亮强度：胶囊正对该项为 1，偏离一项为 0，
-        // 滑动中连续渐变（变色 + 放大）。
-        let intensity = max(
-            0, 1 - abs(effectivePosition - CGFloat(index)))
+    private func item(_ tab: PulseTab, index: Int, width: CGFloat) -> some View {
+        // 折射强度：透镜中心正对为 1，半径放宽到 1.25 项，
+        // 邻项也被透镜边缘扫到、轻微放大，像隔着液体看。
+        let distance = abs(effectivePosition - CGFloat(index))
+        let intensity = max(0, 1 - distance / 1.25)
+        let focus = intensity * intensity
         let selected = selection == tab
         return VStack(spacing: 2) {
             ZStack {
                 Image(systemName: tab.icon)
                     .foregroundStyle(Color.secondary)
-                    .opacity(1 - intensity)
+                    .opacity(1 - min(intensity * 1.4, 1))
                 Image(systemName: tab.selectedIcon)
-                    .foregroundStyle(Color.accentColor)
-                    .opacity(intensity)
+                    .foregroundStyle(NexusPalette.cyan)
+                    .opacity(min(intensity * 1.4, 1))
             }
             .font(.system(size: 20, weight: .semibold))
             .frame(height: 24)
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.10 * intensity)
+            // 非均匀放大 = 折射扭曲感：横向拉得比纵向多。
+            .scaleEffect(x: reduceMotion ? 1 : 1 + 0.20 * focus,
+                         y: reduceMotion ? 1 : 1 + 0.30 * focus)
             ZStack {
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(Color.secondary)
-                    .opacity(1 - intensity)
+                    .opacity(1 - min(intensity * 1.4, 1))
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .opacity(intensity)
+                    .foregroundStyle(NexusPalette.cyan)
+                    .opacity(min(intensity * 1.4, 1))
             }
             .lineLimit(1)
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.05 * intensity)
+            .scaleEffect(reduceMotion ? 1 : 1 + 0.08 * focus)
         }
         .frame(width: width, height: itemHeight)
-        .background {
-            if selected {
-                Capsule()
-                    .fill(Color.accentColor.opacity(0.16))
-                    .overlay(Capsule().stroke(
-                        Color.accentColor.opacity(0.45),
-                        lineWidth: 1))
-                    .matchedGeometryEffect(
-                        id: "pulsePillSelection", in: namespace)
-                    .opacity(dragPosition == nil ? 1 : 0)
-            }
-        }
         .contentShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tab.rawValue)
-        .accessibilityAddTraits(
-            selected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction {
-            withAnimation(snapAnimation) {
-                selection = tab
-            }
+            withAnimation(snapAnimation) { selection = tab }
         }
     }
 
-    /// 手指 x → 胶囊连续位置；两端橡皮筋阻尼，
-    /// 胶囊最多探出内边距，不冲出药丸。
+    /// 手指 x → 透镜连续位置；两端橡皮筋阻尼，透镜探出后
+    /// 由 squeeze 压扁，不冲出栏体太多。
     private func position(forX x: CGFloat, step: CGFloat,
                           itemWidth: CGFloat) -> CGFloat {
         let raw = (x - itemWidth / 2) / step
         let maxPosition = CGFloat(tabs.count - 1)
-        if raw < 0 { return max(raw * 0.35, -0.08) }
+        if raw < 0 { return max(raw * 0.35, -0.14) }
         if raw > maxPosition {
             return min(maxPosition + (raw - maxPosition) * 0.35,
-                       maxPosition + 0.08)
+                       maxPosition + 0.14)
         }
         return raw
     }
 
-    private func dragGesture(step: CGFloat,
-                             itemWidth: CGFloat) -> some Gesture {
+    private func dragGesture(step: CGFloat, itemWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 let pos = position(forX: value.location.x,
                                    step: step, itemWidth: itemWidth)
+                let now = Date()
                 if dragPosition == nil {
-                    // 按下：胶囊弹簧滑到手指下（同系统
-                    // 分段控件按下即选中反馈），之后实时跟随。
                     dragSession += 1
+                    isPressing = true
                     lastHapticIndex = nearestIndex(pos)
-                    withAnimation(snapAnimation) {
-                        dragPosition = pos
-                    }
+                    lastSample = (pos, now)
+                    UIImpactFeedbackGenerator(style: .light)
+                        .impactOccurred(intensity: 0.55)
+                    withAnimation(snapAnimation) { dragPosition = pos }
                 } else {
+                    // 速度采样 → 拉长量；方向 → 前缘探出。
+                    if let last = lastSample {
+                        let dt = max(now.timeIntervalSince(last.time), 0.001)
+                        let velocity = (pos - last.position) / CGFloat(dt)
+                        let target = min(abs(velocity) / 7, 1)
+                        stretch = stretch * 0.55 + target * 0.45
+                        if abs(velocity) > 0.4 {
+                            dragDirection = velocity > 0 ? 1 : -1
+                        }
+                    }
+                    lastSample = (pos, now)
                     dragPosition = pos
                     let nearest = nearestIndex(pos)
                     if nearest != lastHapticIndex {
                         lastHapticIndex = nearest
-                        UISelectionFeedbackGenerator()
-                            .selectionChanged()
+                        UISelectionFeedbackGenerator().selectionChanged()
                     }
                 }
             }
             .onEnded { value in
                 let current = dragPosition ?? CGFloat(selectedIndex)
-                // 甩动按预测落点吸附，但最多越过
-                // 当前位置一项多，避免轻甩跳两页。
-                let predicted = position(
-                    forX: value.predictedEndLocation.x,
-                    step: step, itemWidth: itemWidth)
-                let limited = min(max(predicted, current - 1.25),
-                                  current + 1.25)
+                // 甩动按预测落点吸附，最多越过当前一项多。
+                let predicted = position(forX: value.predictedEndLocation.x,
+                                         step: step, itemWidth: itemWidth)
+                let limited = min(max(predicted, current - 1.25), current + 1.25)
                 let target = nearestIndex(limited)
                 let changed = tabs[target] != selection
                 let session = dragSession
+                // 松手：透镜弹性吸附 + 拉长/胀大回弹到静止形态。
                 withAnimation(snapAnimation) {
                     dragPosition = CGFloat(target)
                     selection = tabs[target]
+                    stretch = 0
+                    dragDirection = 0
+                    isPressing = false
                 }
                 if changed {
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
-                // 吸附动画落定后撤下滑动胶囊，静止胶囊
-                // 同位接棒；期间若开始新一轮滑动则不撤。
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.42) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     if dragSession == session {
                         dragPosition = nil
                         lastHapticIndex = nil
+                        lastSample = nil
                     }
                 }
             }
@@ -601,12 +724,19 @@ struct PulsePillTabBar: View {
     }
 }
 
-private struct PulsePillGlass: ViewModifier {
+/// 透镜玻璃：iOS 26 真玻璃带品牌 tint + interactive 形变；
+/// 低版本材质 + 靛蓝青着色 + 顶部高光描边，尽量接近。
+private struct NexusLensGlass: ViewModifier {
+    let active: Bool
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: .capsule)
+            content
+                .glassEffect(.regular
+                    .tint(NexusPalette.indigo.opacity(active ? 0.42 : 0.30))
+                    .interactive(), in: .capsule)
+                .overlay(highlight)
         } else {
             material(content)
         }
@@ -615,9 +745,65 @@ private struct PulsePillGlass: ViewModifier {
         #endif
     }
 
-    func material(_ content: Content) -> some View {
+    private func material(_ content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(LinearGradient(
+                        colors: [NexusPalette.indigo.opacity(active ? 0.42 : 0.30),
+                                 NexusPalette.cyan.opacity(active ? 0.30 : 0.20)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+            }
+            .overlay(highlight)
+    }
+
+    /// 顶部高光 + 品牌渐变描边：液体边缘的反光。
+    private var highlight: some View {
+        Capsule().stroke(LinearGradient(
+            colors: [Color.white.opacity(0.65),
+                     NexusPalette.cyan.opacity(0.45),
+                     NexusPalette.indigo.opacity(0.25)],
+            startPoint: .top, endPoint: .bottom), lineWidth: 1)
+    }
+}
+
+/// 药丸栏体：半透明磨砂透内容色 + 高光描边。
+private struct PulsePillGlass: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(.regular
+                    .tint(NexusPalette.indigo.opacity(0.22))
+                    .interactive(), in: .capsule)
+                .overlay(highlight)
+        } else {
+            material(content)
+        }
+        #else
+        material(content)
+        #endif
+    }
+
+    private func material(_ content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(NexusPalette.indigo.opacity(0.18))
+                }
+            }
+            .overlay(highlight)
+    }
+
+    private var highlight: some View {
+        Capsule().stroke(LinearGradient(
+            colors: [Color.white.opacity(0.45),
+                     NexusPalette.cyan.opacity(0.30),
+                     NexusPalette.indigo.opacity(0.20)],
+            startPoint: .top, endPoint: .bottom), lineWidth: 1)
     }
 }

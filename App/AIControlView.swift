@@ -118,8 +118,18 @@ struct AIControlView: View {
 
     private var welcomeCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("用一句话管设备", systemImage: "sparkles")
-                .font(.headline)
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(NexusPalette.brandGradient,
+                                in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nexus AI").font(.headline)
+                    Text("用一句话管全家网络").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Text("比如「查状态」「把香港组切到 US01」「全部测速」「切全局模式」。"
                  + "只读指令直接执行，改动类指令会先让你确认。")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -179,7 +189,7 @@ struct AIControlView: View {
         .padding(PulseLayout.cardPadding)
         .plainCard()
         .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-            .stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+            .stroke(NexusPalette.cyan.opacity(0.55), lineWidth: 1))
     }
 
     private func confirmDetail(_ action: AIAction) -> String {
@@ -234,10 +244,10 @@ struct AIControlView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(minHeight: PulseLayout.iconButtonSize)
-                .background(Color(.secondarySystemGroupedBackground),
+                .background(NexusPalette.inset,
                             in: RoundedRectangle(cornerRadius: 22))
                 .overlay(RoundedRectangle(cornerRadius: 22)
-                    .stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                    .stroke(NexusPalette.stroke, lineWidth: 1))
                 .disabled(isBusy)
             Button {
                 send(input)
@@ -247,7 +257,8 @@ struct AIControlView: View {
                     .foregroundStyle(Color.white)
                     .frame(width: PulseLayout.iconButtonSize,
                            height: PulseLayout.iconButtonSize)
-                    .background(Color.accentColor.opacity(canSend ? 1 : 0.35),
+                    .background(NexusPalette.brandGradient
+                                    .opacity(canSend ? 1 : 0.35),
                                 in: Circle())
                     .contentShape(Circle())
             }
@@ -762,18 +773,22 @@ private struct AIChatBubble: View {
         case .user:
             HStack {
                 Spacer(minLength: 48)
-                bubble(background: Color.accentColor, foreground: .white)
+                bubble(gradient: true, foreground: .white)
             }
         case .assistant:
-            HStack {
-                bubble(background: Color(.secondarySystemGroupedBackground),
-                       foreground: .primary)
-                Spacer(minLength: 48)
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(NexusPalette.brandGradient, in: Circle())
+                bubble(gradient: false, foreground: .primary)
+                Spacer(minLength: 40)
             }
         case .system:
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(NexusPalette.cyan)
                     .font(.subheadline)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
@@ -790,7 +805,7 @@ private struct AIChatBubble: View {
         }
     }
 
-    private func bubble(background: Color, foreground: Color) -> some View {
+    private func bubble(gradient: Bool, foreground: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(message.text)
                 .font(.body)
@@ -802,7 +817,17 @@ private struct AIChatBubble: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(background, in: RoundedRectangle(cornerRadius: 20))
+        .background {
+            if gradient {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(NexusPalette.brandGradient)
+            } else {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(NexusPalette.card)
+                    .overlay(RoundedRectangle(cornerRadius: 20)
+                        .stroke(NexusPalette.stroke, lineWidth: 1))
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 
