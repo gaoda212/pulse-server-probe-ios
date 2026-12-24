@@ -461,6 +461,13 @@ struct InfoRow: View {
 // 前缘探出后缘拖尾、高度胀大略超栏体、透镜下的图标被放大
 // 折射（非均匀缩放）；松手弹性吸附（低阻尼弹簧带过冲）；
 // 两端边缘挤压（橡皮筋 + 透镜压扁）；跨 Tab 轻触感。
+// 第二参考（点阵凝胶 + 环境光）：透镜内是细小圆点矩阵，
+// 中心亮、向边缘渐隐，带蓝紫辉光，像一块有厚度的发光凝胶；
+// 环境光颜色随透镜连续位置在各 Tab 主题色间迁移（拖动途中
+// 也平滑变色），辉光晕在栏体下方跟随透镜中心，选中图标/文字
+// 同色，导航与背景成为一个光学系统。性能：点阵用单个 Canvas
+// 一次绘制（约 60 个点）、辉光用径向渐变，无 blur/shadow 新增，
+// 只随拖动重绘，静止零开销。
 // iPhone 15 Pro Max 430×932pt 基准：页边距 16 → 栏宽 398、
 // 高 64，五项每项约 76×52，图标 20pt + 小字 10pt。
 // iOS 26 原生 glassEffect interactive（栏体与透镜都是真玻璃，
@@ -517,6 +524,30 @@ struct PulsePillTabBar: View {
     private var effectivePosition: CGFloat {
         dragPosition ?? CGFloat(selectedIndex)
     }
+
+    /// 各 Tab 环境光主题色（RGB）：总览青 → Surge 靛蓝 →
+    /// AI 紫粉 → 设备绿 → 告警琥珀。按透镜连续位置插值，
+    /// 拖动途中颜色连续迁移，不跳变。
+    private static let ambientStops: [(r: Double, g: Double, b: Double)] = [
+        (0.13, 0.83, 0.93),   // 总览 · 青
+        (0.38, 0.45, 0.98),   // Surge · 靛蓝
+        (0.85, 0.45, 0.95),   // AI · 紫粉
+        (0.20, 0.85, 0.60),   // 设备 · 绿
+        (0.98, 0.65, 0.25),   // 告警 · 琥珀
+    ]
+
+    /// 当前环境光颜色：透镜位置在相邻主题色之间线性插值。
+    private var ambientColor: Color {
+        let stops = Self.ambientStops
+        let pos = min(max(effectivePosition, 0), CGFloat(stops.count - 1))
+        let lower = Int(pos.rounded(.down))
+        let upper = min(lower + 1, stops.count - 1)
+        let t = Double(pos - CGFloat(lower))
+        let a = stops[lower], b = stops[upper]
+        return Color(red: a.r + (b.r - a.r) * t,
+                     green: a.g + (b.g - a.g) * t,
+                     blue: a.b + (b.b - a.b) * t)
+    }
     /// 弹性吸附：低阻尼带过冲，像液体回弹；减动效时平滑收尾。
     private var snapAnimation: Animation {
         reduceMotion
@@ -530,6 +561,7 @@ struct PulsePillTabBar: View {
             let itemWidth = (geo.size.width - spacing * (count - 1)) / count
             let step = itemWidth + spacing
             ZStack(alignment: .leading) {
+                ambientGlow(itemWidth: itemWidth, step: step)
                 lens(itemWidth: itemWidth, step: step)
                 HStack(spacing: spacing) {
                     ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
@@ -545,6 +577,25 @@ struct PulsePillTabBar: View {
         .modifier(PulsePillGlass())
         .shadow(color: NexusPalette.indigo.opacity(0.18), radius: 6, y: 3)
         .animation(snapAnimation, value: selection)
+    }
+
+    /// 环境光晕：径向渐变椭圆跟随透镜中心、颜色随位置迁移，
+    /// 溢出栏体上下缘洒到内容上。纯渐变无 blur，拖动重绘廉价。
+    private func ambientGlow(itemWidth: CGFloat, step: CGFloat) -> some View {
+        let glowWidth = itemWidth * 2.4
+        let glowHeight = itemHeight * 2.1
+        let centerX = effectivePosition * step + itemWidth / 2
+        return Ellipse()
+            .fill(RadialGradient(
+                colors: [ambientColor.opacity(isPressing ? 0.42 : 0.30),
+                         ambientColor.opacity(0.12),
+                         .clear],
+                center: .center, startRadius: 0,
+                endRadius: glowWidth / 2))
+            .frame(width: glowWidth, height: glowHeight)
+            .offset(x: centerX - glowWidth / 2,
+                    y: (itemHeight - glowHeight) / 2)
+            .allowsHitTesting(false)
     }
 
     // MARK: 液态透镜
@@ -574,7 +625,13 @@ struct PulsePillTabBar: View {
         return Capsule()
             .fill(Color.clear)
             .frame(width: width, height: height)
-            .modifier(NexusLensGlass(active: isPressing))
+            .modifier(NexusLensGlass(active: isPressing, tint: ambientColor))
+            // 点阵凝胶层：圆点矩阵中心亮、边缘渐隐，
+            // 颜色取当前环境光提亮，像透镜里封着发光凝胶。
+            .overlay {
+                NexusDotMatrix(color: ambientColor)
+                    .clipShape(Capsule())
+            }
             .offset(x: centerX - width / 2,
                     y: (itemHeight - height) / 2)
             .allowsHitTesting(false)
@@ -595,7 +652,7 @@ struct PulsePillTabBar: View {
                     .foregroundStyle(Color.secondary)
                     .opacity(1 - crossfade)
                 Image(systemName: tab.selectedIcon)
-                    .foregroundStyle(NexusPalette.cyan)
+                    .foregroundStyle(ambientColor)
                     .opacity(crossfade)
             }
             .font(.system(size: 19, weight: .semibold))
@@ -610,7 +667,7 @@ struct PulsePillTabBar: View {
                     .opacity(1 - crossfade)
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(NexusPalette.cyan)
+                    .foregroundStyle(ambientColor)
                     .opacity(crossfade)
             }
             .lineLimit(1)
@@ -709,17 +766,58 @@ struct PulsePillTabBar: View {
     }
 }
 
-/// 透镜玻璃：iOS 26 真玻璃带品牌 tint + interactive 形变；
+/// 点阵凝胶：细小圆点矩阵，中心最亮、向边缘渐隐，
+/// 颜色为当前环境光。单个 Canvas 一次绘制全部点（间距 7pt、
+/// 半径 1.1pt，透镜内约 60 个），无 blur、无逐点 View，
+/// 只在透镜形变/变色时重绘，静止零开销。
+private struct NexusDotMatrix: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let spacing: CGFloat = 7
+            let radius: CGFloat = 1.1
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            // 椭圆归一化距离：1 = 透镜边缘，点在边缘完全渐隐。
+            let rx = max(size.width / 2, 1)
+            let ry = max(size.height / 2, 1)
+            var y = spacing / 2
+            while y < size.height {
+                var x = spacing / 2
+                while x < size.width {
+                    let dx = (x - center.x) / rx
+                    let dy = (y - center.y) / ry
+                    let d = sqrt(dx * dx + dy * dy)
+                    if d < 1 {
+                        // 中心 alpha 0.55，边缘平滑衰减到 0。
+                        let alpha = 0.55 * (1 - d) * (1 - d)
+                        let rect = CGRect(x: x - radius, y: y - radius,
+                                          width: radius * 2, height: radius * 2)
+                        context.fill(Path(ellipseIn: rect),
+                                     with: .color(color.opacity(alpha)))
+                    }
+                    x += spacing
+                }
+                y += spacing
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 透镜玻璃：iOS 26 真玻璃带环境光 tint + interactive 形变；
 /// 低版本材质 + 靛蓝青着色 + 顶部高光描边，尽量接近。
 private struct NexusLensGlass: ViewModifier {
     let active: Bool
+    /// 环境光 tint：随透镜位置迁移的主题色。
+    var tint: Color = NexusPalette.indigo
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
             content
                 .glassEffect(.regular
-                    .tint(NexusPalette.indigo.opacity(active ? 0.42 : 0.30))
+                    .tint(tint.opacity(active ? 0.42 : 0.30))
                     .interactive(), in: .capsule)
                 .overlay(highlight)
         } else {
@@ -736,7 +834,7 @@ private struct NexusLensGlass: ViewModifier {
                 ZStack {
                     Capsule().fill(.ultraThinMaterial)
                     Capsule().fill(LinearGradient(
-                        colors: [NexusPalette.indigo.opacity(active ? 0.42 : 0.30),
+                        colors: [tint.opacity(active ? 0.42 : 0.30),
                                  NexusPalette.cyan.opacity(active ? 0.30 : 0.20)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
