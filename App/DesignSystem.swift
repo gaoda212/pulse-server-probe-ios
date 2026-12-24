@@ -190,8 +190,8 @@ private struct NexusCardSurface: View {
             // 环境光辉光：左上光源径向衰减，洒满卡面。
             RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
                 .fill(RadialGradient(
-                    colors: [color.opacity(0.22 * intensity),
-                             color.opacity(0.07 * intensity), .clear],
+                    colors: [color.opacity(0.16 * intensity),
+                             color.opacity(0.05 * intensity), .clear],
                     center: .topLeading, startRadius: 0, endRadius: 340))
             // 点阵凝胶：单 Path 全部圆点，渐变控制衰减。
             NexusCardDots(color: color, intensity: intensity)
@@ -207,17 +207,18 @@ private struct NexusCardSurface: View {
     }
 }
 
-/// 卡面点阵：间距 16pt、半径 1pt，左上最亮向右下渐隐。
+/// 卡面点阵：间距 10pt、半径 1.15pt，左上最亮向右下渐隐。
+/// 真机反馈 16pt 间距 + 低 alpha 像稀疏脏点，故加密提亮；
 /// 全部点拼成单个 Path 一次填充，避免逐点绘制开销。
 private struct NexusCardDots: View {
     let color: Color
     let intensity: Double
     var body: some View {
         Canvas { context, size in
-            // 间距 16pt 为基准；超大卡面（整页高卡）按面积放大间距，
-            // 点数封顶约 700，Path 不随卡面无界膨胀。常规卡不变。
-            let spacing = max(16, (size.width * size.height / 700).squareRoot())
-            let radius: CGFloat = 1
+            // 间距 10pt 为基准；超大卡面（整页高卡）按面积放大间距，
+            // 点数封顶约 900，Path 不随卡面无界膨胀。常规卡不变。
+            let spacing = max(10, (size.width * size.height / 900).squareRoot())
+            let radius: CGFloat = 1.15
             var path = Path()
             var y = spacing / 2
             while y < size.height {
@@ -230,9 +231,9 @@ private struct NexusCardDots: View {
                 y += spacing
             }
             context.fill(path, with: .linearGradient(
-                Gradient(colors: [color.opacity(0.38 * intensity),
-                                  color.opacity(0.10 * intensity),
-                                  color.opacity(0.02 * intensity)]),
+                Gradient(colors: [color.opacity(0.52 * intensity),
+                                  color.opacity(0.34 * intensity),
+                                  color.opacity(0.16 * intensity)]),
                 startPoint: .zero,
                 endPoint: CGPoint(x: size.width, y: size.height)))
         }
@@ -359,10 +360,13 @@ struct MenuRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(tint, in: RoundedRectangle(cornerRadius: 10))
+                .frame(width: 32, height: 32)
+                .background(LinearGradient(
+                    colors: [tint, tint.opacity(0.72)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 if let subtitle {
@@ -546,19 +550,19 @@ struct InfoRow: View {
 //
 // 标准（参考 Twitter/Threads 的 Liquid Glass 药丸）：
 // 悬浮胶囊栏半透明磨砂透内容色 + 高光描边；选中指示器是
-// 一块可拖拽的液态透镜——拖动时横向拉长跨约 1.5–2 个标签位、
-// 前缘探出后缘拖尾、高度胀大略超栏体、透镜下的图标被放大
+// 一块可拖拽的液态透镜——拖动时横向拉长、
+// 前缘探出后缘拖尾、高度微胀但收在栏内、透镜下的图标被放大
 // 折射（非均匀缩放）；松手弹性吸附（低阻尼弹簧带过冲）；
 // 两端边缘挤压（橡皮筋 + 透镜压扁）；跨 Tab 轻触感。
 // 第二参考（点阵凝胶 + 环境光）：透镜内是细小圆点矩阵，
 // 中心亮、向边缘渐隐，带蓝紫辉光，像一块有厚度的发光凝胶；
 // 环境光颜色随透镜连续位置在各 Tab 主题色间迁移（拖动途中
-// 也平滑变色），辉光晕在栏体下方跟随透镜中心，选中图标/文字
+// 也平滑变色），辉光收在栏内跟随透镜中心，选中图标/文字
 // 同色，导航与背景成为一个光学系统。性能：点阵用单个 Canvas
 // 一次绘制（约 60 个点）、辉光用径向渐变，无 blur/shadow 新增，
 // 只随拖动重绘，静止零开销。
-// iPhone 15 Pro Max 430×932pt 基准：页边距 16 → 栏宽 398、
-// 高 64，五项每项约 76×52，图标 20pt + 小字 10pt。
+// iPhone 15 Pro Max 430×932pt 基准：左右边距 24 → 栏宽 382、
+// 高 54（栏内 44 + 内边距 5），五项每项约 75×44，图标 19pt + 小字 10pt。
 // iOS 26 原生 glassEffect interactive（栏体与透镜都是真玻璃，
 // 透镜带品牌 tint），低版本 ultraThinMaterial + 着色 + 高光
 // 描边回退，形变逻辑同一套。键盘弹出时由根视图收起。
@@ -659,14 +663,26 @@ struct PulsePillTabBar: View {
             let count = CGFloat(tabs.count)
             let itemWidth = (geo.size.width - spacing * (count - 1)) / count
             let step = itemWidth + spacing
-            ZStack(alignment: .leading) {
-                ambientGlow(itemWidth: itemWidth, step: step)
-                lens(itemWidth: itemWidth, step: step)
-                HStack(spacing: spacing) {
-                    ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
-                        item(tab, index: index, width: itemWidth)
-                    }
+            // 图标行是唯一参与布局的层；辉光/透镜放 background，
+            // 不参与尺寸计算（旧版辉光高 92pt 撑大 ZStack，
+            // 把图标行顶到栏外、标签掉到栏下，真机实测溢出）。
+            // background 容器固定栏内尺寸并裁成胶囊，辉光与透镜
+            // 再怎么形变都出不了栏体。
+            HStack(spacing: spacing) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
+                    item(tab, index: index, width: itemWidth)
                 }
+            }
+            .frame(width: geo.size.width, height: itemHeight)
+            .background(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    ambientGlow(itemWidth: itemWidth, step: step,
+                                totalWidth: geo.size.width)
+                    lens(itemWidth: itemWidth, step: step,
+                         totalWidth: geo.size.width)
+                }
+                .frame(width: geo.size.width, height: itemHeight)
+                .clipShape(Capsule())
             }
             .contentShape(Capsule())
             .gesture(dragGesture(step: step, itemWidth: itemWidth))
@@ -679,31 +695,35 @@ struct PulsePillTabBar: View {
     }
 
     /// 环境光晕：径向渐变椭圆跟随透镜中心、颜色随位置迁移，
-    /// 溢出栏体上下缘洒到内容上。纯渐变无 blur，拖动重绘廉价。
-    private func ambientGlow(itemWidth: CGFloat, step: CGFloat) -> some View {
-        let glowWidth = itemWidth * 2.4
-        let glowHeight = itemHeight * 2.1
-        let centerX = effectivePosition * step + itemWidth / 2
+    /// 收在栏内（宽 1.7 项、高 = 栏内高），不再溢出屏幕。
+    /// 纯渐变无 blur，拖动重绘廉价。
+    private func ambientGlow(itemWidth: CGFloat, step: CGFloat,
+                             totalWidth: CGFloat) -> some View {
+        let glowWidth = itemWidth * 1.7
+        let glowHeight = itemHeight
+        let rawCenterX = effectivePosition * step + itemWidth / 2
+        let centerX = min(max(rawCenterX, glowWidth / 2),
+                          max(totalWidth - glowWidth / 2, glowWidth / 2))
         return Ellipse()
             .fill(RadialGradient(
-                colors: [ambientColor.opacity(isPressing ? 0.42 : 0.30),
-                         ambientColor.opacity(0.12),
+                colors: [ambientColor.opacity(isPressing ? 0.34 : 0.24),
+                         ambientColor.opacity(0.08),
                          .clear],
                 center: .center, startRadius: 0,
                 endRadius: glowWidth / 2))
             .frame(width: glowWidth, height: glowHeight)
-            .offset(x: centerX - glowWidth / 2,
-                    y: (itemHeight - glowHeight) / 2)
+            .offset(x: centerX - glowWidth / 2, y: 0)
             .allowsHitTesting(false)
     }
 
     // MARK: 液态透镜
 
-    /// 透镜几何：静止 = 一项宽；按下胀高；拖动按速度横向拉长
-    /// （最高约 1.65 项宽）且中心向前缘探出；两端橡皮筋区
-    /// 压扁变高（边缘挤压）。高度最高约 64，略超栏内高 52、
-    /// 探出栏体上下缘，正是参考效果的胀大感。
-    private func lens(itemWidth: CGFloat, step: CGFloat) -> some View {
+    /// 透镜几何：静止 = 一项宽；按下微胀；拖动按速度横向拉长
+    /// （最高约 1.36 项宽）且中心向前缘探出；两端橡皮筋区
+    /// 压扁（边缘挤压）。高度封顶栏内高，中心钳在栏内，
+    /// 透镜永远完整留在栏体里（真机反馈掉到栏外后收紧）。
+    private func lens(itemWidth: CGFloat, step: CGFloat,
+                      totalWidth: CGFloat) -> some View {
         let pos = effectivePosition
         let maxPosition = CGFloat(tabs.count - 1)
         let overshoot = max(0, -pos) + max(0, pos - maxPosition)
@@ -713,14 +733,17 @@ struct PulsePillTabBar: View {
             : (1 + 0.04 * (isPressing ? 1 : 0) + 0.32 * stretch)
                 * (1 - squeeze)
         let heightFactor = reduceMotion
-            ? 1
-            : 1 + 0.06 * (isPressing ? 1 : 0) + 0.04 * stretch
-                + squeeze * 0.7
+            ? 0.92
+            : min(0.92 + 0.05 * (isPressing ? 1 : 0) + 0.03 * stretch
+                    + squeeze * 0.4, 1)
         let width = itemWidth * widthFactor
         let height = itemHeight * heightFactor
-        // 中心对齐当前项中心，再向前缘方向探出（后缘自然拖尾）。
-        let centerX = pos * step + itemWidth / 2
+        // 中心对齐当前项中心，再向前缘方向探出（后缘自然拖尾），
+        // 最后钳进栏内，两端不探出栏体。
+        let rawCenterX = pos * step + itemWidth / 2
             + dragDirection * stretch * step * 0.10
+        let centerX = min(max(rawCenterX, width / 2),
+                          max(totalWidth - width / 2, width / 2))
         return Capsule()
             .fill(Color.clear)
             .frame(width: width, height: height)
@@ -731,8 +754,9 @@ struct PulsePillTabBar: View {
                 NexusDotMatrix(color: ambientColor)
                     .clipShape(Capsule())
             }
-            .offset(x: centerX - width / 2,
-                    y: (itemHeight - height) / 2)
+            // ZStack 垂直居中已对齐栏内高，y 不再偏移（旧版重复
+            // 偏移把透镜往下推，也是掉出栏外的原因之一）。
+            .offset(x: centerX - width / 2, y: 0)
             .allowsHitTesting(false)
     }
 

@@ -408,7 +408,7 @@ struct ContentView: View {
                     NavigationLink { TrafficView() } label: {
                         MenuRow(title: "流量",
                                 subtitle: "本站累计与每台配额",
-                                systemImage: "chart.bar")
+                                systemImage: "chart.bar", tint: .teal)
                     }
                     .buttonStyle(.plain)
                 }
@@ -996,23 +996,23 @@ struct DetailView: View {
                 ShareLink(item: csvURL) {
                     MenuRow(title: "导出历史 CSV",
                             subtitle: "\(pointCount) 个点 · 保留 30 天",
-                            systemImage: "chart.xyaxis.line",
+                            systemImage: "chart.xyaxis.line", tint: .teal,
                             trailing: "导出 CSV")
                 }
                 .buttonStyle(.plain)
             } else {
                 MenuRow(title: "导出历史 CSV", subtitle: "暂无历史，刷新两次后生成",
-                        systemImage: "chart.xyaxis.line")
+                        systemImage: "chart.xyaxis.line", tint: .teal)
             }
-            Divider().padding(.leading, 48)
+            Divider().padding(.leading, 44)
             Button { editing = true } label: {
-                MenuRow(title: "编辑设备", systemImage: "pencil")
+                MenuRow(title: "编辑设备", systemImage: "pencil", tint: .blue)
             }.buttonStyle(.plain)
-            Divider().padding(.leading, 48)
+            Divider().padding(.leading, 44)
             Button { store.duplicateServer(live) } label: {
-                MenuRow(title: "复制设备", systemImage: "doc.on.doc")
+                MenuRow(title: "复制设备", systemImage: "doc.on.doc", tint: .indigo)
             }.buttonStyle(.plain)
-            Divider().padding(.leading, 48)
+            Divider().padding(.leading, 44)
             Button(role: .destructive) { confirmingDelete = true } label: {
                 MenuRow(title: "删除设备", systemImage: "trash", tint: .red)
             }.buttonStyle(.plain)
@@ -1422,7 +1422,7 @@ struct AlertsView: View {
             NavigationLink { NotifyChannelsView() } label: {
                 MenuRow(title: "通知渠道",
                         subtitle: "告警转发 Webhook / Telegram / Bark",
-                        systemImage: "paperplane")
+                        systemImage: "paperplane", tint: .red)
             }
             .buttonStyle(.plain)
         }
@@ -1558,22 +1558,22 @@ struct SettingsView: View {
                     NavigationLink { SitesSettingsView() } label: {
                         MenuRow(title: "站点",
                                 subtitle: "当前：\(store.currentSite?.name ?? "默认站点")",
-                                systemImage: "building.2",
+                                systemImage: "building.2", tint: .blue,
                                 trailing: "\(store.sites.count) 个")
                     }
                     .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    Divider().padding(.leading, 44)
                     NavigationLink { AppearanceSettingsView() } label: {
                         MenuRow(title: "外观",
                                 subtitle: "\(themeRaw) · \(appearanceRaw)",
-                                systemImage: "paintpalette")
+                                systemImage: "paintpalette", tint: .purple)
                     }
                     .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    Divider().padding(.leading, 44)
                     NavigationLink { RefreshSettingsView() } label: {
                         MenuRow(title: "刷新与后台",
                                 subtitle: "每 \(Int(max(store.intervalSec, 3))) 秒刷新 · 后台巡检\(store.backgroundAlerts ? "开" : "关")",
-                                systemImage: "arrow.clockwise")
+                                systemImage: "arrow.clockwise", tint: .green)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1585,30 +1585,30 @@ struct SettingsView: View {
                     NavigationLink { BackupSettingsView() } label: {
                         MenuRow(title: "备份与恢复",
                                 subtitle: "导出 / 导入配置 JSON",
-                                systemImage: "externaldrive")
+                                systemImage: "externaldrive", tint: .orange)
                     }
                     .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    Divider().padding(.leading, 44)
                     NavigationLink { DataSettingsView() } label: {
                         MenuRow(title: "历史与通知权限",
                                 subtitle: "历史曲线 \(store.historyPointCount) 个点",
-                                systemImage: "chart.xyaxis.line")
+                                systemImage: "chart.xyaxis.line", tint: .cyan)
                     }
                     .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    Divider().padding(.leading, 44)
                     NavigationLink { NotifyChannelsView() } label: {
                         MenuRow(title: "通知渠道",
                                 subtitle: "告警转发 Webhook / Telegram / Bark",
-                                systemImage: "paperplane")
+                                systemImage: "paperplane", tint: .red)
                     }
                     .buttonStyle(.plain)
-                    Divider().padding(.leading, 48)
+                    Divider().padding(.leading, 44)
                     NavigationLink { WidgetSettingsView() } label: {
                         MenuRow(title: "小组件",
                                 subtitle: store.widgetServerIDs.isEmpty
                                     ? "显示当前站点总览"
                                     : "已选 \(store.widgetServerIDs.count)/8 台",
-                                systemImage: "rectangle.on.rectangle")
+                                systemImage: "rectangle.on.rectangle", tint: .pink)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1620,7 +1620,7 @@ struct SettingsView: View {
                     NavigationLink { AboutSettingsView() } label: {
                         MenuRow(title: "连接与 Agent 安装",
                                 subtitle: "连接方式与 Agent 安装",
-                                systemImage: "info.circle")
+                                systemImage: "info.circle", tint: .gray)
                     }
                     .buttonStyle(.plain)
                 }
