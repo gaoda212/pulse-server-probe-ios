@@ -467,4 +467,68 @@ final class PulseTests: XCTestCase {
                                            signatureAlgorithm: "rsa-sha2-512",
                                            signature: signature, message: message))
     }
+
+    func testParseTailscaleFromAgent() {
+        let json = #"""
+        {"online":true,"cpu":10,"tailscale":{
+          "self":{"hostname":"nanopi-r2s","dns_name":"nanopi-r2s.tail1234.ts.net.",
+                  "ips":["100.64.0.2","fd7a:115c:a1e0::2"],"os":"linux","online":true,
+                  "exit_node":false},
+          "peers":[
+            {"hostname":"apple-tv","dns_name":"apple-tv.tail1234.ts.net",
+             "ips":["100.64.0.3"],"os":"tvOS","online":true,"active":true,
+             "relay":"","cur_addr":"192.168.5.8:41641","rx_bytes":1048576,
+             "tx_bytes":2097152,"latency_ms":3.5,"exit_node":false},
+            {"hostname":"vps","dns_name":"vps.tail1234.ts.net","ips":["100.64.0.4"],
+             "os":"linux","online":true,"active":true,"relay":"hkg","cur_addr":"",
+             "rx_bytes":0,"tx_bytes":0,"latency_ms":42,"exit_node":true},
+            {"hostname":"old-mac","ips":["100.64.0.5"],"os":"macOS","online":false,
+             "last_seen":"2026-12-20T10:00:00Z"}
+          ]}}
+        """#
+        let m = MetricsParser.parse(data: Data(json.utf8), kind: .customJSON, host: "")
+        let ts = m.tailscale
+        XCTAssertNotNil(ts)
+        XCTAssertEqual(ts?.source, "agent")
+        XCTAssertEqual(ts?.totalCount, 4)
+        XCTAssertEqual(ts?.onlineCount, 3)
+        XCTAssertEqual(ts?.directCount, 1)
+        XCTAssertEqual(ts?.relayedCount, 1)
+        XCTAssertEqual(ts?.exitNodeCount, 1)
+        XCTAssertEqual(ts?.selfPeer?.hostname, "nanopi-r2s")
+        XCTAssertEqual(ts?.selfPeer?.dnsName, "nanopi-r2s.tail1234.ts.net")
+        XCTAssertEqual(ts?.peers.first?.connectionText, "直连")
+        XCTAssertEqual(ts?.peers.first?.rxBytes, 1048576)
+        XCTAssertEqual(ts?.peers[1].connectionText, "DERP · hkg")
+        XCTAssertNotNil(ts?.peers[2].lastSeen)
+        // 没有 tailscale 字段时为 nil，页面走 API 备选/引导，不编造
+        let plain = MetricsParser.parse(data: Data(#"{"cpu":1}"#.utf8),
+                                        kind: .customJSON, host: "")
+        XCTAssertNil(plain.tailscale)
+    }
+    func testParseTailscaleAPIDevices() {
+        let json = #"""
+        {"devices":[
+          {"hostname":"nanopi-r2s","name":"nanopi-r2s.tail1234.ts.net",
+           "addresses":["100.64.0.2"],"os":"linux","connectedToControl":true,
+           "advertisedRoutes":["0.0.0.0/0","::/0"],
+           "clientConnectivity":{"derp":"hkg",
+             "latency":{"hkg":{"latencyMs":38.5},"sin":{"latencyMs":61}}}},
+          {"hostname":"old-mac","name":"old-mac.tail1234.ts.net",
+           "addresses":["100.64.0.5"],"os":"macOS","connectedToControl":false,
+           "lastSeen":"2026-12-20T10:00:00Z"}
+        ]}
+        """#
+        let ts = TailscaleAPIClient.parseDevices(data: Data(json.utf8))
+        XCTAssertEqual(ts?.source, "api")
+        XCTAssertEqual(ts?.totalCount, 2)
+        XCTAssertEqual(ts?.onlineCount, 1)
+        XCTAssertEqual(ts?.peers.first?.preferredDERP, "hkg")
+        XCTAssertEqual(ts?.peers.first?.latencyMs, 38.5)
+        XCTAssertEqual(ts?.peers.first?.exitNode, true)
+        // API 没有直连/中继信息，不能冒充 DERP 中继
+        XCTAssertEqual(ts?.relayedCount, 0)
+        XCTAssertNotNil(ts?.peers[1].lastSeen)
+        XCTAssertNil(TailscaleAPIClient.parseDevices(data: Data("{}".utf8)))
+    }
 }
