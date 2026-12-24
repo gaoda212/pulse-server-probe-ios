@@ -603,15 +603,17 @@ struct PulsePillTabBar: View {
         let distance = abs(effectivePosition - CGFloat(index))
         let intensity = max(0, 1 - distance / 1.25)
         let focus = intensity * intensity
+        // opacity 要 Double，intensity 是 CGFloat，先明确转换避免歧义。
+        let crossfade: Double = Double(min(intensity * 1.4, 1))
         let selected = selection == tab
         return VStack(spacing: 2) {
             ZStack {
                 Image(systemName: tab.icon)
                     .foregroundStyle(Color.secondary)
-                    .opacity(1 - min(intensity * 1.4, 1))
+                    .opacity(1 - crossfade)
                 Image(systemName: tab.selectedIcon)
                     .foregroundStyle(NexusPalette.cyan)
-                    .opacity(min(intensity * 1.4, 1))
+                    .opacity(crossfade)
             }
             .font(.system(size: 20, weight: .semibold))
             .frame(height: 24)
@@ -622,11 +624,11 @@ struct PulsePillTabBar: View {
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(Color.secondary)
-                    .opacity(1 - min(intensity * 1.4, 1))
+                    .opacity(1 - crossfade)
                 Text(tab.rawValue)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(NexusPalette.cyan)
-                    .opacity(min(intensity * 1.4, 1))
+                    .opacity(crossfade)
             }
             .lineLimit(1)
             .scaleEffect(reduceMotion ? 1 : 1 + 0.08 * focus)
