@@ -53,6 +53,8 @@ struct HomeModel {
     var totalIn = 0.0
     var totalOut = 0.0
     var trafficTotal: Double?
+    var avgLatency: Double?
+    var alertCount = 0
     var expiringCount = 0
     var networkPoints: [NetworkPoint] = []
 
@@ -90,6 +92,20 @@ struct HomeModel {
         model.totalOut = online.compactMap(\.netOut).reduce(0, +)
         let traffic = online.compactMap(\.trafficTotal)
         model.trafficTotal = traffic.isEmpty ? nil : traffic.reduce(0, +)
+        model.avgLatency = avg(\.latencyMs)
+        // 告警数与告警页同口径（离线/阈值/流量，含本账期用量），只算本站。
+        model.alertCount = siteServers.filter { server in
+            guard let metrics = store.metrics[server.id] else { return false }
+            // 没设流量配额就不扫历史算用量，设备列表渲染不背这个成本。
+            let usageGB: Double? = server.trafficQuotaGB > 0
+                ? TrafficQuota.cycleUsage(
+                    currentTotal: metrics.trafficTotal,
+                    history: store.history[server.id] ?? [],
+                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
+                : nil
+            return !AlertEngine.messages(server: server, metrics: metrics,
+                                         trafficUsageGB: usageGB).isEmpty
+        }.count
         model.expiringCount = siteServers.filter {
             guard let days = $0.daysToExpiry else { return false }
             return days >= 0 && days <= $0.expiryRemindDays
@@ -129,7 +145,7 @@ struct HomeModel {
     }
 }
 
-// MARK: - 根视图：只看数据，底部药丸 服务器 / 总览 / 告警 / 设置（无运维入口）
+// MARK: - 根视图：家庭网络中控，底部药丸 总览 / Surge / AI / 设备 / 告警；设置在总览右上角
 
 struct ContentView: View {
     @EnvironmentObject var store: ServerStore
@@ -144,18 +160,28 @@ struct ContentView: View {
     @AppStorage("serverViewMode") private var viewModeRaw = ServerViewMode.card.rawValue
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
-    @State private var tab: PulseTab = .servers
+    @State private var tab: PulseTab = .overview
     @State private var keyboardVisible = false
+    /// Surge 中控状态（另一块新建 SurgeMCPStore / SurgeControlView / AIControlView）：
+    /// 同一份注入 Surge 页、AI 页，总览顶部也读它的 status。
+    @StateObject private var surgeStore = SurgeMCPStore()
 
     var viewMode: ServerViewMode { ServerViewMode(rawValue: viewModeRaw) ?? .card }
     var sort: ServerSort { ServerSort(rawValue: sortRaw) ?? .name }
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { serverList }.tag(PulseTab.servers)
             NavigationStack { overview }.tag(PulseTab.overview)
+            NavigationStack { SurgeControlView(store: surgeStore) }
+                .environmentObject(store)
+                .environmentObject(surgeStore)
+                .tag(PulseTab.surge)
+            NavigationStack { AIControlView() }
+                .environmentObject(store)
+                .environmentObject(surgeStore)
+                .tag(PulseTab.ai)
+            NavigationStack { serverList }.tag(PulseTab.devices)
             NavigationStack { AlertsView() }.tag(PulseTab.alerts)
-            NavigationStack { SettingsView() }.tag(PulseTab.settings)
         }
         // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
         .toolbar(.hidden, for: .tabBar)
@@ -188,16 +214,21 @@ struct ContentView: View {
         }
         .tint((PulseTheme(rawValue: themeRaw) ?? .emerald).color)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
-        .task { await store.refresh() }
+        .task {
+            await store.refresh()
+            if surgeStore.isConfigured, surgeStore.status == nil {
+                await surgeStore.refresh()
+            }
+        }
     }
 
     func newServer() -> ServerNode {
-        var server = ServerNode(name: "新服务器")
+        var server = ServerNode(name: "新设备")
         server.siteID = store.currentSite?.id
         return server
     }
 
-    // MARK: 服务器列表
+    // MARK: 设备列表（原服务器列表，数据展示不变）
 
     var serverList: some View {
         // 派生数据整页只算一次；搜索已防抖、列表分页截断，滑动只画可见行。
@@ -222,8 +253,8 @@ struct ContentView: View {
             .padding(.vertical, PulseLayout.cardSpacing)
         }
         .pulsePage()
-        .navigationTitle("服务器")
-        .searchable(text: $query, prompt: "搜索服务器")
+        .navigationTitle("设备")
+        .searchable(text: $query, prompt: "搜索设备")
         .task(id: query) {
             // 搜索防抖 250ms：逐字输入不再逐字全表过滤排序。
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -253,10 +284,10 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("视图与排序")
-                PulseIconButton(systemImage: "plus", label: "添加服务器") { adding = true }
+                PulseIconButton(systemImage: "plus", label: "添加设备") { adding = true }
             }
         }
-        .confirmationDialog("删除这台服务器？", isPresented: Binding(
+        .confirmationDialog("删除这台设备？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), titleVisibility: .visible) {
             Button("删除 \(deleting?.name ?? "")", role: .destructive) {
@@ -286,6 +317,7 @@ struct ContentView: View {
                                    groupFilter: "全部", sort: sort)
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
+                homeNetworkCard(model)
                 summary(model)
                 VStack(spacing: 0) {
                     NavigationLink { TrafficView() } label: {
@@ -309,6 +341,17 @@ struct ContentView: View {
                     Task { await store.refresh() }
                 }
             }
+            // 设置不再占 Tab，入口固定在总览右上角。
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { SettingsView() } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: PulseLayout.iconButtonSize,
+                               height: PulseLayout.iconButtonSize)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("设置")
+            }
         }
         .refreshable { await store.refresh() }
     }
@@ -318,13 +361,13 @@ struct ContentView: View {
         if store.siteServers.isEmpty {
             EmptyStateCard(
                 systemImage: "server.rack",
-                title: "本站还没有服务器",
+                title: "本站还没有设备",
                 message: "只用自己的连接：自建 Agent、HTTP 探活、TCP 探活。",
-                actionTitle: "添加服务器") { adding = true }
+                actionTitle: "添加设备") { adding = true }
         } else if model.list.isEmpty {
             EmptyStateCard(
                 systemImage: "magnifyingglass",
-                title: debouncedQuery.isEmpty ? "「\(groupFilter)」分组里没有服务器"
+                title: debouncedQuery.isEmpty ? "「\(groupFilter)」分组里没有设备"
                     : "没搜到「\(debouncedQuery)」",
                 message: "可按名称、主机、分组、地区、标签、URL、类型搜，多个词用空格分开。",
                 actionTitle: "清除筛选") { query = ""; debouncedQuery = ""; groupFilter = "全部" }
@@ -373,7 +416,7 @@ struct ContentView: View {
 
     var tableHeader: some View {
         HStack(spacing: 8) {
-            Text("服务器").frame(maxWidth: .infinity, alignment: .leading)
+            Text("设备").frame(maxWidth: .infinity, alignment: .leading)
             Text("CPU").frame(width: 48)
             Text("内存").frame(width: 48)
             Text("下行").frame(width: 86)
@@ -423,18 +466,85 @@ struct ContentView: View {
 
     @ViewBuilder
     func serverMenu(_ server: ServerNode) -> some View {
-        Button("编辑服务器") { editing = server }
-        Button("复制服务器") { store.duplicateServer(server) }
-        Button("删除服务器", role: .destructive) { deleting = server }
+        Button("编辑设备") { editing = server }
+        Button("复制设备") { store.duplicateServer(server) }
+        Button("删除设备", role: .destructive) { deleting = server }
     }
 
-    /// NeoServer 式总览：所有服务器 + 站点切换 + 三环 + Network/I/O 曲线。
+    /// 家庭网络一屏卡：设备在线 / 总流量 / 平均延迟 / 告警数 + Surge 状态一行。
+    /// Surge 状态读 SurgeMCPStore.status: SurgeStatus?（nil = 未配置/未连接），
+    /// 拼成一行大白话（配置名 · 模式 · 已运行时长），点行进 Surge 页。
+    func homeNetworkCard(_ model: HomeModel) -> some View {
+        let surgeStatus: String = {
+            guard let status = surgeStore.status else {
+                // 已填 Key 但还没拉到状态（或拉失败）：如实说，不装已连接。
+                return surgeStore.isConfigured
+                    ? (surgeStore.lastError ?? "已配置，正在连接…") : ""
+            }
+            var parts: [String] = []
+            if let profile = status.profile, !profile.isEmpty { parts.append(profile) }
+            if let mode = status.outboundMode?.title ?? status.mode, !mode.isEmpty {
+                parts.append("\(mode)模式")
+            }
+            if let uptime = status.uptimeText { parts.append("已运行 \(uptime)") }
+            return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
+        }()
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("家庭网络").font(.headline)
+                Spacer()
+                Text(store.refreshing ? "刷新中…"
+                     : store.siteServers.isEmpty ? "还没添加设备"
+                     : "本站 \(store.siteServers.count) 台设备")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if store.siteServers.isEmpty {
+                Text("还没有设备数据。去「设备」页添加家里的服务器/NAS，或先去「Surge」页连接网关，这里就会显示在线数、流量和延迟。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    StatTile(title: "设备在线",
+                             value: "\(model.onlineCount)/\(store.siteServers.count)").equatable()
+                    StatTile(title: "总流量", value: bytes(model.trafficTotal)).equatable()
+                    StatTile(title: "平均延迟",
+                             value: model.avgLatency.map { "\(Int($0.rounded())) ms" } ?? "—").equatable()
+                    StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
+                }
+            }
+            Divider()
+            Button { tab = .surge } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "bolt.shield.fill")
+                        .foregroundStyle(surgeStatus.isEmpty ? Color.secondary : Color.accentColor)
+                        .frame(width: 36, height: 36)
+                        .background((surgeStatus.isEmpty ? Color.secondary : Color.accentColor).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Surge").foregroundStyle(.primary)
+                        Text(surgeStatus.isEmpty ? "未连接，点这里去 Surge 页连接" : surgeStatus)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold()).foregroundStyle(.tertiary)
+                }
+                .frame(minHeight: PulseLayout.menuRowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(surgeStatus.isEmpty ? "Surge 未连接，去连接" : "Surge \(surgeStatus)")
+        }
+        .padding(PulseLayout.cardPadding)
+        .plainCard()
+    }
+
+    /// NeoServer 式总览：所有设备 + 站点切换 + 三环 + Network/I/O 曲线。
     /// 这是本页唯一的玻璃功能层。
     func summary(_ model: HomeModel) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("所有服务器").font(.title3.bold())
+                    Text("所有设备").font(.title3.bold())
                     Text(store.refreshing ? "刷新中…"
                          : "\(model.onlineCount)/\(store.siteServers.count) 在线 · 每 \(Int(max(store.intervalSec, 3))) 秒刷新"
                            + (store.lastRefreshAt.map {
@@ -677,7 +787,7 @@ struct DetailView: View {
         .navigationTitle(live.name)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                PulseIconButton(systemImage: "pencil", label: "编辑服务器") { editing = true }
+                PulseIconButton(systemImage: "pencil", label: "编辑设备") { editing = true }
             }
         }
         .fullScreenCover(isPresented: $editing) {
@@ -877,7 +987,7 @@ struct DetailView: View {
     }
 }
 
-// MARK: - 添加 / 编辑服务器（全屏 cover，标题与入口一致）
+// MARK: - 添加 / 编辑设备（全屏 cover，标题与入口一致）
 
 struct EditView: View {
     @Environment(\.dismiss) var dismiss
@@ -1001,7 +1111,7 @@ struct EditView: View {
                 }
             }
             .pulsePage()
-            .navigationTitle(isNew ? "添加服务器" : "编辑服务器")
+            .navigationTitle(isNew ? "添加设备" : "编辑设备")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1011,7 +1121,7 @@ struct EditView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button(isNew ? "添加服务器" : "保存") {
+                Button(isNew ? "添加设备" : "保存") {
                     server.expiryDate = hasExpiry ? expiry : nil
                     save(server)
                     dismiss()
@@ -1066,6 +1176,7 @@ struct AlertsView: View {
                 issuesSection(items: issues)
                 expirySection(servers: expiring)
                 thresholdSection
+                notifySection
                 footnote
             }
             .padding(.horizontal, PulseLayout.page)
@@ -1080,8 +1191,8 @@ struct AlertsView: View {
         SectionHeader(title: "当前问题",
                       trailing: items.isEmpty ? nil : "\(items.count) 台")
         if store.servers.isEmpty {
-            EmptyStateCard(systemImage: "server.rack", title: "还没有服务器",
-                           message: "先去「服务器」页添加服务器。")
+            EmptyStateCard(systemImage: "server.rack", title: "还没有设备",
+                           message: "先去「设备」页添加设备。")
         } else if items.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -1142,8 +1253,25 @@ struct AlertsView: View {
         .plainCard()
     }
 
+    /// 通知渠道入口：离线/阈值告警同步转发 Webhook / Telegram / Bark
+    /// （配置页 NotifyChannelsView 在 OpsView，设置里也有同一入口）。
+    @ViewBuilder
+    private var notifySection: some View {
+        SectionHeader(title: "通知渠道")
+        VStack(spacing: 0) {
+            NavigationLink { NotifyChannelsView() } label: {
+                MenuRow(title: "通知渠道",
+                        subtitle: "告警转发 Webhook / Telegram / Bark",
+                        systemImage: "paperplane")
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
+    }
+
     private var footnote: some View {
-        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在「设置 → 刷新与后台」里可改次数。")
+        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在总览右上角「设置 → 刷新与后台」里可改次数。")
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1261,9 +1389,6 @@ struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
-    @State private var tab: PulseTab = .servers
-    @State private var keyboardVisible = false
-    @Namespace private var pillNamespace
 
     var body: some View {
         ScrollView {
@@ -1412,9 +1537,6 @@ struct SitesSettingsView: View {
 struct AppearanceSettingsView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.emerald.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
-    @State private var tab: PulseTab = .servers
-    @State private var keyboardVisible = false
-    @Namespace private var pillNamespace
 
     var body: some View {
         Form {
@@ -1497,7 +1619,7 @@ struct BackupSettingsView: View {
                           systemImage: "doc.on.doc")
                 }
                 .frame(minHeight: PulseLayout.iconButtonSize)
-                Text("备份含站点与服务器的 Token，别发给别人。")
+                Text("Token 只存钥匙串，备份里不含 Token；恢复后需重新填 Token（旧版备份里的 Token 导入时会自动迁入钥匙串）。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("导入") {
@@ -1599,7 +1721,7 @@ struct WidgetSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Text("长按桌面添加 Pulse 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
+                Text("长按桌面添加 Nexus 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
                     .font(.footnote)
             }
             Section("显示的服务器") {
@@ -1654,7 +1776,7 @@ struct AboutSettingsView: View {
                 .plainCard()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("版本").font(.headline)
-                    Text("Pulse \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")（\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")）")
+                    Text("Nexus \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")（\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")）")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(PulseLayout.cardPadding)

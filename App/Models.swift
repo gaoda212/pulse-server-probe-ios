@@ -13,11 +13,16 @@ enum ProbeKind: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 一个站点 = 一组服务器，可多站点切换。
+/// Token 只存 Keychain（KeychainHelper，key = "site-<id>"）：内存里保留一份
+/// 供 ProbeClient/编辑页直接用，编码进 JSON 时不写明文；旧 JSON 里的明文
+/// token 解码时立即迁移进 Keychain，下次保存编码即清掉明文。
 struct Site: Identifiable, Codable, Equatable {
     var id = UUID()
     var name = "默认站点"
     var baseURL = ""
     var token = ""
+
+    var tokenKeychainKey: String { "site-\(id.uuidString)" }
 
     enum CodingKeys: String, CodingKey { case id, name, baseURL, token }
     init() {}
@@ -29,7 +34,20 @@ struct Site: Identifiable, Codable, Equatable {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "默认站点"
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
-        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        // 旧版明文 token：迁移进 Keychain；新版 JSON 无 token，从 Keychain 读回。
+        if let legacy = try c.decodeIfPresent(String.self, forKey: .token), !legacy.isEmpty {
+            token = legacy
+            KeychainHelper.save(legacy, key: tokenKeychainKey)
+        } else {
+            token = KeychainHelper.load(key: tokenKeychainKey) ?? ""
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(baseURL, forKey: .baseURL)
+        // token 不编码：只存 Keychain，JSON/备份里不留明文。
     }
 }
 
@@ -40,7 +58,10 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var host = ""
     var kind: ProbeKind = .customJSON
     var url = ""
+    /// 只存 Keychain（key = "server-<id>"），内存保留一份供 ProbeClient/编辑页用；
+    /// 编码不写明文，旧 JSON 明文解码时迁移（同 Site）。
     var token = ""
+    var tokenKeychainKey: String { "server-\(id.uuidString)" }
     var port = 22
     var group = "默认"
     var region = ""          // 地区，如 JP / US / 香港
@@ -100,7 +121,12 @@ struct ServerNode: Identifiable, Codable, Equatable {
         host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
         kind = try c.decodeIfPresent(ProbeKind.self, forKey: .kind) ?? .customJSON
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        if let legacy = try c.decodeIfPresent(String.self, forKey: .token), !legacy.isEmpty {
+            token = legacy
+            KeychainHelper.save(legacy, key: tokenKeychainKey)
+        } else {
+            token = KeychainHelper.load(key: tokenKeychainKey) ?? ""
+        }
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
         group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认"
         cpuAlert = try c.decodeIfPresent(Double.self, forKey: .cpuAlert) ?? 90
@@ -122,6 +148,37 @@ struct ServerNode: Identifiable, Codable, Equatable {
         price = try c.decodeIfPresent(Double.self, forKey: .price) ?? 0
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
         billingCycleDays = try c.decodeIfPresent(Int.self, forKey: .billingCycleDays) ?? 30
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(siteID, forKey: .siteID)
+        try c.encode(name, forKey: .name)
+        try c.encode(host, forKey: .host)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(url, forKey: .url)
+        // token 不编码：只存 Keychain，JSON/备份里不留明文。
+        try c.encode(port, forKey: .port)
+        try c.encode(group, forKey: .group)
+        try c.encode(cpuAlert, forKey: .cpuAlert)
+        try c.encode(memAlert, forKey: .memAlert)
+        try c.encode(diskAlert, forKey: .diskAlert)
+        try c.encode(alertsEnabled, forKey: .alertsEnabled)
+        try c.encode(sshUser, forKey: .sshUser)
+        try c.encode(sshPort, forKey: .sshPort)
+        try c.encode(sshAuthMethod, forKey: .sshAuthMethod)
+        try c.encodeIfPresent(expiryDate, forKey: .expiryDate)
+        try c.encode(expiryRemindDays, forKey: .expiryRemindDays)
+        try c.encode(trafficQuotaGB, forKey: .trafficQuotaGB)
+        try c.encode(trafficResetDay, forKey: .trafficResetDay)
+        try c.encode(region, forKey: .region)
+        try c.encode(tags, forKey: .tags)
+        try c.encode(price, forKey: .price)
+        try c.encode(currency, forKey: .currency)
+        try c.encode(billingCycleDays, forKey: .billingCycleDays)
+        try c.encode(latencyAlertMs, forKey: .latencyAlertMs)
+        try c.encode(loadAlert, forKey: .loadAlert)
+        try c.encode(swapAlert, forKey: .swapAlert)
     }
 }
 

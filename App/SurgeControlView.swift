@@ -1,0 +1,715 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Surge 控制页（家庭网络中控）
+//
+// 入口：SurgeControlView(store: SurgeMCPStore)，由根视图持有 store 并传入
+// （本页不自建 store，Tab 切换回来状态不丢）。navigationTitle 为「Surge 控制」，
+// 一级入口标题须与此逐字一致。
+//
+// 对接：SurgeMCPStore / SurgeStatus / SurgePolicyGroup / SurgePolicyOption /
+// SurgeRequest / SurgeOutboundMode 见 SurgeModels.swift 与 SurgeMCPClient.swift。
+// 连接设置走 store.config.endpoint + store.setEndpoint / store.setKey
+// （Key 进钥匙串 "surgeMCPKey"，本页不读明文、不回显）。
+//
+// 样式遵守 DesignSystem：英雄状态卡 heroGlass、成排列表 plainCard、
+// 主/次按钮 PulsePrimary/SecondaryButtonStyle、间距只用 PulseLayout。
+// 编辑配置走全屏 cover，不用半屏 sheet。所有改动类操作（切模式、
+// 选节点、清 DNS）先确认再执行。
+
+private extension SurgeOutboundMode {
+    var explanation: String {
+        switch self {
+        case .rule: return "按配置里的规则分流，该走代理的走代理、该直连的直连。"
+        case .global: return "所有流量都走当前选中的代理节点，规则不再生效。"
+        case .direct: return "所有流量都不走代理，直接连接。"
+        }
+    }
+
+    /// 兼容 status.mode 的各种回显写法（rule / global / proxy /
+    /// global-proxy / direct / Rule / Global Proxy …），认不出按规则显示。
+    static func fromStatus(_ raw: String?) -> SurgeOutboundMode {
+        let value = (raw ?? "").lowercased()
+        if value.contains("direct") { return .direct }
+        if value.contains("global") || value.contains("proxy") { return .global }
+        return .rule
+    }
+}
+
+private struct PendingPolicySelection {
+    let group: String
+    let policy: String
+}
+
+struct SurgeControlView: View {
+    @ObservedObject private var store: SurgeMCPStore
+
+    @State private var editingConfig = false
+    @State private var didInitialLoad = false
+    @State private var expandedGroups: Set<String> = []
+    @State private var testingGroups: Set<String> = []
+    @State private var failedOnly = true
+    @State private var pendingMode: SurgeOutboundMode?
+    @State private var pendingSelection: PendingPolicySelection?
+    @State private var confirmingFlushDNS = false
+
+    init(store: SurgeMCPStore) {
+        self.store = store
+    }
+
+    private var currentMode: SurgeOutboundMode {
+        SurgeOutboundMode.fromStatus(store.status?.mode)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: PulseLayout.cardSpacing) {
+                if let error = store.lastError, !error.isEmpty, store.isConfigured {
+                    errorBanner(error)
+                }
+                if store.isConfigured {
+                    statusCard
+                    modeCard
+                    toolsRow
+                    groupsSection
+                    requestsSection
+                } else {
+                    unconfiguredCard
+                }
+            }
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, PulseLayout.cardSpacing)
+            // 底部悬浮药丸占位，避免最后一张卡被药丸盖住。
+            .padding(.bottom, 72)
+        }
+        .pulsePage()
+        .navigationTitle("Surge 控制")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
+                    Task { await reloadAll() }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                PulseIconButton(systemImage: "gearshape", label: "Surge 连接设置") {
+                    editingConfig = true
+                }
+            }
+        }
+        .refreshable { await reloadAll() }
+        .task {
+            guard !didInitialLoad else { return }
+            didInitialLoad = true
+            if store.isConfigured { await reloadAll() }
+        }
+        .fullScreenCover(isPresented: $editingConfig) {
+            SurgeMCPConfigEditView(
+                endpoint: store.config.endpoint,
+                hasSavedKey: store.isConfigured
+            ) { endpoint, newKey in
+                store.setEndpoint(endpoint)
+                if let newKey {
+                    // setKey 保存后会自动 refresh；再补拉一次请求列表。
+                    store.setKey(newKey)
+                    Task { await store.loadRequests(failedOnly: failedOnly) }
+                } else {
+                    Task { await reloadAll() }
+                }
+            }
+        }
+        .confirmationDialog(
+            "切换到\(pendingMode?.title ?? "")模式？",
+            isPresented: Binding(
+                get: { pendingMode != nil },
+                set: { if !$0 { pendingMode = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("切换到\(pendingMode?.title ?? "")模式") {
+                if let mode = pendingMode {
+                    Task { await store.setMode(mode) }
+                }
+                pendingMode = nil
+            }
+            Button("取消", role: .cancel) { pendingMode = nil }
+        } message: {
+            Text(pendingMode?.explanation ?? "")
+        }
+        .confirmationDialog(
+            "切换节点？",
+            isPresented: Binding(
+                get: { pendingSelection != nil },
+                set: { if !$0 { pendingSelection = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("切换") {
+                if let pending = pendingSelection {
+                    Task {
+                        await store.selectPolicy(group: pending.group,
+                                                 policy: pending.policy)
+                    }
+                }
+                pendingSelection = nil
+            }
+            Button("取消", role: .cancel) { pendingSelection = nil }
+        } message: {
+            Text("「\(pendingSelection?.group ?? "")」将改走「\(pendingSelection?.policy ?? "")」，"
+                 + "已建立的连接不会立刻断开，新连接走新节点。")
+        }
+        .confirmationDialog(
+            "清除 DNS 缓存？",
+            isPresented: $confirmingFlushDNS,
+            titleVisibility: .visible
+        ) {
+            Button("清除") {
+                Task { await store.flushDNS() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清掉 Surge 记住的域名解析结果，下次访问会重新解析。"
+                 + "改了 DNS 或节点后域名还指向旧地址时用。")
+        }
+    }
+
+    private func reloadAll() async {
+        await store.refresh()
+        if store.isConfigured {
+            await store.loadRequests(failedOnly: failedOnly)
+        }
+    }
+
+    // MARK: 错误横幅（大白话 + 重试；未配置时只显示引导卡，不叠横幅）
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(.system(size: 17, weight: .semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("连不上 Surge").font(.subheadline.bold())
+                Text(message).font(.caption).foregroundStyle(.secondary)
+                Text("先确认 Surge 正在运行、手机和它在同一个网络里，"
+                     + "再检查右上角设置里的地址和 Key。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("重试") { Task { await reloadAll() } }
+                .font(.subheadline.bold())
+                .frame(minWidth: PulseLayout.iconButtonSize,
+                       minHeight: PulseLayout.iconButtonSize)
+                .disabled(store.isLoading)
+        }
+        .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
+        .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+            .stroke(Color.orange.opacity(0.35), lineWidth: 1))
+    }
+
+    // MARK: 未配置引导
+
+    private var unconfiguredCard: some View {
+        EmptyStateCard(
+            systemImage: "antenna.radiowaves.left.and.right",
+            title: "还没连接 Surge",
+            message: "填上 Surge 的 MCP 地址和 Key，就能在这里看状态、"
+                + "切模式、换节点。Key 只存在手机钥匙串里，不会显示出来。",
+            actionTitle: "填写连接信息"
+        ) { editingConfig = true }
+    }
+
+    // MARK: 顶部状态卡（本页唯一玻璃功能层）
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(statusTitle).font(.title3.bold()).lineLimit(1)
+                    Text(statusSubtitle)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if store.isLoading {
+                    ProgressView()
+                        .frame(width: PulseLayout.iconButtonSize,
+                               height: PulseLayout.iconButtonSize)
+                        .accessibilityLabel("正在刷新")
+                } else {
+                    StatusPill(online: store.status != nil).equatable()
+                }
+            }
+            HStack(spacing: 8) {
+                StatTile(title: "模式", value: currentMode.title).equatable()
+                StatTile(title: "配置", value: display(store.status?.profile)).equatable()
+                StatTile(title: "版本", value: display(store.status?.version)).equatable()
+                StatTile(title: "已运行",
+                         value: store.status?.uptimeText ?? "—").equatable()
+            }
+            if !enabledFeatures.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("已开启功能").font(.caption).foregroundStyle(.secondary)
+                    Text(enabledFeatures.joined(separator: " · "))
+                        .font(.subheadline).lineLimit(3)
+                }
+            }
+        }
+        .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .heroGlass()
+    }
+
+    private var enabledFeatures: [String] {
+        (store.status?.features ?? [:])
+            .filter { $0.value }
+            .map(\.key)
+            .sorted()
+    }
+
+    private var statusTitle: String {
+        if let name = store.status?.deviceName, !name.isEmpty { return name }
+        return "Surge"
+    }
+
+    private var statusSubtitle: String {
+        guard let status = store.status else {
+            return store.isLoading ? "正在连接…" : "还没有拿到状态，下拉刷新试试"
+        }
+        var parts: [String] = []
+        if let profile = status.profile, !profile.isEmpty {
+            parts.append("配置 \(profile)")
+        }
+        if let version = status.version, !version.isEmpty {
+            parts.append("Surge \(version)")
+        }
+        return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
+    }
+
+    private func display(_ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "—" }
+        return value
+    }
+
+    // MARK: 出站模式
+
+    private var modeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "出站模式", trailing: "当前：\(currentMode.title)")
+            Picker("出站模式", selection: Binding(
+                get: { currentMode },
+                set: { newMode in
+                    // 分段控件只负责提出切换，确认后才真正执行；
+                    // 取消时 get 仍是当前模式，控件自动弹回。
+                    if newMode != currentMode { pendingMode = newMode }
+                }
+            )) {
+                ForEach(SurgeOutboundMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(minHeight: PulseLayout.iconButtonSize)
+            .disabled(store.isLoading || store.status == nil)
+            Text(currentMode.explanation)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+    }
+
+    // MARK: 工具行
+
+    private var toolsRow: some View {
+        HStack(spacing: PulseLayout.cardSpacing) {
+            Button {
+                Task { await reloadAll() }
+            } label: {
+                Label(store.isLoading ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(PulseSecondaryButtonStyle())
+            .disabled(store.isLoading)
+
+            Button {
+                confirmingFlushDNS = true
+            } label: {
+                Label("清 DNS 缓存", systemImage: "trash")
+            }
+            .buttonStyle(PulseSecondaryButtonStyle())
+            .disabled(store.isLoading)
+        }
+    }
+
+    // MARK: 策略组
+
+    @ViewBuilder
+    private var groupsSection: some View {
+        SectionHeader(title: "策略组",
+                      trailing: store.groups.isEmpty ? nil : "\(store.groups.count) 组")
+        if store.groups.isEmpty {
+            Text(store.isLoading ? "正在读取策略组…" : "没有读到策略组，下拉刷新试试。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
+        } else {
+            ForEach(store.groups) { group in
+                groupCard(group)
+            }
+        }
+    }
+
+    private func groupCard(_ group: SurgePolicyGroup) -> some View {
+        let expanded = expandedGroups.contains(group.name)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if expanded {
+                        expandedGroups.remove(group.name)
+                    } else {
+                        expandedGroups.insert(group.name)
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 36, height: 36)
+                        .background(Color.accentColor.opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.name).font(.body).lineLimit(1)
+                        Text(groupSubtitle(group))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(display(group.selected))
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.bold()).foregroundStyle(.tertiary)
+                }
+                .frame(minHeight: PulseLayout.menuRowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(group.name)，当前走 \(group.selected ?? "未选")")
+            .accessibilityHint(expanded ? "收起节点列表" : "展开选择节点")
+
+            if expanded {
+                Divider()
+                ForEach(group.options) { option in
+                    optionRow(group: group, option: option)
+                }
+                Button {
+                    testGroup(group)
+                } label: {
+                    Label(testingGroups.contains(group.name) ? "测速中…" : "测速这一组",
+                          systemImage: "speedometer")
+                }
+                .buttonStyle(PulseSecondaryButtonStyle())
+                .disabled(store.isLoading || testingGroups.contains(group.name)
+                          || testableNames(group).isEmpty)
+                .padding(.vertical, 8)
+            }
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+    }
+
+    private func groupSubtitle(_ group: SurgePolicyGroup) -> String {
+        var parts: [String] = []
+        if let type = group.type, !type.isEmpty { parts.append(type) }
+        parts.append("\(group.options.count) 个选项")
+        return parts.joined(separator: " · ")
+    }
+
+    private func testableNames(_ group: SurgePolicyGroup) -> [String] {
+        group.options.filter { !$0.isGroup && $0.enabled }.map(\.name)
+    }
+
+    private func testGroup(_ group: SurgePolicyGroup) {
+        let names = testableNames(group)
+        guard !names.isEmpty else { return }
+        testingGroups.insert(group.name)
+        Task {
+            await store.testPolicies(names: names)
+            testingGroups.remove(group.name)
+        }
+    }
+
+    private func optionRow(group: SurgePolicyGroup,
+                           option: SurgePolicyOption) -> some View {
+        let isSelected = option.name == group.selected
+        let result = store.testResults[option.name]
+        return Button {
+            guard option.enabled, !isSelected else { return }
+            pendingSelection = PendingPolicySelection(group: group.name,
+                                                      policy: option.name)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: option.isGroup
+                      ? "folder" : (isSelected ? "checkmark.circle.fill" : "circle"))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.name)
+                        .font(isSelected ? .body.bold() : .body)
+                        .lineLimit(1)
+                    if let detail = option.typeDescription, !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let result {
+                    Text(resultText(result))
+                        .font(.caption.bold())
+                        .foregroundStyle(result.isReachable ? Color.green : Color.red)
+                        .monospacedDigit()
+                }
+                if isSelected {
+                    Text("当前").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                } else if !option.enabled {
+                    Text("已停用").font(.caption).foregroundStyle(.secondary)
+                } else if option.isGroup {
+                    Text("策略组").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: PulseLayout.iconButtonSize)
+            .contentShape(Rectangle())
+            .opacity(option.enabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .disabled(!option.enabled || isSelected || store.isLoading)
+        .accessibilityLabel(option.name + (isSelected ? "，当前选中" : ""))
+        .accessibilityHint(isSelected ? "" : "切换到这个节点")
+    }
+
+    private func resultText(_ result: SurgePolicyTestResult) -> String {
+        if let latency = result.latencyMs {
+            return "\(Int(latency.rounded())) ms"
+        }
+        return result.isReachable ? "已测通" : "不通"
+    }
+
+    // MARK: 最近请求
+
+    @ViewBuilder
+    private var requestsSection: some View {
+        SectionHeader(title: "最近请求",
+                      trailing: store.requests.isEmpty
+                          ? nil : "\(store.requests.count) 条")
+        HStack(spacing: 8) {
+            PulseChip(title: "仅失败", selected: failedOnly) {
+                setFailedOnly(true)
+            }
+            PulseChip(title: "全部", selected: !failedOnly) {
+                setFailedOnly(false)
+            }
+            Spacer()
+            if store.isLoading {
+                ProgressView().accessibilityLabel("正在加载请求")
+            }
+        }
+        if store.requests.isEmpty {
+            Text(emptyRequestsText)
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .padding(.vertical, 8)
+                .plainCard()
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(store.requests.prefix(50).enumerated()),
+                        id: \.offset) { index, request in
+                    if index > 0 { Divider() }
+                    requestRow(request)
+                }
+                if store.requests.count > 50 {
+                    Divider()
+                    Text("只显示最近 50 条（共 \(store.requests.count) 条）")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize)
+                }
+            }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
+        }
+    }
+
+    private var emptyRequestsText: String {
+        if store.isLoading { return "正在读取最近请求…" }
+        return failedOnly
+            ? "最近没有失败的请求，网络看起来正常。"
+            : "最近没有请求记录，下拉刷新试试。"
+    }
+
+    private func setFailedOnly(_ value: Bool) {
+        guard failedOnly != value else { return }
+        failedOnly = value
+        Task { await store.loadRequests(failedOnly: value) }
+    }
+
+    /// REJECT 类是规则主动拦截（去广告等），属正常，不按故障标红。
+    private func isRejected(_ request: SurgeRequest) -> Bool {
+        (request.policyName ?? "").localizedCaseInsensitiveContains("REJECT")
+            || (request.rule ?? "").localizedCaseInsensitiveContains("REJECT")
+    }
+
+    private func requestRow(_ request: SurgeRequest) -> some View {
+        let rejected = isRejected(request)
+        let failed = request.failed && !rejected
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: rejected
+                  ? "hand.raised.fill"
+                  : (failed ? "xmark.circle.fill" : "checkmark.circle.fill"))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(rejected ? Color.orange
+                                 : (failed ? Color.red : Color.green))
+                .frame(width: 24)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(request.remoteHost.isEmpty ? "（未知域名）" : request.remoteHost)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(failed ? Color.red : Color.primary)
+                    .lineLimit(1)
+                Text(requestDetail(request, rejected: rejected, failed: failed))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("↓ \(bytes(Double(request.inBytes)))")
+                Text("↑ \(bytes(Double(request.outBytes)))")
+            }
+            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: PulseLayout.menuRowHeight)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func requestDetail(_ request: SurgeRequest,
+                               rejected: Bool, failed: Bool) -> String {
+        var parts: [String] = []
+        if rejected {
+            parts.append("已被规则拦截（正常，如去广告）")
+        } else if failed {
+            parts.append("连接失败")
+        }
+        if let method = request.method, !method.isEmpty { parts.append(method) }
+        if let policy = request.policyName, !policy.isEmpty {
+            parts.append("走 \(policy)")
+        }
+        if let rule = request.rule, !rule.isEmpty { parts.append("规则 \(rule)") }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 连接设置（全屏编辑；Key 密码框、存钥匙串、不回显明文）
+
+private struct SurgeMCPConfigEditView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var endpoint: String
+    @State private var keyInput = ""
+    private let hasSavedKey: Bool
+    /// newKey 为 nil 表示留空不改已存的 Key。
+    private let save: (String, String?) -> Void
+
+    init(endpoint: String, hasSavedKey: Bool,
+         save: @escaping (String, String?) -> Void) {
+        _endpoint = State(initialValue: endpoint)
+        self.hasSavedKey = hasSavedKey
+        self.save = save
+    }
+
+    private var trimmedEndpoint: String {
+        endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var endpointIssue: String? {
+        if trimmedEndpoint.isEmpty { return "地址还没填。" }
+        guard let url = URL(string: trimmedEndpoint),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else {
+            return "地址看起来不对，要以 http:// 或 https:// 开头，"
+                + "例如 https://主机名:端口/v1/mcp。"
+        }
+        return nil
+    }
+
+    private var keyIssue: String? {
+        let trimmed = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && !hasSavedKey {
+            return "Key 还没填。Key 在 Surge 的 MCP 设置里查看。"
+        }
+        return nil
+    }
+
+    private var canSave: Bool { endpointIssue == nil && keyIssue == nil }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("MCP 地址", text: $endpoint,
+                              prompt: Text("https://主机名:端口/v1/mcp"))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .frame(minHeight: PulseLayout.iconButtonSize)
+                    SecureField(hasSavedKey ? "Key（已保存，留空不改）" : "Key",
+                                text: $keyInput)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .frame(minHeight: PulseLayout.iconButtonSize)
+                } header: {
+                    Text("Surge 连接")
+                } footer: {
+                    Text("地址是 Surge MCP 服务的完整地址；Key 只存在手机钥匙串里，"
+                         + "不会显示出来，也不会跟配置一起导出。")
+                }
+                if let issue = endpointIssue ?? keyIssue {
+                    Section {
+                        Label(issue, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange).font(.footnote)
+                    }
+                }
+            }
+            .pulsePage()
+            .navigationTitle("Surge 连接设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .frame(minWidth: PulseLayout.iconButtonSize,
+                               minHeight: PulseLayout.iconButtonSize)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button("保存并连接") {
+                    let trimmedKey = keyInput
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    save(trimmedEndpoint, trimmedKey.isEmpty ? nil : trimmedKey)
+                    dismiss()
+                }
+                .buttonStyle(PulsePrimaryButtonStyle())
+                .disabled(!canSave)
+                .padding(.horizontal, PulseLayout.page)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+            }
+        }
+    }
+}

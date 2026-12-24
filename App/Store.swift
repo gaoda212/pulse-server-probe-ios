@@ -27,6 +27,12 @@ import WidgetKit
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
+    /// 上次保存时各站点/设备的 token（内存值）。保存时据此同步 Keychain：
+    /// 非空写入；由非空变空（用户在编辑页清掉）才删 Keychain。
+    /// 启动时若 Keychain 读不到（设备未解锁等）内存 token 为空、这里也为空，
+    /// 保存不会误删 Keychain 里真正的 token。
+    private var lastSavedSiteTokens: [UUID: String] = [:]
+    private var lastSavedServerTokens: [UUID: String] = [:]
     private static let historyQueue = DispatchQueue(label: "pulse.history.save")
     private var timer: Timer?
     private var alerted: Set<String> = [] {
@@ -73,6 +79,17 @@ import WidgetKit
         let liveIDs = Set(servers.map(\.id))
         history = history.filter { liveIDs.contains($0.key) }
             .mapValues { HistoryPolicy.prune($0) }
+        lastSavedSiteTokens = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0.token) })
+        lastSavedServerTokens = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0.token) })
+        // 旧 JSON 明文 token 已在解码时迁移进 Keychain；逐个回读验证都对得上，
+        // 才立刻重写 JSON 清掉明文。验证不过（如设备未解锁 Keychain 读不到）
+        // 就保留旧 JSON，下次启动再迁，不冒险丢 token。
+        let tokensMigrated = sites.allSatisfy {
+            $0.token.isEmpty || KeychainHelper.load(key: $0.tokenKeychainKey) == $0.token
+        } && servers.allSatisfy {
+            $0.token.isEmpty || KeychainHelper.load(key: $0.tokenKeychainKey) == $0.token
+        }
+        if tokensMigrated { saveSites(); save() }
         // 没添加服务器前不弹通知授权框；有服务器（或用户打开后台巡检）时才请求。
         if !servers.isEmpty { requestNotificationAuthorization() }
         restartTimer()
@@ -98,10 +115,29 @@ import WidgetKit
     var onlineCount: Int { siteServers.filter { metrics[$0.id]?.online == true }.count }
 
     func save() {
+        syncTokens(servers.map { ($0.id, $0.token, $0.tokenKeychainKey) },
+                   lastSaved: &lastSavedServerTokens)
         if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: "servers") }
     }
     func saveSites() {
+        syncTokens(sites.map { ($0.id, $0.token, $0.tokenKeychainKey) },
+                   lastSaved: &lastSavedSiteTokens)
         if let d = try? JSONEncoder().encode(sites) { UserDefaults.standard.set(d, forKey: "sites") }
+    }
+    /// token 同步进 Keychain（编码本身不写明文，见 Models）。
+    /// 复制/导入换了新 id 的设备靠这里把内存 token 写到新 key 下。
+    private func syncTokens(_ items: [(id: UUID, token: String, key: String)],
+                            lastSaved: inout [UUID: String]) {
+        for item in items {
+            if !item.token.isEmpty {
+                if lastSaved[item.id] != item.token {
+                    KeychainHelper.save(item.token, key: item.key)
+                }
+            } else if let previous = lastSaved[item.id], !previous.isEmpty {
+                KeychainHelper.delete(key: item.key)
+            }
+        }
+        lastSaved = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.token) })
     }
     func addSite(name: String, baseURL: String, token: String) {
         let site = Site(name: name.isEmpty ? "站点 \(sites.count + 1)" : name, baseURL: baseURL, token: token)
@@ -112,7 +148,9 @@ import WidgetKit
         guard sites.count > 1 else { return }
         // 站点下的服务器一起删，历史/告警/小组件选择/到期通知也要清干净，
         // 否则删掉的服务器还会弹到期提醒。
+        KeychainHelper.delete(key: site.tokenKeychainKey)
         for server in servers where server.siteID == site.id {
+            KeychainHelper.delete(key: server.tokenKeychainKey)
             metrics[server.id] = nil
             history[server.id] = nil
             debouncers[server.id] = nil
@@ -271,6 +309,7 @@ import WidgetKit
     // MARK: - 服务器增删 / 备份
 
     func deleteServer(_ server: ServerNode) {
+        KeychainHelper.delete(key: server.tokenKeychainKey)
         servers.removeAll { $0.id == server.id }
         metrics[server.id] = nil
         history[server.id] = nil
@@ -327,7 +366,7 @@ import WidgetKit
             publishSnapshot()
             return "导入完成：新增 \(merged.addedServers) 台服务器、\(merged.addedSites) 个站点，跳过重复 \(merged.skippedServers) 台"
         } catch {
-            return "导入失败：不是有效的 Pulse 备份 JSON"
+            return "导入失败：不是有效的 Nexus 备份 JSON"
         }
     }
 

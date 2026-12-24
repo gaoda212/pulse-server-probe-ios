@@ -34,7 +34,7 @@ struct PulseWidgetView: View {
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
-                Text("打开 Pulse 刷新").font(.caption).foregroundStyle(.secondary)
+                Text("打开 Nexus 刷新").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -51,7 +51,7 @@ struct PulseWidgetView: View {
         } else if family == .accessoryRectangular {
             let shown = snap.displayServers(selection: entry.selection)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Pulse \(shown.filter(\.online).count)/\(shown.count) 在线")
+                Text("Nexus \(shown.filter(\.online).count)/\(shown.count) 在线")
                     .font(.caption.bold()).lineLimit(1)
                 ForEach(Array(shown.prefix(2))) { s in row(s) }
             }
@@ -69,7 +69,7 @@ struct PulseWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
-                Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Pulse" : snap.siteName) : "Pulse 选中")
+                Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Nexus" : snap.siteName) : "Nexus 选中")
                     .font(.caption.bold()).lineLimit(1)
                 Spacer()
                 Text(snap.updatedAt.formatted(date: .omitted, time: .shortened))
@@ -109,7 +109,7 @@ struct PulseWidget: Widget {
                 PulseWidgetView(entry: entry).padding()
             }
         }
-        .configurationDisplayName("Pulse 服务器")
+        .configurationDisplayName("Nexus 服务器")
         .description("在线状态、CPU 与到期提醒；可在 App 设置里选显示哪几台")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular])
     }

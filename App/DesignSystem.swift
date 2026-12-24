@@ -364,7 +364,7 @@ struct InfoRow: View {
 
 // MARK: - 悬浮液态玻璃药丸底栏（同 Orbit 口径）
 // iPhone 15 Pro Max 430×932pt 为基准：页边距 16 → 药丸宽 398、
-// 高 64，四项每项约 95×52，图标 20pt + 小字 10pt，不挤不空；
+// 高 64，五项每项约 76×52，图标 20pt + 小字 10pt，不挤不空；
 // 全圆角胶囊悬浮于底部安全区上方 6pt，避开 Home 指示条；
 // iOS 26 原生 glassEffect interactive，低版本 ultraThinMaterial
 // + 细描边回退。交互学 iOS 自带分段控件/底栏：手指按住横向
@@ -374,26 +374,31 @@ struct InfoRow: View {
 // 切换。非滑动时选中胶囊走 matchedGeometry 弹簧滑动。
 // 键盘弹出时由根视图收起。
 
+/// 家庭网络中控五 Tab：总览 / Surge / AI / 设备 / 告警。
+/// 设置不再占 Tab，入口在总览右上角。
 enum PulseTab: String, CaseIterable, Identifiable {
-    case servers = "服务器"
     case overview = "总览"
+    case surge = "Surge"
+    case ai = "AI"
+    case devices = "设备"
     case alerts = "告警"
-    case settings = "设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .servers: return "server.rack"
         case .overview: return "gauge.with.dots.needle.67percent"
+        case .surge: return "bolt.shield"
+        case .ai: return "sparkles"
+        case .devices: return "server.rack"
         case .alerts: return "bell.badge"
-        case .settings: return "gearshape"
         }
     }
     var selectedIcon: String {
         switch self {
-        case .servers: return "server.rack"
         case .overview: return "gauge.with.dots.needle.67percent"
+        case .surge: return "bolt.shield.fill"
+        case .ai: return "sparkles"
+        case .devices: return "server.rack"
         case .alerts: return "bell.badge.fill"
-        case .settings: return "gearshape.fill"
         }
     }
 }

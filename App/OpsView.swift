@@ -1016,7 +1016,7 @@ struct NotifyChannelsView: View {
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             Button(sent ? "已发送测试" : "发送测试通知") {
-                OpsNotifier.send(title: "Pulse 测试", body: "通知渠道已接通")
+                OpsNotifier.send(title: "Nexus 测试", body: "通知渠道已接通")
                 sent = true
             }
             .frame(minHeight: PulseLayout.iconButtonSize)
@@ -1064,7 +1064,7 @@ struct StatusPageView: View {
                     UIPasteboard.general.string =
                         "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=你的令牌 nohup python3 pulse-agent.py >/tmp/pulse.log 2>&1 &"
                 }
-                Text("然后在 Pulse 添加服务器，类型选「自建 Agent」，地址填 http://服务器IP:9100/metrics，Token 填同一令牌。")
+                Text("然后在 Nexus 添加服务器，类型选「自建 Agent」，地址填 http://服务器IP:9100/metrics，Token 填同一令牌。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1086,7 +1086,7 @@ struct StatusPageView: View {
         }.joined()
         let html = """
         <!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Pulse 状态页</title><style>body{font-family:-apple-system,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}</style></head>
+        <title>Nexus 状态页</title><style>body{font-family:-apple-system,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}</style></head>
         <body><h1>服务器状态</h1><p>更新于 \(Date().formatted(date: .abbreviated, time: .standard))</p><table><tr><th>服务器</th><th>状态</th><th>CPU</th><th>内存</th><th>到期</th></tr>\(rows)</table></body></html>
         """
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-status.html")

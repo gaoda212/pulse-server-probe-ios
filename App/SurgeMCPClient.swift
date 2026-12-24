@@ -1,0 +1,374 @@
+import Foundation
+import Combine
+
+// Surge MCP 客户端：Apple TV 上的 Surge 经 Tailscale 暴露的 MCP 服务。
+// 协议：JSON-RPC 2.0，方法 tools/call，params = {name, arguments}，
+// 结果在 result.content[0].text 里，是一段 JSON 字符串；header X-Key 认证。
+// Key 只存钥匙串（KeychainHelper，key = "surgeMCPKey"），不写死、不落明文。
+// 危险工具 restart_engine / stop_surge 本轮不暴露任何入口。
+
+/// Surge MCP 连接配置（不含 Key，Key 在钥匙串）。
+struct SurgeMCPConfig: Codable, Equatable {
+    static let defaultEndpoint = "https://nanopi-r2s.taild49b3.ts.net:6171/v1/mcp"
+    /// Key 在钥匙串里的 key 名。
+    static let keychainKey = "surgeMCPKey"
+    private static let defaultsKey = "surgeMCPConfig"
+
+    var endpoint: String = SurgeMCPConfig.defaultEndpoint
+
+    init(endpoint: String = SurgeMCPConfig.defaultEndpoint) {
+        self.endpoint = endpoint
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint)
+            ?? SurgeMCPConfig.defaultEndpoint
+    }
+
+    private enum CodingKeys: String, CodingKey { case endpoint }
+
+    static func load() -> SurgeMCPConfig {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let config = try? JSONDecoder().decode(SurgeMCPConfig.self, from: data) {
+            return config
+        }
+        return SurgeMCPConfig()
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: SurgeMCPConfig.defaultsKey)
+        }
+    }
+}
+
+/// Surge MCP 错误，文案都是大白话，可直接显示给用户。
+enum SurgeMCPError: LocalizedError {
+    case notConfigured
+    case badEndpoint
+    case unauthorized
+    case httpStatus(Int)
+    case rpcError(String)
+    case toolError(String)
+    case badResponse(String)
+    case transport(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured:
+            return "还没填 Surge MCP 的 Key，去设置里填一下就能连 Apple TV 上的 Surge。"
+        case .badEndpoint:
+            return "Surge MCP 地址格式不对，检查一下设置里的地址。"
+        case .unauthorized:
+            return "Key 不对或没权限（401），检查设置里填的 Surge MCP Key。"
+        case .httpStatus(let code):
+            return "Surge MCP 服务返回 HTTP \(code)，稍后再试或检查 Apple TV 上的 Surge 是否在运行。"
+        case .rpcError(let message):
+            return "Surge 返回错误：\(message)"
+        case .toolError(let message):
+            return "Surge 执行失败：\(message)"
+        case .badResponse(let message):
+            return "Surge 返回的数据看不懂：\(message)"
+        case .transport(let message):
+            return "连不上 Surge MCP：\(message)。确认手机在 Tailscale 里、Apple TV 开着。"
+        }
+    }
+}
+
+/// 低层客户端：发一次 tools/call，拿回内层 JSON 数据。无状态，可随用随建。
+struct SurgeMCPClient {
+    var config: SurgeMCPConfig
+    var key: String
+    var timeout: TimeInterval = 15
+
+    /// 调用一个 MCP 工具，返回 result.content[0].text 解析出的 JSON 数据。
+    /// text 不是 JSON 时，把原文包成 JSON 字符串数据返回，调用方按需处理。
+    func call(tool: String, arguments: [String: Any] = [:]) async throws -> Data {
+        guard !key.isEmpty else { throw SurgeMCPError.notConfigured }
+        guard let url = URL(string: config.endpoint),
+              let scheme = url.scheme, scheme == "https" || scheme == "http" else {
+            throw SurgeMCPError.badEndpoint
+        }
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": ["name": tool, "arguments": arguments],
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue(key, forHTTPHeaderField: "X-Key")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw SurgeMCPError.transport(FriendlyError.message(for: error))
+        }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 || code == 403 { throw SurgeMCPError.unauthorized }
+        guard (200..<300).contains(code) else { throw SurgeMCPError.httpStatus(code) }
+        return try SurgeMCPClient.extractToolJSON(from: data)
+    }
+
+    /// 调用工具并把内层 JSON 解码成模型。
+    func call<T: Decodable>(_ type: T.Type, tool: String,
+                            arguments: [String: Any] = [:]) async throws -> T {
+        let data = try await call(tool: tool, arguments: arguments)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            let snippet = String(decoding: data.prefix(200), as: UTF8.self)
+            throw SurgeMCPError.badResponse(snippet.isEmpty ? "空响应" : snippet)
+        }
+    }
+
+    // MARK: - JSON-RPC 信封解析
+
+    private struct RPCEnvelope: Decodable {
+        struct RPCError: Decodable {
+            var code: Int?
+            var message: String?
+        }
+        struct ResultBody: Decodable {
+            struct ContentItem: Decodable {
+                var type: String?
+                var text: String?
+            }
+            var content: [ContentItem]?
+            var isError: Bool?
+        }
+        var result: ResultBody?
+        var error: RPCError?
+    }
+
+    static func extractToolJSON(from data: Data) throws -> Data {
+        let envelopeData = unwrapEventStream(data)
+        let envelope: RPCEnvelope
+        do {
+            envelope = try JSONDecoder().decode(RPCEnvelope.self, from: envelopeData)
+        } catch {
+            let snippet = String(decoding: envelopeData.prefix(200), as: UTF8.self)
+            throw SurgeMCPError.badResponse(snippet.isEmpty ? "空响应" : snippet)
+        }
+        if let rpcError = envelope.error {
+            throw SurgeMCPError.rpcError(rpcError.message ?? "未知错误（code \(rpcError.code ?? 0)）")
+        }
+        guard let result = envelope.result else {
+            throw SurgeMCPError.badResponse("响应里没有 result")
+        }
+        let text = result.content?.first(where: { $0.text != nil })?.text ?? ""
+        if result.isError == true {
+            throw SurgeMCPError.toolError(text.isEmpty ? "工具执行出错" : text)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return Data("{}".utf8) }
+        // text 本身是 JSON 就原样返回；是纯文本就包成 JSON 字符串。
+        if let inner = trimmed.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: inner)) != nil {
+            return inner
+        }
+        return (try? JSONEncoder().encode(trimmed)) ?? Data("{}".utf8)
+    }
+
+    /// MCP 的 streamable HTTP 有时会用 SSE（event:/data: 行）返回，抽出 data 行拼回 JSON。
+    private static func unwrapEventStream(_ data: Data) -> Data {
+        let text = String(decoding: data, as: UTF8.self)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("event:") || trimmed.hasPrefix("data:") else { return data }
+        let payloads = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .compactMap { line -> String? in
+                let line = line.trimmingCharacters(in: .whitespaces)
+                guard line.hasPrefix("data:") else { return nil }
+                return String(line.dropFirst("data:".count))
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty && $0 != "[DONE]" }
+        // 取最后一条带 result/error 的消息；没有就取最后一条。
+        let chosen = payloads.last(where: { $0.contains("\"result\"") || $0.contains("\"error\"") })
+            ?? payloads.last
+        return chosen?.data(using: .utf8) ?? data
+    }
+}
+
+/// Surge 状态 Store，供 UI 观察。所有方法失败都只写 lastError，不崩、不抛给 UI。
+@MainActor final class SurgeMCPStore: ObservableObject {
+    @Published var status: SurgeStatus?
+    @Published var groups: [SurgePolicyGroup] = []
+    @Published var requests: [SurgeRequest] = []
+    /// 最近一次测速结果，按节点名索引。
+    @Published var testResults: [String: SurgePolicyTestResult] = [:]
+    @Published var lastError: String?
+    @Published var isLoading = false
+    /// 是否已填 Key（没填时 UI 应引导去设置）。
+    @Published var isConfigured = false
+    @Published var config: SurgeMCPConfig {
+        didSet { config.save() }
+    }
+
+    init() {
+        config = SurgeMCPConfig.load()
+        isConfigured = KeychainHelper.hasValue(key: SurgeMCPConfig.keychainKey)
+        if !isConfigured {
+            lastError = SurgeMCPError.notConfigured.errorDescription
+        }
+    }
+
+    // MARK: - 设置（供设置页调用）
+
+    /// 保存 / 清除 Key（空字符串 = 清除）。保存后自动刷新一次。
+    func setKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        KeychainHelper.save(trimmed, key: SurgeMCPConfig.keychainKey)
+        isConfigured = !trimmed.isEmpty
+        if isConfigured {
+            Task { await refresh() }
+        } else {
+            status = nil
+            groups = []
+            requests = []
+            lastError = SurgeMCPError.notConfigured.errorDescription
+        }
+    }
+
+    /// 改 endpoint（空字符串恢复默认）。
+    func setEndpoint(_ endpoint: String) {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.endpoint = trimmed.isEmpty ? SurgeMCPConfig.defaultEndpoint : trimmed
+    }
+
+    // MARK: - 读取
+
+    /// 拉状态 + 策略组。
+    func refresh() async {
+        guard let client = makeClient() else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            status = try await client.call(SurgeStatus.self, tool: "get_status")
+            groups = try await client.call(SurgePolicyGroupList.self,
+                                           tool: "list_policy_groups").groups
+            lastError = nil
+        } catch {
+            lastError = SurgeMCPStore.friendly(error)
+        }
+    }
+
+    /// 拉最近请求记录。failedOnly 时只留失败的（服务端参数 + 本地再过滤一遍）。
+    func loadRequests(failedOnly: Bool = false) async {
+        guard let client = makeClient() else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let arguments: [String: Any] = failedOnly ? ["failedOnly": true] : [:]
+            var list = try await client.call(SurgeRequestList.self, tool: "list_requests",
+                                             arguments: arguments).requests
+            if failedOnly { list = list.filter(\.failed) }
+            requests = list
+            lastError = nil
+        } catch {
+            lastError = SurgeMCPStore.friendly(error)
+        }
+    }
+
+    /// 给一批节点测速，结果进 testResults 并返回。失败返回空数组、错误进 lastError。
+    @discardableResult
+    func testPolicies(names: [String]) async -> [SurgePolicyTestResult] {
+        guard !names.isEmpty, let client = makeClient() else { return [] }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let results = try await client.call(SurgePolicyTestResultList.self,
+                                                tool: "test_policies",
+                                                arguments: ["names": names]).results
+            for result in results where !result.name.isEmpty {
+                testResults[result.name] = result
+            }
+            lastError = nil
+            return results
+        } catch {
+            lastError = SurgeMCPStore.friendly(error)
+            return []
+        }
+    }
+
+    // MARK: - 写入（成功后自动 refresh；返回是否成功）
+
+    /// 在策略组里选一个节点/子组。
+    @discardableResult
+    func selectPolicy(group: String, policy: String) async -> Bool {
+        await performWrite(tool: "select_group_policy",
+                           arguments: ["group": group, "policy": policy])
+    }
+
+    /// 切出站模式：规则 / 全局 / 直连。
+    @discardableResult
+    func setMode(_ mode: SurgeOutboundMode) async -> Bool {
+        await performWrite(tool: "set_outbound_mode", arguments: ["mode": mode.rawValue])
+    }
+
+    /// 切出站模式（字符串版，取值 rule / global / direct，大小写不敏感）。
+    @discardableResult
+    func setMode(_ rawMode: String) async -> Bool {
+        guard let mode = SurgeOutboundMode(rawValue: rawMode.lowercased()) else {
+            lastError = "模式不对，只能是 rule（规则）、global（全局）或 direct（直连）。"
+            return false
+        }
+        return await setMode(mode)
+    }
+
+    /// 全局模式下选全局节点。
+    @discardableResult
+    func setGlobalPolicy(policy: String) async -> Bool {
+        await performWrite(tool: "set_global_policy", arguments: ["policy": policy])
+    }
+
+    /// 清 DNS 缓存。
+    @discardableResult
+    func flushDNS() async -> Bool {
+        await performWrite(tool: "flush_dns_cache", arguments: [:])
+    }
+
+    // MARK: - 内部
+
+    private func performWrite(tool: String, arguments: [String: Any]) async -> Bool {
+        guard let client = makeClient() else { return false }
+        isLoading = true
+        do {
+            _ = try await client.call(tool: tool, arguments: arguments)
+        } catch {
+            isLoading = false
+            lastError = SurgeMCPStore.friendly(error)
+            return false
+        }
+        isLoading = false
+        lastError = nil
+        await refresh()
+        return true
+    }
+
+    /// 没填 Key 时置 isConfigured=false 并给大白话提示，返回 nil。
+    private func makeClient() -> SurgeMCPClient? {
+        guard let key = KeychainHelper.load(key: SurgeMCPConfig.keychainKey),
+              !key.isEmpty else {
+            isConfigured = false
+            lastError = SurgeMCPError.notConfigured.errorDescription
+            return nil
+        }
+        isConfigured = true
+        return SurgeMCPClient(config: config, key: key)
+    }
+
+    private static func friendly(_ error: Error) -> String {
+        if let surgeError = error as? SurgeMCPError {
+            return surgeError.errorDescription ?? "Surge MCP 出错了"
+        }
+        return FriendlyError.message(for: error)
+    }
+}
