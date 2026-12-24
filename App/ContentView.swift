@@ -319,14 +319,32 @@ struct ContentView: View {
 
     // MARK: 总览（汇总三环 + 网络曲线 + 流量入口，只看数据）
 
+    /// Tailscale 入口副标题：有 Agent 上报就显示在线数，没有就说明能看什么。
+    var tailscaleSubtitle: String {
+        for server in store.siteServers + store.servers {
+            if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
+                return "\(status.onlineCount)/\(status.totalCount) 台在线 · 直连与 DERP 状态"
+            }
+        }
+        return "设备在线、直连与 DERP 状态"
+    }
+
     var overview: some View {
         let model = HomeModel.make(store: store, query: "",
                                    groupFilter: "全部", sort: sort)
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 homeNetworkCard(model)
-                summary(model)
+                // 一级入口行（入口名 = 目的地页标题）：Tailscale / 流量。
                 VStack(spacing: 0) {
+                    NavigationLink { TailscaleView() } label: {
+                        MenuRow(title: "Tailscale",
+                                subtitle: tailscaleSubtitle,
+                                systemImage: "point.3.connected.trianglepath.dotted",
+                                tint: NexusPalette.indigo)
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
                     NavigationLink { TrafficView() } label: {
                         MenuRow(title: "流量",
                                 subtitle: "本站累计与每台配额",
@@ -336,6 +354,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, PulseLayout.cardPadding)
                 .plainCard()
+                summary(model)
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)

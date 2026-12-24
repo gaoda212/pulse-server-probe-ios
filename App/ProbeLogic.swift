@@ -400,7 +400,8 @@ enum MetricsParser {
                        connections: nonNegative(["connections", "tcp_connections", "conn_count"]),
                        cpuTemp: n(["cpu_temp", "cpuTemp"]),
                        gpuPercent: percent(n(["gpu_percent", "gpuPercent"])),
-                       dockerContainers: nonNegative(["docker_containers", "dockerContainers"]))
+                       dockerContainers: nonNegative(["docker_containers", "dockerContainers"]),
+                       tailscale: parseTailscale(d["tailscale"]))
     }
 
     static func collect(_ o: Any) -> [[String: Any]] {
@@ -436,6 +437,87 @@ enum MetricsParser {
         for k in keys { if let s = d[k] as? String { return s } }
         return ""
     }
+
+    static func bool(_ d: [String: Any], _ keys: [String]) -> Bool {
+        for k in keys {
+            if let b = d[k] as? Bool { return b }
+            if let v = d[k] as? NSNumber { return v.boolValue }
+            if let s = d[k] as? String {
+                if ["true", "1", "yes"].contains(s.lowercased()) { return true }
+                if ["false", "0", "no"].contains(s.lowercased()) { return false }
+            }
+        }
+        return false
+    }
+
+    // MARK: Tailscale（agent JSON 的 tailscale: {self: {...}, peers: [...]}）
+
+    /// 解析 agent 上报的 tailscale 字段；没有或结构不对返回 nil，
+    /// 页面据此走 Tailscale API 备选源 / 无数据引导，不编造设备。
+    static func parseTailscale(_ raw: Any?) -> TailscaleStatus? {
+        guard let d = raw as? [String: Any] else { return nil }
+        var status = TailscaleStatus(source: "agent")
+        if let selfDict = d["self"] as? [String: Any] {
+            status.selfPeer = parseTailscalePeer(selfDict, isSelf: true)
+        }
+        if let peerList = d["peers"] as? [Any] {
+            status.peers = peerList.compactMap { ($0 as? [String: Any]).map { parseTailscalePeer($0, isSelf: false) } }
+        }
+        return status.isEmpty ? nil : status
+    }
+
+    static func parseTailscalePeer(_ d: [String: Any], isSelf: Bool) -> TailscalePeer {
+        var peer = TailscalePeer()
+        peer.hostname = str(d, ["hostname", "host_name", "name"])
+        peer.dnsName = str(d, ["dns_name", "dnsName", "magic_dns", "fqdn"])
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if let list = d["ips"] as? [Any] ?? d["addresses"] as? [Any] {
+            peer.ips = list.compactMap { $0 as? String }.filter { !$0.isEmpty }
+        } else {
+            let single = str(d, ["ip", "ipv4", "tailscale_ip"])
+            if !single.isEmpty { peer.ips = [single] }
+        }
+        peer.os = str(d, ["os", "platform"])
+        peer.online = bool(d, ["online", "is_online"])
+        peer.active = bool(d, ["active"])
+        peer.relay = str(d, ["relay", "derp", "relay_region"])
+        peer.curAddr = str(d, ["cur_addr", "curAddr", "current_addr", "endpoint"])
+        peer.rxBytes = num(d, ["rx_bytes", "rxBytes", "rx"]).map { max($0, 0) }
+        peer.txBytes = num(d, ["tx_bytes", "txBytes", "tx"]).map { max($0, 0) }
+        peer.lastSeen = parseTailscaleDate(d["last_seen"] ?? d["lastSeen"])
+        peer.latencyMs = num(d, ["latency_ms", "latencyMs", "latency"]).map { max($0, 0) }
+        peer.exitNode = bool(d, ["exit_node", "exitNode", "exit_node_option"])
+        peer.isSelf = isSelf
+        // 本机只要上报了这份状态就是在线的，agent 没给 online 时不显示离线。
+        if isSelf && d["online"] == nil && d["is_online"] == nil { peer.online = true }
+        return peer
+    }
+
+    /// last_seen 可能是 ISO8601 字符串，也可能是 epoch 秒/毫秒数字。
+    static func parseTailscaleDate(_ raw: Any?) -> Date? {
+        if let v = (raw as? NSNumber)?.doubleValue, v > 0 {
+            // 毫秒级 epoch 约 1.7e12，秒级约 1.7e9，按量级区分。
+            return Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v)
+        }
+        guard let s = raw as? String, !s.isEmpty else { return nil }
+        if let date = iso8601Fractional.date(from: s) { return date }
+        if let date = iso8601.date(from: s) { return date }
+        if let v = Double(s), v > 0 {
+            return Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v)
+        }
+        return nil
+    }
+
+    private static let iso8601Fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let iso8601: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
 }
 
 // MARK: - 配置导入 / 导出

@@ -196,6 +196,8 @@ struct Metrics: Codable, Equatable {
     var memUsed: Double?; var memTotal: Double?; var diskUsed: Double?; var diskTotal: Double?
     var swapUsed: Double?; var swapTotal: Double?; var connections: Double?
     var cpuTemp: Double?; var gpuPercent: Double?; var dockerContainers: Double?
+    /// Agent 上报的 Tailscale 状态（agent JSON 的 tailscale 字段），没有就不显示。
+    var tailscale: TailscaleStatus?
     var trafficTotal: Double? {
         if trafficIn == nil && trafficOut == nil { return nil }
         return (trafficIn ?? 0) + (trafficOut ?? 0)
@@ -232,4 +234,70 @@ struct HistoryPoint: Identifiable, Codable {
         load1 = try c.decodeIfPresent(Double.self, forKey: .load1) ?? 0
         swap = try c.decodeIfPresent(Double.self, forKey: .swap) ?? 0
     }
+}
+
+// MARK: - Tailscale（Agent 上报 tailscale 字段 / Tailscale API 备选源共用）
+
+/// tailnet 里的一台设备。字段与 agent JSON 对齐：
+/// hostname/dns_name/ips/os/online/active/relay/cur_addr/
+/// rx_bytes/tx_bytes/last_seen/latency_ms/exit_node。
+struct TailscalePeer: Identifiable, Codable, Equatable {
+    var hostname = ""
+    var dnsName = ""
+    var ips: [String] = []
+    var os = ""
+    var online = false
+    /// 是否与本机有活跃连接（agent 的 active）。
+    var active = false
+    /// 经 DERP 中继时的区域码（如 hkg），直连时为空。
+    var relay = ""
+    /// 直连地址（ip:port），经 DERP 或未连接时为空。
+    var curAddr = ""
+    /// 仅 Tailscale API 有：首选 DERP 区域，不代表当前走中继
+    /// （API 没有直连/中继信息，不能拿它冒充 relay）。
+    var preferredDERP = ""
+    var rxBytes: Double?
+    var txBytes: Double?
+    var lastSeen: Date?
+    var latencyMs: Double?
+    var exitNode = false
+    /// 是否为上报这份状态的本机（self）。
+    var isSelf = false
+
+    var id: String {
+        let base = dnsName.isEmpty ? (ips.first ?? hostname) : dnsName
+        return base.isEmpty ? hostname : base
+    }
+    var displayName: String {
+        if !hostname.isEmpty { return hostname }
+        if !dnsName.isEmpty { return dnsName.split(separator: ".").first.map(String.init) ?? dnsName }
+        return ips.first ?? "未命名设备"
+    }
+    /// 连接方式：直连看 cur_addr，中继看 relay，都没有就如实说在线/离线。
+    var connectionText: String {
+        if isSelf { return "本机" }
+        if !online { return "离线" }
+        if !curAddr.isEmpty { return "直连" }
+        if !relay.isEmpty { return "DERP · \(relay)" }
+        if active { return "已连接" }
+        return "在线"
+    }
+    var isDirect: Bool { online && !isSelf && !curAddr.isEmpty }
+    var isRelayed: Bool { online && !isSelf && curAddr.isEmpty && !relay.isEmpty }
+}
+
+/// 一份 tailnet 状态：本机 + 其它设备。
+struct TailscaleStatus: Codable, Equatable {
+    var selfPeer: TailscalePeer?
+    var peers: [TailscalePeer] = []
+    /// 数据来源："agent"（设备上报）或 "api"（Tailscale API 备选源）。
+    var source = "agent"
+
+    var allPeers: [TailscalePeer] { (selfPeer.map { [$0] } ?? []) + peers }
+    var totalCount: Int { allPeers.count }
+    var onlineCount: Int { allPeers.filter(\.online).count }
+    var directCount: Int { peers.filter(\.isDirect).count }
+    var relayedCount: Int { peers.filter(\.isRelayed).count }
+    var exitNodeCount: Int { allPeers.filter(\.exitNode).count }
+    var isEmpty: Bool { selfPeer == nil && peers.isEmpty }
 }

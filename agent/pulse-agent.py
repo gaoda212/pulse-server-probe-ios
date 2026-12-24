@@ -5,17 +5,21 @@
 PULSE_HOST 监听地址（默认 0.0.0.0，纯 IPv6 机器可设 ::），
 PULSE_DISK_PATH 统计磁盘的路径（默认 /）。
 指标：cpu/memory/disk/swap 百分比、load1/5/15、net_in/net_out 速率(B/s)、
-traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、cpu_cores。
+traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、cpu_cores，
+以及 tailscale（self/peers 状态与在线 peer 的 ping 延迟，没装 tailscale 时为 null）。
 读不到的指标返回 null，不让整个请求崩掉。
 """
+import copy
 import hmac
 import json
 import os
 import platform
+import re
 import socket
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -197,6 +201,192 @@ def docker_containers():
     except Exception: pass
     return None
 
+# ---- Tailscale 状态与 peer 延迟 ----
+# tailscale status / ping 都是子进程，整体缓存 15 秒（含失败结果，
+# 免得没装 tailscale 的机器每次请求都白 spawn 一次）。
+_TAILSCALE_CACHE_TTL = 15
+_TAILSCALE_STATUS_TIMEOUT = 3   # status 子进程超时(秒)
+_TAILSCALE_PING_TIMEOUT = 3     # 单个 ping 子进程超时(秒)，命令本身 --timeout 2s
+_TAILSCALE_PING_BUDGET = 3.5    # 所有 peer 并发 ping 的总预算(秒)，超了延迟记 null
+_tailscale_cache = (None, None)  # (monotonic 时刻, 结果或 None)
+_tailscale_lock = threading.Lock()
+
+
+def _ts_str(value):
+    return value if isinstance(value, str) else ""
+
+
+def _ts_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ts_ips(node):
+    ips = node.get("TailscaleIPs")
+    if not isinstance(ips, list):
+        return []
+    return [ip for ip in ips if isinstance(ip, str) and ip]
+
+
+def _ts_dns_name(node):
+    # DNSName 带尾随点（host.tailnet.ts.net.），去掉方便直接展示/使用
+    return _ts_str(node.get("DNSName")).rstrip(".")
+
+
+def parse_tailscale_status(data):
+    """把 `tailscale status --json` 的解析结果收敛成固定结构。
+
+    只暴露展示需要的字段，不带 PublicKey/UserID 等标识。
+    结构不对（没有 Self）返回 None。
+    """
+    if not isinstance(data, dict):
+        return None
+    self_node = data.get("Self")
+    if not isinstance(self_node, dict):
+        return None
+    peers = []
+    peer_map = data.get("Peer")
+    if isinstance(peer_map, dict):
+        for node in peer_map.values():
+            if not isinstance(node, dict):
+                continue
+            last_seen = _ts_str(node.get("LastSeen"))
+            if last_seen.startswith("0001-"):  # Go 零值时间，在线节点常见
+                last_seen = ""
+            peers.append({
+                "hostname": _ts_str(node.get("HostName")),
+                "dns_name": _ts_dns_name(node),
+                "ips": _ts_ips(node),
+                "os": _ts_str(node.get("OS")),
+                "online": bool(node.get("Online")),
+                "active": bool(node.get("Active")),
+                "relay": _ts_str(node.get("Relay")),
+                "cur_addr": _ts_str(node.get("CurAddr")),
+                "rx_bytes": _ts_int(node.get("RxBytes")),
+                "tx_bytes": _ts_int(node.get("TxBytes")),
+                "last_seen": last_seen,
+                "exit_node": bool(node.get("ExitNode")),
+                "latency_ms": None,
+            })
+    # 在线靠前、同组按主机名排，输出顺序稳定
+    peers.sort(key=lambda p: (not p["online"], p["hostname"].lower()))
+    return {
+        "self": {
+            "hostname": _ts_str(self_node.get("HostName")),
+            "dns_name": _ts_dns_name(self_node),
+            "ips": _ts_ips(self_node),
+            "online": bool(self_node.get("Online")),
+        },
+        "peers": peers,
+    }
+
+
+_PING_RE = re.compile(
+    r"pong\b.*?\bin\s+([0-9]*\.?[0-9]+)\s*(ns|µs|us|ms|s)\b",
+    re.IGNORECASE)
+
+
+def parse_tailscale_ping(output):
+    """从 `tailscale ping` 输出解析延迟毫秒数，解析不到返回 None。
+
+    形如：pong from host (100.64.0.2) via DERP(sin) in 12.3ms
+          pong from host (100.64.0.2) via 1.2.3.4:41641 in 1.234ms
+    """
+    if not output:
+        return None
+    match = _PING_RE.search(output)
+    if not match:
+        return None
+    value = float(match.group(1))
+    unit = match.group(2).lower()
+    factor = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1000.0}[unit]
+    return round(value * factor, 2)
+
+
+def _ping_target(peer):
+    # 优先 IPv4，其次任意 IP，最后 DNS 名/主机名
+    for ip in peer["ips"]:
+        if ":" not in ip:
+            return ip
+    if peer["ips"]:
+        return peer["ips"][0]
+    return peer["dns_name"] or peer["hostname"]
+
+
+def _tailscale_ping(target):
+    try:
+        out = subprocess.run(
+            ["tailscale", "ping", "--c", "1", "--timeout", "2s", target],
+            capture_output=True, text=True, timeout=_TAILSCALE_PING_TIMEOUT)
+    except Exception:
+        return None
+    return parse_tailscale_ping(out.stdout)
+
+
+def _add_peer_latencies(peers):
+    """并发 ping 所有在线 peer，总时长受 _TAILSCALE_PING_BUDGET 约束，
+    没赶上/失败的 peer latency_ms 保持 None。"""
+    targets = [(peer, _ping_target(peer)) for peer in peers if peer["online"]]
+    targets = [(peer, target) for peer, target in targets if target]
+    if not targets:
+        return
+    executor = ThreadPoolExecutor(max_workers=min(32, len(targets)))
+    try:
+        futures = {executor.submit(_tailscale_ping, target): peer
+                   for peer, target in targets}
+        done, pending = wait(futures, timeout=_TAILSCALE_PING_BUDGET)
+        for future in done:
+            try:
+                futures[future]["latency_ms"] = future.result()
+            except Exception:
+                pass
+        for future in pending:
+            future.cancel()
+    finally:
+        # 不等超预算的 ping 线程：它们各自有子进程超时兜底，
+        # 不能让 /metrics 被单个慢 peer 拖住。
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _fetch_tailscale():
+    try:
+        out = subprocess.run(["tailscale", "status", "--json"],
+                             capture_output=True, text=True,
+                             timeout=_TAILSCALE_STATUS_TIMEOUT)
+    except Exception:
+        return None  # 没装 tailscale / 超时 / 起不来
+    if out.returncode != 0:
+        return None
+    try:
+        data = json.loads(out.stdout)
+    except ValueError:
+        return None
+    result = parse_tailscale_status(data)
+    if result is not None:
+        _add_peer_latencies(result["peers"])
+    return result
+
+
+def tailscale_info(now=None):
+    """带 15 秒缓存的 Tailscale 状态；无 tailscale 时返回 None。"""
+    global _tailscale_cache
+    now = time.monotonic() if now is None else now
+    cached_at, cached = _tailscale_cache
+    if cached_at is not None and now - cached_at < _TAILSCALE_CACHE_TTL:
+        return copy.deepcopy(cached)
+    with _tailscale_lock:
+        # 拿到锁后再查一次：等锁期间可能已有别的请求刷新过缓存，
+        # 避免并发请求各 spawn 一轮 status+ping。
+        cached_at, cached = _tailscale_cache
+        if cached_at is not None and now - cached_at < _TAILSCALE_CACHE_TTL:
+            return copy.deepcopy(cached)
+        result = _fetch_tailscale()
+        _tailscale_cache = (now, result)
+        return copy.deepcopy(result)
+
+
 _expensive_cache = (0.0, "", None, None)  # (时刻, gpu 名, gpu%, docker 数)
 
 
@@ -214,9 +404,10 @@ def _expensive_info():
 
 _last_net = None  # (timestamp, rx, tx)
 _collect_lock = threading.Lock()
+_UNSET = object()  # 区分「没传」和 tailscale 的合法结果 None
 
 
-def _collect_metrics_locked(now=None, expensive=None):
+def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
     global _last_net
     now = time.time() if now is None else now
     rx, tx = net_totals()
@@ -253,8 +444,11 @@ def _collect_metrics_locked(now=None, expensive=None):
         os_name = ""
 
     gpu_name, gpu_pct, docker_count = expensive or _expensive_info()
+    if tailscale is _UNSET:
+        tailscale = tailscale_info()
     return {
         "online": True,
+        "tailscale": tailscale,
         "gpu": gpu_name, "gpu_percent": gpu_pct, "cpu_temp": cpu_temp(),
         "docker_containers": docker_count,
         "cpu": cpu_percent(),
@@ -288,11 +482,13 @@ def _collect_metrics_locked(now=None, expensive=None):
 
 
 def collect_metrics(now=None):
-    # nvidia-smi/docker 子进程可能慢几秒，先在锁外跑（有 15 秒缓存），
+    # nvidia-smi/docker/tailscale 子进程可能慢几秒，先在锁外跑（都有 15 秒缓存），
     # 免得一个慢请求堵住所有 /metrics；差值采样状态仍串行化。
     expensive = _expensive_info()
+    tailscale = tailscale_info()
     with _collect_lock:
-        return _collect_metrics_locked(now=now, expensive=expensive)
+        return _collect_metrics_locked(now=now, expensive=expensive,
+                                       tailscale=tailscale)
 
 
 def authorized(headers, token):

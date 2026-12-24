@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """pulse-agent 单元测试：python3 -m unittest agent/test_pulse_agent.py（或直接运行本文件）"""
 import importlib.util
+import json
 import os
+import subprocess
+import threading
+import time
 import unittest
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location(
     "pulse_agent", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pulse-agent.py"))
@@ -16,6 +21,12 @@ class FakeHeaders(dict):
 
 
 class TestAgent(unittest.TestCase):
+    def setUp(self):
+        # 指标测试不碰真 tailscale 子进程，tailscale 本身在 TestTailscale 里测
+        patcher = mock.patch.object(agent, "tailscale_info", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_percent(self):
         self.assertEqual(agent.percent(50, 200), 25.0)
         self.assertIsNone(agent.percent(1, 0))
@@ -32,8 +43,10 @@ class TestAgent(unittest.TestCase):
         m = agent.collect_metrics()
         for key in ("online", "cpu", "memory", "disk", "swap", "load1", "load5", "load15",
                     "net_in", "net_out", "traffic_in", "traffic_out",
-                    "process_count", "uptime", "hostname", "os", "cpu_cores"):
+                    "process_count", "uptime", "hostname", "os", "cpu_cores",
+                    "tailscale"):
             self.assertIn(key, m)
+        self.assertIsNone(m["tailscale"])  # setUp 里 mock 成无 tailscale
         self.assertTrue(m["online"])
         self.assertGreaterEqual(m["net_in"], 0)
         self.assertGreaterEqual(m["net_out"], 0)
@@ -81,6 +94,241 @@ class TestAgent(unittest.TestCase):
         m = agent.collect_metrics(now=1001.0)
         self.assertGreaterEqual(m["net_in"], 0)
         self.assertGreaterEqual(m["net_out"], 0)
+
+
+FAKE_STATUS = {
+    "Version": "1.80.0",
+    "BackendState": "Running",
+    "Self": {
+        "ID": "nSELF",
+        "PublicKey": "nodekey:self",
+        "HostName": "nanopi-r2s",
+        "DNSName": "nanopi-r2s.tail1234.ts.net.",
+        "OS": "linux",
+        "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+        "Online": True,
+    },
+    "Peer": {
+        "nodekey:offline": {
+            "HostName": "old-laptop",
+            "DNSName": "old-laptop.tail1234.ts.net.",
+            "OS": "windows",
+            "TailscaleIPs": ["100.64.0.3"],
+            "Online": False,
+            "Active": False,
+            "Relay": "sin",
+            "CurAddr": "",
+            "RxBytes": 100,
+            "TxBytes": 200,
+            "LastSeen": "2026-12-24T10:00:00Z",
+            "ExitNode": False,
+        },
+        "nodekey:online": {
+            "HostName": "macbook",
+            "DNSName": "macbook.tail1234.ts.net.",
+            "OS": "macOS",
+            "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+            "Online": True,
+            "Active": True,
+            "Relay": "hkg",
+            "CurAddr": "203.0.113.9:41641",
+            "RxBytes": 123456,
+            "TxBytes": 654321,
+            "LastSeen": "0001-01-01T00:00:00Z",
+            "ExitNode": True,
+        },
+    },
+}
+
+
+def _completed(args, stdout="", returncode=0):
+    return subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr="")
+
+
+class TestTailscale(unittest.TestCase):
+    def setUp(self):
+        agent._tailscale_cache = (None, None)
+        self.addCleanup(setattr, agent, "_tailscale_cache", (None, None))
+
+    def test_parse_status_shape(self):
+        result = agent.parse_tailscale_status(FAKE_STATUS)
+        self.assertEqual(result["self"], {
+            "hostname": "nanopi-r2s",
+            "dns_name": "nanopi-r2s.tail1234.ts.net",  # 尾随点去掉
+            "ips": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+            "online": True,
+        })
+        # 在线 peer 排前面
+        self.assertEqual([p["hostname"] for p in result["peers"]],
+                         ["macbook", "old-laptop"])
+        mac = result["peers"][0]
+        self.assertEqual(mac["dns_name"], "macbook.tail1234.ts.net")
+        self.assertEqual(mac["ips"], ["100.64.0.2", "fd7a:115c:a1e0::2"])
+        self.assertEqual(mac["os"], "macOS")
+        self.assertTrue(mac["online"])
+        self.assertTrue(mac["active"])
+        self.assertEqual(mac["relay"], "hkg")
+        self.assertEqual(mac["cur_addr"], "203.0.113.9:41641")
+        self.assertEqual(mac["rx_bytes"], 123456)
+        self.assertEqual(mac["tx_bytes"], 654321)
+        self.assertEqual(mac["last_seen"], "")  # Go 零值时间归一为空
+        self.assertTrue(mac["exit_node"])
+        self.assertIsNone(mac["latency_ms"])  # 解析阶段还没 ping
+        offline = result["peers"][1]
+        self.assertFalse(offline["online"])
+        self.assertEqual(offline["last_seen"], "2026-12-24T10:00:00Z")
+        self.assertFalse(offline["exit_node"])
+
+    def test_parse_status_garbage(self):
+        self.assertIsNone(agent.parse_tailscale_status(None))
+        self.assertIsNone(agent.parse_tailscale_status({}))
+        self.assertIsNone(agent.parse_tailscale_status({"Self": "nope"}))
+        # Peer 缺失/为 null 时 peers 为空列表，不崩
+        result = agent.parse_tailscale_status(
+            {"Self": {"HostName": "h", "Online": True}, "Peer": None})
+        self.assertEqual(result["peers"], [])
+        self.assertEqual(result["self"]["ips"], [])
+
+    def test_parse_ping_output(self):
+        self.assertEqual(agent.parse_tailscale_ping(
+            "pong from macbook (100.64.0.2) via DERP(hkg) in 12.3ms\n"), 12.3)
+        self.assertEqual(agent.parse_tailscale_ping(
+            "pong from macbook (100.64.0.2) via 203.0.113.9:41641 in 1.234ms"),
+            1.23)
+        self.assertEqual(agent.parse_tailscale_ping(
+            "pong from macbook (100.64.0.2) via DERP(hkg) in 1.5s"), 1500.0)
+        self.assertIsNone(agent.parse_tailscale_ping(
+            "ping \"100.64.0.2\" timed out"))
+        self.assertIsNone(agent.parse_tailscale_ping(""))
+        self.assertIsNone(agent.parse_tailscale_ping(None))
+
+    def _fake_run_factory(self, calls, ping_stdout="pong from macbook "
+                          "(100.64.0.2) via DERP(hkg) in 8.5ms"):
+        def fake_run(args, **kwargs):
+            calls.append((args, kwargs))
+            if args[1] == "status":
+                return _completed(args, stdout=json.dumps(FAKE_STATUS))
+            return _completed(args, stdout=ping_stdout)
+        return fake_run
+
+    def test_info_pings_only_online_peers(self):
+        calls = []
+        with mock.patch.object(agent.subprocess, "run",
+                               side_effect=self._fake_run_factory(calls)):
+            result = agent.tailscale_info(now=1000.0)
+        status_calls = [c for c in calls if c[0][1] == "status"]
+        ping_calls = [c for c in calls if c[0][1] == "ping"]
+        self.assertEqual(status_calls[0][0],
+                         ["tailscale", "status", "--json"])
+        self.assertEqual(status_calls[0][1]["timeout"], 3)
+        # 只 ping 在线的 macbook，目标用 IPv4
+        self.assertEqual(len(ping_calls), 1)
+        self.assertEqual(ping_calls[0][0],
+                         ["tailscale", "ping", "--c", "1",
+                          "--timeout", "2s", "100.64.0.2"])
+        peers = {p["hostname"]: p for p in result["peers"]}
+        self.assertEqual(peers["macbook"]["latency_ms"], 8.5)
+        self.assertIsNone(peers["old-laptop"]["latency_ms"])
+
+    def test_info_cached_15s(self):
+        calls = []
+        with mock.patch.object(agent.subprocess, "run",
+                               side_effect=self._fake_run_factory(calls)):
+            first = agent.tailscale_info(now=1000.0)
+            second = agent.tailscale_info(now=1014.0)  # 缓存期内
+            self.assertEqual(len([c for c in calls if c[0][1] == "status"]), 1)
+            agent.tailscale_info(now=1016.0)  # 过期重新拉
+            self.assertEqual(len([c for c in calls if c[0][1] == "status"]), 2)
+        self.assertEqual(first, second)
+        # 返回的是拷贝，改返回值不污染缓存
+        first["peers"][0]["latency_ms"] = 999
+        with mock.patch.object(agent.subprocess, "run",
+                               side_effect=AssertionError("不该再跑子进程")):
+            again = agent.tailscale_info(now=1020.0)
+        self.assertNotEqual(again["peers"][0]["latency_ms"], 999)
+
+    def test_info_no_tailscale_returns_null(self):
+        with mock.patch.object(agent.subprocess, "run",
+                               side_effect=FileNotFoundError("tailscale")):
+            self.assertIsNone(agent.tailscale_info(now=1000.0))
+            # 失败结果也缓存，不每次请求都 spawn
+            self.assertIsNone(agent.tailscale_info(now=1005.0))
+
+    def test_info_status_failures_return_null(self):
+        failures = [
+            _completed([], stdout="not json"),
+            _completed([], stdout=json.dumps(FAKE_STATUS), returncode=1),
+        ]
+        for failure in failures:
+            agent._tailscale_cache = (None, None)
+            with mock.patch.object(agent.subprocess, "run",
+                                   return_value=failure):
+                self.assertIsNone(agent.tailscale_info(now=1000.0))
+        agent._tailscale_cache = (None, None)
+        with mock.patch.object(
+                agent.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired("tailscale", 3)):
+            self.assertIsNone(agent.tailscale_info(now=1000.0))
+
+    def test_info_ping_failure_keeps_structure(self):
+        def fake_run(args, **kwargs):
+            if args[1] == "status":
+                return _completed(args, stdout=json.dumps(FAKE_STATUS))
+            raise subprocess.TimeoutExpired("tailscale ping", 3)
+        with mock.patch.object(agent.subprocess, "run", side_effect=fake_run):
+            result = agent.tailscale_info(now=1000.0)
+        self.assertIsNotNone(result)
+        self.assertIsNone(result["peers"][0]["latency_ms"])
+
+    def test_pings_run_concurrently(self):
+        # 4 个在线 peer 的 ping 必须同时在跑才能凑齐 barrier，
+        # 串行实现会超时破 barrier、延迟全为 None。
+        barrier = threading.Barrier(4)
+
+        def fake_run(args, **kwargs):
+            if args[1] == "status":
+                status = json.loads(json.dumps(FAKE_STATUS))
+                status["Peer"] = {
+                    f"nodekey:{i}": {
+                        "HostName": f"peer{i}",
+                        "TailscaleIPs": [f"100.64.0.{10 + i}"],
+                        "Online": True,
+                    } for i in range(4)
+                }
+                return _completed(args, stdout=json.dumps(status))
+            barrier.wait(timeout=5)
+            return _completed(args, stdout="pong from x (100.64.0.10) "
+                                           "via DERP(hkg) in 3ms")
+
+        with mock.patch.object(agent.subprocess, "run", side_effect=fake_run):
+            result = agent.tailscale_info(now=1000.0)
+        self.assertEqual([p["latency_ms"] for p in result["peers"]],
+                         [3.0, 3.0, 3.0, 3.0])
+
+    def test_ping_total_budget_bounded(self):
+        def fake_run(args, **kwargs):
+            if args[1] == "status":
+                return _completed(args, stdout=json.dumps(FAKE_STATUS))
+            time.sleep(1)  # 慢 ping 不能拖住 /metrics
+            return _completed(args, stdout="pong from x (100.64.0.2) "
+                                           "via DERP(hkg) in 3ms")
+        with mock.patch.object(agent, "_TAILSCALE_PING_BUDGET", 0.2), \
+                mock.patch.object(agent.subprocess, "run", side_effect=fake_run):
+            start = time.monotonic()
+            result = agent.tailscale_info(now=1000.0)
+            elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.9)
+        self.assertIsNone(result["peers"][0]["latency_ms"])
+
+    def test_collect_metrics_includes_tailscale(self):
+        fake = {"self": {"hostname": "h", "dns_name": "", "ips": [],
+                         "online": True},
+                "peers": []}
+        with mock.patch.object(agent, "tailscale_info", return_value=fake), \
+                mock.patch.object(agent, "_expensive_info",
+                                  return_value=("", None, None)):
+            metrics = agent.collect_metrics()
+        self.assertEqual(metrics["tailscale"], fake)
 
 
 if __name__ == "__main__":
