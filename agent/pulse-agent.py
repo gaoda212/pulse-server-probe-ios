@@ -10,11 +10,14 @@ traffic_in/traffic_out 累计字节、process_count、uptime、os、hostname、c
 读不到的指标返回 null，不让整个请求崩掉。
 """
 import copy
+import glob
 import hmac
+import ipaddress
 import json
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -63,22 +66,34 @@ def cpu_percent():
     return _last_cpu_value
 
 
+_MEMINFO_KEYS = {"MemTotal", "MemAvailable", "MemFree", "Buffers",
+                 "Cached", "SwapTotal", "SwapFree"}
+
+
 def meminfo():
+    # 只解析用到的 7 个键、找齐就停，不把 meminfo 全部 50 多行
+    # 都 split/转 int（R2S 这类小核上每请求都省一点）。
     info = {}
-    for line in read("/proc/meminfo").splitlines():
-        if ":" not in line:
-            continue
-        key, rest = line.split(":", 1)
-        fields = rest.split()
-        if fields and fields[0].isdigit():
-            info[key.strip()] = int(fields[0]) * 1024  # kB -> bytes
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                key, sep, rest = line.partition(":")
+                if not sep or key not in _MEMINFO_KEYS:
+                    continue
+                fields = rest.split()
+                if fields and fields[0].isdigit():
+                    info[key] = int(fields[0]) * 1024  # kB -> bytes
+                    if len(info) == len(_MEMINFO_KEYS):
+                        break
+    except Exception:
+        pass
     return info
 
 
 def percent(used, total):
     if used is None or not total:
         return None
-    return round(used / total * 100, 1)
+    return round(min(max(used / total * 100, 0.0), 100.0), 1)
 
 
 def disk_stats(path=None):
@@ -153,16 +168,24 @@ def virtualization():
 
 
 def connection_count():
-    # 流式数行：连接表大时不把整个文件和行列表都 materialize。
+    # 按块数换行符：逐行 genexpr 在连接表大时是纯 Python 循环，
+    # bytes.count 是 C 实现；分块读也不把整个文件 materialize。
     total = 0
     seen = False
     for path in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
-            with open(path) as f:
-                count = sum(1 for _ in f) - 1  # 去表头
+            lines = 0
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    lines += chunk.count(b"\n")
+            count = lines - 1  # 去表头
         except Exception:
             continue
-        if count > 0:
+        if count >= 0:
+            # 只有表头（0 条连接）也是有效读数，不能报 null
             seen = True
             total += count
     return total if seen else None
@@ -183,7 +206,22 @@ def uptime_seconds():
         return None
 
 
+_binary_cache = {}
+
+
+def _binary_available(name):
+    """命令是否存在只查一次：没装 nvidia-smi 的机器（R2S）以前每次
+    缓存过期都白试一次 exec。装/卸命令后重启 agent 生效。"""
+    if name not in _binary_cache:
+        _binary_cache[name] = shutil.which(name) is not None
+    return _binary_cache[name]
+
+
 def gpu_info():
+    if not _binary_available("nvidia-smi"):
+        for line in read("/proc/driver/nvidia/version").splitlines():
+            if line.strip(): return line.strip(), None
+        return "", None
     try:
         out = subprocess.run(["nvidia-smi","--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
@@ -196,9 +234,15 @@ def gpu_info():
         if line.strip(): return line.strip(), None
     return "", None
 
+_thermal_paths = None
+
+
 def cpu_temp():
-    import glob
-    for path in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+    # 传感器路径只 glob 一次，以前每次请求都扫 /sys 目录
+    global _thermal_paths
+    if _thermal_paths is None:
+        _thermal_paths = sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp"))
+    for path in _thermal_paths:
         try:
             v=float(read(path).strip())
             return round(v/1000 if v>1000 else v,1)
@@ -206,6 +250,8 @@ def cpu_temp():
     return None
 
 def docker_containers():
+    if not _binary_available("docker"):
+        return None
     try:
         out=subprocess.run(["docker","ps","-q"],capture_output=True,text=True,timeout=3)
         if out.returncode==0: return len([x for x in out.stdout.splitlines() if x.strip()])
@@ -221,6 +267,9 @@ _TAILSCALE_PING_TIMEOUT = 3     # 单个 ping 子进程超时(秒)，命令本�
 _TAILSCALE_PING_BUDGET = 3.5    # 所有 peer 并发 ping 的总预算(秒)，超了延迟记 null
 _tailscale_cache = (None, None)  # (monotonic 时刻, 结果或 None)
 _tailscale_lock = threading.Lock()
+_tailscale_refreshing = False
+_tailscale_refresh_done = threading.Event()
+_tailscale_refresh_done.set()
 
 
 def _ts_str(value):
@@ -229,7 +278,7 @@ def _ts_str(value):
 
 def _ts_int(value):
     try:
-        return int(value)
+        return max(int(value), 0)
     except (TypeError, ValueError):
         return 0
 
@@ -326,7 +375,9 @@ def _ping_target(peer):
             return ip
     if peer["ips"]:
         return peer["ips"][0]
-    return peer["dns_name"] or peer["hostname"]
+    target = peer["dns_name"] or peer["hostname"]
+    # 以 - 开头会被 tailscale ping 当选项解析，不 ping 这种目标
+    return target if target and not target.startswith("-") else str()
 
 
 def _tailscale_ping(target):
@@ -386,18 +437,45 @@ def _fetch_tailscale():
     return result
 
 
+def _refresh_tailscale_async():
+    global _tailscale_cache, _tailscale_refreshing
+    try:
+        result = _fetch_tailscale()
+        with _tailscale_lock:
+            _tailscale_cache = (time.monotonic(), result)
+    finally:
+        with _tailscale_lock:
+            _tailscale_refreshing = False
+        _tailscale_refresh_done.set()
+
+
 def tailscale_info(now=None):
-    """带 15 秒缓存的 Tailscale 状态；无 tailscale 时返回 None。"""
-    global _tailscale_cache
+    """带 15 秒缓存的 Tailscale 状态；无 tailscale 时返回 None。
+
+    缓存过期但有旧值时先返回旧值、后台刷新（stale-while-revalidate）：
+    以前过期那次请求要同步等 status+全部 peer ping，某个 peer ping
+    超时就拖 2 秒多（R2S 实测 2.3s），App 每 30 秒轮询几乎次次中招。
+    只有完全没缓存（刚启动）才同步拉，启动预热会先填好。"""
+    global _tailscale_cache, _tailscale_refreshing
     now = time.monotonic() if now is None else now
     cached_at, cached = _tailscale_cache
     if cached_at is not None and now - cached_at < _TAILSCALE_CACHE_TTL:
         return copy.deepcopy(cached)
+    if cached_at is not None:
+        with _tailscale_lock:
+            # 双检：等锁期间别的请求可能已刷新/已起后台刷新
+            cached_at, cached = _tailscale_cache
+            if now - cached_at < _TAILSCALE_CACHE_TTL:
+                return copy.deepcopy(cached)
+            if not _tailscale_refreshing:
+                _tailscale_refreshing = True
+                _tailscale_refresh_done.clear()
+                threading.Thread(target=_refresh_tailscale_async,
+                                 daemon=True).start()
+            return copy.deepcopy(cached)
     with _tailscale_lock:
-        # 拿到锁后再查一次：等锁期间可能已有别的请求刷新过缓存，
-        # 避免并发请求各 spawn 一轮 status+ping。
         cached_at, cached = _tailscale_cache
-        if cached_at is not None and now - cached_at < _TAILSCALE_CACHE_TTL:
+        if cached_at is not None:
             return copy.deepcopy(cached)
         result = _fetch_tailscale()
         _tailscale_cache = (now, result)
@@ -406,24 +484,47 @@ def tailscale_info(now=None):
 
 _expensive_cache = (0.0, "", None, None)  # (时刻, gpu 名, gpu%, docker 数)
 _expensive_lock = threading.Lock()
+_expensive_refreshing = False
+_EXPENSIVE_TTL = 15
+
+
+def _fetch_expensive():
+    global _expensive_cache
+    gpu_name, gpu_pct = gpu_info()
+    docker_count = docker_containers()
+    _expensive_cache = (time.monotonic(), gpu_name, gpu_pct, docker_count)
+    return gpu_name, gpu_pct, docker_count
+
+
+def _refresh_expensive_async():
+    global _expensive_refreshing
+    try:
+        _fetch_expensive()
+    finally:
+        with _expensive_lock:
+            _expensive_refreshing = False
 
 
 def _expensive_info():
     """nvidia-smi / docker ps 是子进程，每次请求都跑太重，缓存 15 秒。
-    带锁双检：缓存过期瞬间并发请求只让一个去 spawn 子进程，
-    其余等它填好缓存，不 stampede。"""
-    global _expensive_cache
-    now = time.time()
-    if now - _expensive_cache[0] < 15:
+    过期有旧值时先返回旧值后台刷新（同 tailscale_info，docker ps
+    在 R2S 上约 110ms，不该让轮询请求等）；没缓存才同步拉。"""
+    global _expensive_refreshing
+    if time.monotonic() - _expensive_cache[0] < _EXPENSIVE_TTL:
         return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
-    with _expensive_lock:
-        now = time.time()
-        if now - _expensive_cache[0] < 15:
+    if _expensive_cache[0] > 0:
+        with _expensive_lock:
+            if time.monotonic() - _expensive_cache[0] < _EXPENSIVE_TTL:
+                return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
+            if not _expensive_refreshing:
+                _expensive_refreshing = True
+                threading.Thread(target=_refresh_expensive_async,
+                                 daemon=True).start()
             return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
-        gpu_name, gpu_pct = gpu_info()
-        docker_count = docker_containers()
-        _expensive_cache = (now, gpu_name, gpu_pct, docker_count)
-        return gpu_name, gpu_pct, docker_count
+    with _expensive_lock:
+        if _expensive_cache[0] > 0:
+            return _expensive_cache[1], _expensive_cache[2], _expensive_cache[3]
+        return _fetch_expensive()
 
 
 _static_info = None
@@ -526,13 +627,50 @@ def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
 
 
 def collect_metrics(now=None):
-    # nvidia-smi/docker/tailscale 子进程可能慢几秒，先在锁外跑（都有 15 秒缓存），
-    # 免得一个慢请求堵住所有 /metrics；差值采样状态仍串行化。
-    expensive = _expensive_info()
-    tailscale = tailscale_info()
+    # 两组探测都有缓存时（过期也是先回旧值、后台刷新，永不阻塞），
+    # 直接顺序取，不再每请求新建一个 2 线程的 ThreadPoolExecutor——
+    # 线程创建/回收是 R2S 上每请求可测的固定开销。
+    # 只有某组完全没缓存、首次可能同步等子进程时才并行跑，
+    # 免得两组首次探测串行叠加、也免得慢请求堵住所有 /metrics。
+    if _expensive_cache[0] > 0 and _tailscale_cache[0] is not None:
+        expensive = _expensive_info()
+        tailscale = tailscale_info()
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            expensive_f = pool.submit(_expensive_info)
+            tailscale_f = pool.submit(tailscale_info)
+            expensive = expensive_f.result()
+            tailscale = tailscale_f.result()
     with _collect_lock:
         return _collect_metrics_locked(now=now, expensive=expensive,
                                        tailscale=tailscale)
+
+
+# /metrics 响应体 1 秒合并缓存：App 默认 30 秒轮询不受影响，
+# 但多设备/多页面同时拉、或手贱连点刷新时，1 秒内的请求共用
+# 同一份已序列化响应，不重复读 /proc、重复算差值——顺带让
+# cpu/net 速率的采样间隔不被并发请求切得太碎、数值更稳。
+# 鉴权在查缓存之前做，未授权请求拿不到缓存体。
+_METRICS_BODY_TTL = 1.0
+_metrics_body_cache = (0.0, b"")  # (monotonic 时刻, JSON bytes)
+_metrics_body_lock = threading.Lock()
+
+
+def metrics_body(now=None):
+    global _metrics_body_cache
+    now = time.monotonic() if now is None else now
+    cached_at, cached = _metrics_body_cache
+    if cached and now - cached_at < _METRICS_BODY_TTL:
+        return cached
+    with _metrics_body_lock:
+        # 双检：等锁期间别的请求可能已生成新响应
+        cached_at, cached = _metrics_body_cache
+        if cached and now - cached_at < _METRICS_BODY_TTL:
+            return cached
+        body = json.dumps(collect_metrics(),
+                          separators=(",", ":")).encode()
+        _metrics_body_cache = (now, body)
+        return body
 
 
 def authorized(headers, token):
@@ -545,12 +683,34 @@ def authorized(headers, token):
             or hmac.compare_digest(api_key, token_bytes))
 
 
+def is_private_client(address):
+    """来源是否在局域网/tailnet 内：/tailscale 只读端点免 token 的门槛。
+
+    /metrics（含整机指标）仍要 token；/tailscale 只回 peer 状态，
+    App 默认直连不用用户再填任何 API/Key，但公网来源一律拒绝。
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except (ValueError, TypeError):
+        return False
+    # 显式网段白名单：不用 is_private——它把文档保留段
+    # （203.0.113.0/24 等）也算私网，口径太宽。
+    return any(ip in ipaddress.ip_network(net) for net in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "100.64.0.0/10",  # tailnet CGNAT 段
+        "127.0.0.0/8", "169.254.0.0/16",
+        "::1/128", "fe80::/10", "fc00::/7"))
+
+
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """并发连接封顶：ThreadingHTTPServer 每连接一线程且无上限，
     慢连接/连接洪泛能把线程和内存堆爆。超过上限直接回 503。"""
     daemon_threads = True
     allow_reuse_address = True
     max_concurrent = 32
+    # 默认 listen backlog 只有 5：并发上限 32 但排队位 5，
+    # 突发连接（多设备同时轮询）会在 accept 前就被拒。
+    request_queue_size = 64
 
     def __init__(self, *args, **kwargs):
         self._slots = threading.BoundedSemaphore(self.max_concurrent)
@@ -581,6 +741,17 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 10  # 慢连接不能无限占线程
+    # 不在 Server 头里报 Python 版本（默认 BaseHTTP/3.x Python/3.x）
+    server_version = "NexusAgent"
+    sys_version = ""
+
+    def _method_not_allowed(self):
+        self._send(405, {"error": "method not allowed, use GET /metrics"})
+
+    do_POST = _method_not_allowed
+    do_PUT = _method_not_allowed
+    do_DELETE = _method_not_allowed
+    do_PATCH = _method_not_allowed
 
     def do_HEAD(self):
         if self.path.split("?", 1)[0].rstrip("/") in ("/healthz", ""):
@@ -596,21 +767,43 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         if path == "/healthz":
             return self._send(200, {"ok": True})
+        if path == "/tailscale":
+            token = os.environ.get("PULSE_TOKEN", "")
+            client = self.client_address[0] if self.client_address else ""
+            if not (authorized(self.headers, token)
+                    or is_private_client(client)):
+                return self._send(401, {"error": "unauthorized"})
+            try:
+                return self._send(200, {"tailscale": tailscale_info()})
+            except Exception as exc:
+                print(f"tailscale_info 失败: {exc!r}", flush=True)
+                return self._send(500, {"error": "collect failed"})
         if path not in ("/metrics", "/"):
             return self._send(404, {"error": "not found, use /metrics"})
         token = os.environ.get("PULSE_TOKEN", "")
         if not authorized(self.headers, token):
             return self._send(401, {"error": "unauthorized"})
-        self._send(200, collect_metrics())
+        try:
+            body = metrics_body()
+        except Exception as exc:  # 采集崩了也回 JSON 500，不直接断连接
+            print(f"collect_metrics 失败: {exc!r}", flush=True)
+            return self._send(500, {"error": "collect failed"})
+        self._send_bytes(200, body)
 
     def _send(self, code, payload):
-        body = json.dumps(payload).encode()
+        self._send_bytes(code, json.dumps(
+            payload, separators=(",", ":")).encode())
+
+    def _send_bytes(self, code, body):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 客户端提前断开不打 traceback
 
     def log_message(self, *args):
         pass
@@ -628,7 +821,15 @@ if __name__ == "__main__":
               "建议 PULSE_TOKEN=你的令牌 python3 pulse-agent.py", flush=True)
     host = os.environ.get("PULSE_HOST", "0.0.0.0")
     print(f"pulse-agent 监听 {host}:{port}，GET /metrics", flush=True)
-    collect_metrics()  # 预热 CPU/网速差值采样，第一次请求就有数
+    # 线程栈封小：默认 8MB/线程，32 并发 + ping 线程池的虚拟内存
+    # 和触碰页都白占；512KB 对本 agent 的调用深度足够。
+    try:
+        threading.stack_size(512 * 1024)
+    except (ValueError, RuntimeError):
+        pass
+    # 预热放后台：以前同步预热要等 tailscale ping 完才开始监听，
+    # 重启后几秒内 healthz/metrics 都连不上。
+    threading.Thread(target=collect_metrics, daemon=True).start()
     # 多线程（并发封顶 32）：一个慢请求（子进程探测）不能堵住
     # 健康检查和其他请求，连接洪泛也不能把线程堆爆。
     class Server(_BoundedThreadingHTTPServer):
@@ -636,4 +837,8 @@ if __name__ == "__main__":
     if ":" in host:  # IPv6 监听
         import socket as _socket
         Server.address_family = _socket.AF_INET6
-    Server((host, port), Handler).serve_forever()
+    try:
+        server = Server((host, port), Handler)
+    except OSError as exc:
+        raise SystemExit(f"监听 {host}:{port} 失败：{exc}（检查 PULSE_HOST/PULSE_PORT，端口是否被占用）")
+    server.serve_forever()

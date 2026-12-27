@@ -2,10 +2,13 @@ import SwiftUI
 
 // MARK: - Tailscale 监控
 //
-// 数据两个来源，Agent 优先：
-// 1. 任一设备的 Agent 在 metrics JSON 里上报 tailscale 字段
+// 数据来源，Agent 优先、默认接好不用填：
+// 1. 任一已添加设备的 Agent 在 metrics JSON 里上报 tailscale 字段
 //    （self/peers，见 MetricsParser.parseTailscale），有延迟/直连/DERP/流量，最全。
-// 2. 备选源：用户在本页配置 tailnet + API Key 后，拉
+// 2. 默认源：直连 nanopi-r2s Agent 的 /tailscale 只读端点
+//    （局域网 192.168.5.10 / tailnet 100.94.109.120，Agent 侧
+//    仅私网来源免 token），没添加设备也直接有数据。
+// 3. 备选源：用户在本页配置 tailnet + API Key 后，拉
 //    api.tailscale.com 的 devices 列表（只有在线/IP/OS/首选 DERP，
 //    没有直连地址和流量，如实标注，不编造）。
 // API Key 只存 Keychain（key = "tailscaleAPIKey"），tailnet 存 UserDefaults。
@@ -144,11 +147,40 @@ enum TailscaleAPIClient {
     }
 }
 
+/// 默认源：nanopi-r2s Agent /tailscale，局域网优先、tailnet 兜底。
+/// 不用用户填地址/token/API，打开页面就拉。
+enum DefaultTailscaleAgentClient {
+    static let endpoints = [
+        "http://192.168.5.10:9100/tailscale",
+        "http://100.94.109.120:9100/tailscale",
+    ]
+
+    static func fetchStatus() async -> TailscaleStatus? {
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 4
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            guard let (data, response) = try? await BoundedHTTP.shared.fetch(
+                    request, limit: 2 * 1024 * 1024),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data)
+                      as? [String: Any],
+                  let status = MetricsParser.parseTailscale(obj["tailscale"])
+            else { continue }
+            return status
+        }
+        return nil
+    }
+}
+
 // MARK: - 页面
 
 struct TailscaleView: View {
     @EnvironmentObject var store: ServerStore
     @State private var apiStatus: TailscaleStatus?
+    @State private var defaultStatus: TailscaleStatus?
+    @State private var loadingDefault = false
     @State private var apiError: String?
     @State private var loadingAPI = false
     @State private var showingSettings = false
@@ -179,12 +211,14 @@ struct TailscaleView: View {
 
     var body: some View {
         let agent = agentSource
-        let status = agent?.status ?? apiStatus
+        let status = agent?.status ?? defaultStatus ?? apiStatus
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 if let status, !status.isEmpty {
                     summary(status, sourceText: agent.map { "Agent · \($0.serverName) 上报" }
-                        ?? "Tailscale API")
+                        ?? (defaultStatus != nil
+                            ? "Agent · nanopi-r2s 上报（默认）"
+                            : "Tailscale API"))
                     SectionHeader(title: "设备", trailing: "\(status.totalCount) 台")
                     ForEach(sortedPeers(status)) { peer in
                         TailscalePeerRow(peer: peer).equatable()
@@ -225,7 +259,10 @@ struct TailscaleView: View {
             }
         }
         .refreshable { await refreshAll() }
-        .task { await loadAPIIfNeeded() }
+        .task {
+            await loadDefaultIfNeeded()
+            await loadAPIIfNeeded()
+        }
         .onChange(of: store.metrics) { _ in
             // Agent 数据到了就不用 API；Agent 一直没有且已配置 API 时补拉一次。
             Task { await loadAPIIfNeeded() }
@@ -289,11 +326,13 @@ struct TailscaleView: View {
         VStack(spacing: PulseLayout.cardSpacing) {
             EmptyStateCard(
                 systemImage: "point.3.connected.trianglepath.dotted",
-                title: "还没有 Tailscale 数据",
-                message: "两种接法选一：让一台已添加设备的 Agent 在 metrics 里上报 "
-                    + "tailscale 字段（self/peers，含直连/DERP、延迟和流量）；"
-                    + "或配置 Tailscale API，用 tailnet + API Key 拉设备列表。",
-                actionTitle: "配置 Tailscale API") { showingSettings = true }
+                title: loadingDefault ? "正在连接 nanopi-r2s Agent…" : "还没有 Tailscale 数据",
+                message: "已默认直连 nanopi-r2s 的 Agent 拉取（局域网与 tailnet "
+                    + "两个地址），不用填 API。拉不到时确认手机在家中网络或 "
+                    + "Tailscale 已连接、R2S 在线，再点重新拉取。",
+                actionTitle: "重新拉取") {
+                    Task { await refreshAll() }
+                }
             if TailscaleAPIConfig.isConfigured {
                 Button(loadingAPI ? "正在拉取…" : "重新拉取 Tailscale API") {
                     Task { await loadAPIIfNeeded(force: true) }
@@ -307,14 +346,29 @@ struct TailscaleView: View {
     @MainActor
     private func refreshAll() async {
         await store.refresh()
+        await loadDefaultIfNeeded(force: true)
         await loadAPIIfNeeded(force: true)
+    }
+
+    /// 默认源拉取：已添加设备 Agent 有数据就不拉；拉到后保留，
+    /// 手动刷新才强制更新（Agent 侧 15 秒缓存，频繁拉没意义）。
+    @MainActor
+    private func loadDefaultIfNeeded(force: Bool = false) async {
+        guard agentSource == nil, !loadingDefault else { return }
+        if !force && defaultStatus != nil { return }
+        loadingDefault = true
+        defer { loadingDefault = false }
+        if let status = await DefaultTailscaleAgentClient.fetchStatus() {
+            defaultStatus = status
+        }
     }
 
     /// 只有 Agent 没数据且配置了 API 时才拉备选源；
     /// force 时（手动刷新/改完设置）配置变了或还没拉到才重拉，避免重复请求。
     @MainActor
     private func loadAPIIfNeeded(force: Bool = false) async {
-        guard agentSource == nil, TailscaleAPIConfig.isConfigured, !loadingAPI else { return }
+        guard agentSource == nil, defaultStatus == nil,
+              TailscaleAPIConfig.isConfigured, !loadingAPI else { return }
         // 非强制（进页面/metrics 变化）且已拉到、配置没变就不重复请求；
         // 强制（手动刷新/改完设置）总是重拉拿新数据。
         if !force && apiStatus != nil && loadedConfigFingerprint == configFingerprint { return }

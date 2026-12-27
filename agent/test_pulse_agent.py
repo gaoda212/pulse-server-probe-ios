@@ -32,6 +32,16 @@ class TestAgent(unittest.TestCase):
         self.assertIsNone(agent.percent(1, 0))
         self.assertIsNone(agent.percent(1, None))
 
+    def test_percent_clamped(self):
+        self.assertEqual(agent.percent(150, 100), 100.0)
+        self.assertEqual(agent.percent(-5, 100), 0.0)
+
+    def test_ping_target_rejects_option_like(self):
+        peer = {"ips": [], "dns_name": "", "hostname": "-evil"}
+        self.assertEqual(agent._ping_target(peer), "")
+        peer["hostname"] = "apple-tv"
+        self.assertEqual(agent._ping_target(peer), "apple-tv")
+
     def test_authorized(self):
         self.assertTrue(agent.authorized(FakeHeaders(), ""))
         self.assertTrue(agent.authorized(FakeHeaders({"Authorization": "Bearer s3cret"}), "s3cret"))
@@ -89,6 +99,36 @@ class TestAgent(unittest.TestCase):
                 "    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n")
         self.assertEqual(agent.parse_net_dev(text), (1000, 2000))
 
+    def test_meminfo_only_needed_keys(self):
+        info = agent.meminfo()
+        self.assertLessEqual(set(info), agent._MEMINFO_KEYS)
+        if os.path.exists("/proc/meminfo"):
+            self.assertIn("MemTotal", info)
+
+    def test_connection_count_counts_lines(self):
+        import io
+        files = {
+            "/proc/net/tcp": io.BytesIO(b"header\n" + b"row\n" * 7),
+            "/proc/net/tcp6": io.BytesIO(b"header\n" + b"row\n" * 3),
+        }
+        with mock.patch("builtins.open",
+                        side_effect=lambda path, mode="r": files[path]):
+            self.assertEqual(agent.connection_count(), 10)
+
+    def test_metrics_body_coalesced_1s(self):
+        agent._metrics_body_cache = (0.0, b"")
+        self.addCleanup(setattr, agent, "_metrics_body_cache", (0.0, b""))
+        calls = []
+        with mock.patch.object(
+                agent, "collect_metrics",
+                side_effect=lambda: calls.append(1) or {"online": True}):
+            first = agent.metrics_body(now=1000.0)
+            second = agent.metrics_body(now=1000.5)  # 1 秒内共用
+            self.assertEqual(first, second)
+            self.assertEqual(len(calls), 1)
+            agent.metrics_body(now=1001.5)  # 过期重新采集
+            self.assertEqual(len(calls), 2)
+
     def test_net_rate_never_negative(self):
         agent._last_net = (1000.0, 10**12, 10**12)  # 模拟计数器重置
         m = agent.collect_metrics(now=1001.0)
@@ -143,6 +183,17 @@ FAKE_STATUS = {
 
 def _completed(args, stdout="", returncode=0):
     return subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr="")
+
+
+class TestPrivateClient(unittest.TestCase):
+    def test_lan_and_tailnet_allowed(self):
+        for ip in ("192.168.5.20", "10.0.0.2", "172.16.1.2",
+                   "100.94.109.120", "127.0.0.1", "::1", "fe80::1"):
+            self.assertTrue(agent.is_private_client(ip), ip)
+
+    def test_public_rejected(self):
+        for ip in ("8.8.8.8", "1.2.3.4", "203.0.113.9", "", "nope", None):
+            self.assertFalse(agent.is_private_client(ip), ip)
 
 
 class TestTailscale(unittest.TestCase):
@@ -237,14 +288,18 @@ class TestTailscale(unittest.TestCase):
             first = agent.tailscale_info(now=1000.0)
             second = agent.tailscale_info(now=1014.0)  # 缓存期内
             self.assertEqual(len([c for c in calls if c[0][1] == "status"]), 1)
-            agent.tailscale_info(now=1016.0)  # 过期重新拉
+            stale = agent.tailscale_info(now=1016.0)  # 过期先回旧值
+            self.assertEqual(stale, second)
+            # 后台刷新随后完成，再拉一次 status
+            self.assertTrue(agent._tailscale_refresh_done.wait(timeout=5))
             self.assertEqual(len([c for c in calls if c[0][1] == "status"]), 2)
         self.assertEqual(first, second)
         # 返回的是拷贝，改返回值不污染缓存
         first["peers"][0]["latency_ms"] = 999
         with mock.patch.object(agent.subprocess, "run",
-                               side_effect=AssertionError("不该再跑子进程")):
+                               side_effect=AssertionError("过期只回旧值")):
             again = agent.tailscale_info(now=1020.0)
+            agent._tailscale_refresh_done.wait(timeout=5)
         self.assertNotEqual(again["peers"][0]["latency_ms"], 999)
 
     def test_info_no_tailscale_returns_null(self):
