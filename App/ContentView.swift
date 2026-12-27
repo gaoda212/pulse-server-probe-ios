@@ -1785,7 +1785,7 @@ struct BackupSettingsView: View {
     @State private var importText = ""
     @State private var importResult = ""
     @State private var copiedBackup = false
-    @State private var backupText = 
+    @State private var backupText = ""
 
     var body: some View {
         Form {

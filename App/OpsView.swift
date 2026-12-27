@@ -71,7 +71,7 @@ struct NotifyChannelsView: View {
     @State private var tgToken = ""
     @State private var tgChat = ""
     @State private var bark = ""
-    @State private var sentText = 
+    @State private var sentText = ""
     var body: some View {
         Form {
             Section("Webhook") {
