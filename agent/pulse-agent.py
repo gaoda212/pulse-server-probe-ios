@@ -686,8 +686,9 @@ def authorized(headers, token):
 def is_private_client(address):
     """来源是否在局域网/tailnet 内：/tailscale 只读端点免 token 的门槛。
 
-    /metrics（含整机指标）仍要 token；/tailscale 只回 peer 状态，
-    App 默认直连不用用户再填任何 API/Key，但公网来源一律拒绝。
+    /metrics 与 /tailscale 对局域网/tailnet 来源免 token，
+    App 预填 R2S 默认直连不用用户再填任何 API/Key；
+    公网来源仍要 token，一律拒绝无 token 访问。
     """
     try:
         ip = ipaddress.ip_address(address)
@@ -785,7 +786,9 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/metrics", "/"):
             return self._send(404, {"error": "not found, use /metrics"})
         token = os.environ.get("PULSE_TOKEN", "")
-        if not authorized(self.headers, token):
+        client = self.client_address[0] if self.client_address else ""
+        if not (authorized(self.headers, token)
+                or is_private_client(client)):
             return self._send(401, {"error": "unauthorized"})
         try:
             body = metrics_body()

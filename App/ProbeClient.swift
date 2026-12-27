@@ -171,8 +171,23 @@ enum ProbeClient {
                     r.setValue("Bearer \(s.token)", forHTTPHeaderField: "Authorization")
                     r.setValue(s.token, forHTTPHeaderField: "X-API-Key")
                 }
-                let (data, resp) = try await BoundedHTTP.shared.fetch(
-                    r, limit: metricsLimit)
+                let (data, resp): (Data, URLResponse)
+                do {
+                    (data, resp) = try await BoundedHTTP.shared.fetch(
+                        r, limit: metricsLimit)
+                } catch {
+                    // 预填 R2S 在外网时局域网地址不通，自动改走
+                    // tailnet 地址重试，不用用户改配置。
+                    guard r.url?.host == "192.168.5.10",
+                          var comps = r.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+                    else { throw error }
+                    comps.host = "100.94.109.120"
+                    guard let alt = comps.url else { throw error }
+                    var r2 = URLRequest(url: alt)
+                    r2.timeoutInterval = 12
+                    (data, resp) = try await BoundedHTTP.shared.fetch(
+                        r2, limit: metricsLimit)
+                }
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(code) else {
                     return Metrics(online: false,

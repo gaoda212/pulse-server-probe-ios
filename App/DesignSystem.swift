@@ -413,61 +413,37 @@ enum PulseTab: String, CaseIterable, Identifiable {
 struct PulsePillTabBar: View {
     @Binding var selection: PulseTab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 透镜连续位置（Tab 下标为单位）；nil = 未拖动。
-    @State private var dragPosition: CGFloat?
-    /// 拖动速度归一化 0–1，驱动透镜拉长/拖尾；停手衰减回 0。
-    @State private var stretch: CGFloat = 0
-    /// 移动方向 -1 / 0 / 1，驱动前缘探出。
-    @State private var dragDirection: CGFloat = 0
-    @State private var isPressing = false
-    /// 手势是否进行中：与 dragPosition 分开记。松手后
-    /// dragPosition 保留 0.5 秒播吸附动画，快速连点/连拖时
-    /// 新手势若靠 dragPosition 判开始会被误判为续拖、不递增
-    /// session，旧定时器随后把新拖动的透镜清掉（滑块跳没）。
-    @State private var isDragging = false
-    /// 本次手势是否已竖向取消（手指明显上/下划出药丸）：
-    /// 取消后松手不切换、透镜回原选中项。
-    @State private var dragCancelled = false
-    /// 手势是否被系统持有：GestureState 在手势结束或被系统
-    /// 取消（滚动抢占/来电等）时自动复位，DragGesture 却没有
-    /// onCancelled——靠它检测取消并复位，免得透镜卡在半路、
-    /// 下一次点按被误判为续拖。
-    @GestureState private var gestureActive = false
-    @State private var lastHapticIndex: Int?
-    @State private var dragSession = 0
-    @State private var lastSample: (position: CGFloat, time: Date)?
-
+    /// 滑块重写（2026-12-27 真机反馈滑块卡在两项之间）：
+    /// 透镜位置只由 GestureState 驱动——手势结束/被系统
+    /// 取消时系统自动复位为 nil，透镜必然回到选中项，
+    /// 不再靠 @State + 定时器清位（旧版清位/取消竞态会
+    /// 把透镜留在半路）。无预测甩位、无拉长拖尾状态机。
+    private struct DragState: Equatable {
+        var position: CGFloat?
+        var cancelled = false
+    }
+    @GestureState private var drag = DragState()
     private let spacing: CGFloat = 2
     private let itemHeight: CGFloat = 44
     private var tabs: [PulseTab] { PulseTab.allCases }
     private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
+    private var isPressing: Bool { drag.position != nil }
     private var effectivePosition: CGFloat {
-        dragPosition ?? CGFloat(selectedIndex)
+        drag.position ?? CGFloat(selectedIndex)
     }
-
-    /// 选中色：全 App 单一主色，拖动不变色。
     private var ambientColor: Color { NexusPalette.accent }
-    /// 弹性吸附：低阻尼带过冲，像液体回弹；减动效时平滑收尾。
     private var snapAnimation: Animation {
         reduceMotion
             ? .easeOut(duration: 0.15)
-            : .spring(response: 0.42, dampingFraction: 0.72)
+            : .spring(response: 0.34, dampingFraction: 0.82)
     }
 
     var body: some View {
         GeometryReader { geo in
             let count = CGFloat(tabs.count)
-            // 内宽扣掉栏体 padding：手势区含 padding 环
-            // （此前 5pt 环是死区，点/拖边缘无反应）。
             let innerWidth = max(0, geo.size.width - 10)
-            // 窄分屏下 itemWidth 不能为负（负 frame/透镜宽度未定义）。
             let itemWidth = max(0, (innerWidth - spacing * (count - 1)) / count)
             let step = itemWidth + spacing
-            // 图标行是唯一参与布局的层；辉光/透镜放 background，
-            // 不参与尺寸计算（旧版辉光高 92pt 撑大 ZStack，
-            // 把图标行顶到栏外、标签掉到栏下，真机实测溢出）。
-            // background 容器固定栏内尺寸并裁成胶囊，辉光与透镜
-            // 再怎么形变都出不了栏体。
             HStack(spacing: spacing) {
                 ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
                     item(tab, index: index, width: itemWidth)
@@ -475,40 +451,39 @@ struct PulsePillTabBar: View {
             }
             .frame(width: innerWidth, height: itemHeight)
             .background(alignment: .leading) {
+                // 关键修复：frame 必须 alignment:.leading。
+                // 旧版默认居中，ZStack 宽=辉光宽（1.7 项），
+                // 被居中平移 (innerWidth-辉光宽)/2，透镜
+                // 恒偏右卡在两项之间——这就是真机滑块错位。
                 ZStack(alignment: .leading) {
                     ambientGlow(itemWidth: itemWidth, step: step,
                                 totalWidth: innerWidth)
                     lens(itemWidth: itemWidth, step: step,
                          totalWidth: innerWidth)
                 }
-                .frame(width: innerWidth, height: itemHeight)
+                .frame(width: innerWidth, height: itemHeight,
+                       alignment: .leading)
                 .clipShape(Capsule())
             }
             .padding(5)
             .contentShape(Capsule())
             .gesture(dragGesture(step: step, itemWidth: itemWidth))
-            // 手势被系统取消时 onEnded 不触发，GestureState
-            // 复位是唯一信号：此时 isDragging 还为 true 即判定
-            // 取消，透镜回原选中项。正常松手 onEnded 先把
-            // isDragging 置 false，这里不误触发。
-            .onChange(of: gestureActive) { active in
-                guard !active, isDragging else { return }
-                resetDragAfterCancel()
-            }
         }
         .frame(height: itemHeight + 10)
         .modifier(PulsePillGlass())
         .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
+        // 松手/取消：drag.position 复位 nil 与 selection
+        // 变化都触发吸附动画，透镜弹性落到选中项正中。
         .animation(snapAnimation, value: selection)
+        .animation(snapAnimation, value: drag.position == nil)
+        .onChange(of: drag.position.map { nearestIndex($0) }) { idx in
+            if idx != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        }
     }
 
-    /// 环境光晕：径向渐变椭圆跟随透镜中心、颜色随位置迁移，
-    /// 收在栏内（宽 1.7 项、高 = 栏内高），不再溢出屏幕。
-    /// 纯渐变无 blur，拖动重绘廉价。
     private func ambientGlow(itemWidth: CGFloat, step: CGFloat,
                              totalWidth: CGFloat) -> some View {
         let glowWidth = itemWidth * 1.7
-        let glowHeight = itemHeight
         let rawCenterX = effectivePosition * step + itemWidth / 2
         let centerX = min(max(rawCenterX, glowWidth / 2),
                           max(totalWidth - glowWidth / 2, glowWidth / 2))
@@ -519,45 +494,25 @@ struct PulsePillTabBar: View {
                          .clear],
                 center: .center, startRadius: 0,
                 endRadius: glowWidth / 2))
-            .frame(width: glowWidth, height: glowHeight)
+            .frame(width: glowWidth, height: itemHeight)
             .offset(x: centerX - glowWidth / 2, y: 0)
             .allowsHitTesting(false)
     }
 
-    // MARK: 液态透镜
-
-    /// 透镜几何：静止 = 一项宽；按下微胀；拖动按速度横向拉长
-    /// （最高约 1.36 项宽）且中心向前缘探出；两端橡皮筋区
-    /// 压扁（边缘挤压）。高度封顶栏内高，中心钳在栏内，
-    /// 透镜永远完整留在栏体里（真机反馈掉到栏外后收紧）。
+    /// 透镜：静止一项宽，按下微胀；中心恒对齐
+    /// effectivePosition 项中心（钳在栏内）。
     private func lens(itemWidth: CGFloat, step: CGFloat,
                       totalWidth: CGFloat) -> some View {
         let pos = effectivePosition
-        let maxPosition = CGFloat(tabs.count - 1)
-        let overshoot = max(0, -pos) + max(0, pos - maxPosition)
-        let squeeze = min(overshoot * 1.6, 0.22)
-        let widthFactor = reduceMotion
-            ? 1
-            : (1 + 0.04 * (isPressing ? 1 : 0) + 0.32 * stretch)
-                * (1 - squeeze)
-        let heightFactor = reduceMotion
-            ? 0.92
-            : min(0.92 + 0.05 * (isPressing ? 1 : 0) + 0.03 * stretch
-                    + squeeze * 0.4, 1)
-        let width = itemWidth * widthFactor
-        let height = itemHeight * heightFactor
-        // 中心对齐当前项中心，再向前缘方向探出（后缘自然拖尾），
-        // 最后钳进栏内，两端不探出栏体。
+        let width = itemWidth * (isPressing && !reduceMotion ? 1.05 : 1)
+        let height = itemHeight * (isPressing && !reduceMotion ? 1 : 0.92)
         let rawCenterX = pos * step + itemWidth / 2
-            + dragDirection * stretch * step * 0.10
         let centerX = min(max(rawCenterX, width / 2),
                           max(totalWidth - width / 2, width / 2))
         return Capsule()
             .fill(Color.clear)
             .frame(width: width, height: height)
             .modifier(NexusLensGlass(active: isPressing, tint: ambientColor))
-            // ZStack 垂直居中已对齐栏内高，y 不再偏移（旧版重复
-            // 偏移把透镜往下推，也是掉出栏外的原因之一）。
             .offset(x: centerX - width / 2, y: 0)
             .allowsHitTesting(false)
     }
@@ -622,119 +577,38 @@ struct PulsePillTabBar: View {
         return raw
     }
 
-    /// 取消复位（竖向滑出取消与系统取消共用）：不切换、
-    /// 透镜弹性回原选中项，0.5 秒后清拖动位置（快速连点时
-    /// 新拖动已开始则不清新透镜，靠 session + isDragging 双判）。
-    private func resetDragAfterCancel() {
-        isDragging = false
-        dragCancelled = false
-        let session = dragSession
-        withAnimation(snapAnimation) {
-            dragPosition = CGFloat(selectedIndex)
-            stretch = 0
-            dragDirection = 0
-            isPressing = false
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            if dragSession == session, !isDragging {
-                dragPosition = nil
-                lastHapticIndex = nil
-                lastSample = nil
-            }
-        }
-    }
-
     private func dragGesture(step: CGFloat, itemWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
-            .updating($gestureActive) { _, state, _ in
-                state = true
-            }
-            .onChanged { value in
-                let pos = position(forX: value.location.x,
-                                   step: step, itemWidth: itemWidth)
-                let now = Date()
-                if !isDragging {
-                    dragSession += 1
-                    isDragging = true
-                    dragCancelled = false
-                    isPressing = true
-                    lastHapticIndex = nearestIndex(pos)
-                    lastSample = (pos, now)
-                    UIImpactFeedbackGenerator(style: .light)
-                        .impactOccurred(intensity: 0.55)
-                    withAnimation(snapAnimation) { dragPosition = pos }
-                } else {
-                    // 竖向拖取消：纵向位移明显超过横向且越过
-                    // 阈值，视为滑出药丸取消本次选择（从药丸
-                    // 上起手滚动页面不再误切 Tab）。
-                    if !dragCancelled,
-                       abs(value.translation.height) > 44,
-                       abs(value.translation.height)
-                           > abs(value.translation.width) * 1.5 {
-                        dragCancelled = true
-                        withAnimation(snapAnimation) {
-                            dragPosition = CGFloat(selectedIndex)
-                            stretch = 0
-                            dragDirection = 0
-                        }
-                    }
-                    if dragCancelled { return }
-                    // 速度采样 → 拉长量；方向 → 前缘探出。
-                    if let last = lastSample {
-                        let dt = max(now.timeIntervalSince(last.time), 0.001)
-                        let velocity = (pos - last.position) / CGFloat(dt)
-                        let target = min(abs(velocity) / 7, 1)
-                        stretch = stretch * 0.55 + target * 0.45
-                        if abs(velocity) > 0.4 {
-                            dragDirection = velocity > 0 ? 1 : -1
-                        }
-                    }
-                    lastSample = (pos, now)
-                    dragPosition = pos
-                    let nearest = nearestIndex(pos)
-                    if nearest != lastHapticIndex {
-                        lastHapticIndex = nearest
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    }
-                }
-            }
-            .onEnded { value in
-                if dragCancelled {
-                    resetDragAfterCancel()
+            .updating($drag) { value, state, _ in
+                if state.cancelled { return }
+                // 竖向滑出药丸取消：透镜回选中项，松手不切换。
+                if abs(value.translation.height) > 44,
+                   abs(value.translation.height)
+                       > abs(value.translation.width) * 1.5 {
+                    state.cancelled = true
+                    state.position = nil
                     return
                 }
-                isDragging = false
-                let current = dragPosition ?? CGFloat(selectedIndex)
-                // 吸附以手指实际位置为准，预测落点只作方向
-                // 修正（最多 ±0.6 项）：慢拖松手时预测外推
-                // 曾把选择甩过手指所在项，落点与手指对不上。
+                state.position = position(forX: value.location.x,
+                                          step: step, itemWidth: itemWidth)
+            }
+            .onEnded { value in
+                if abs(value.translation.height) > 44,
+                   abs(value.translation.height)
+                       > abs(value.translation.width) * 1.5 {
+                    return
+                }
+                // 落点以手指实际位置为准，预测只修正 ±0.5 项。
+                let finger = position(forX: value.location.x,
+                                      step: step, itemWidth: itemWidth)
                 let predicted = position(forX: value.predictedEndLocation.x,
                                          step: step, itemWidth: itemWidth)
-                let delta = min(max(predicted - current, -0.6), 0.6)
-                let limited = current + delta
-                let target = nearestIndex(limited)
-                let changed = tabs[target] != selection
-                let session = dragSession
-                // 松手：透镜弹性吸附 + 拉长/胀大回弹到静止形态。
-                withAnimation(snapAnimation) {
-                    dragPosition = CGFloat(target)
-                    selection = tabs[target]
-                    stretch = 0
-                    dragDirection = 0
-                    isPressing = false
-                }
-                if changed {
+                let target = nearestIndex(
+                    finger + min(max(predicted - finger, -0.5), 0.5))
+                if tabs[target] != selection {
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    // 快速连点：新拖动已开始时旧定时器
-                    // 不许清新透镜位置。
-                    if dragSession == session, !isDragging {
-                        dragPosition = nil
-                        lastHapticIndex = nil
-                        lastSample = nil
-                    }
-                }
+                withAnimation(snapAnimation) { selection = tabs[target] }
             }
     }
 

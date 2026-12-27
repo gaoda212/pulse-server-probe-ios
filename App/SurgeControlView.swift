@@ -74,7 +74,6 @@ struct SurgeControlView: View {
                 }
                 if store.isConfigured {
                     statusCard
-                    trafficCard
                     allTestButton
                     modeCard
                     toolsRow
@@ -312,44 +311,6 @@ struct SurgeControlView: View {
     private func display(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return "—" }
         return value
-    }
-
-    // MARK: Surge 流量（放在 Surge 页里，不在总览单独列）
-
-    /// 口径：list_requests 最近请求样本的 in/out 字节合计，
-    /// 不是 Surge 启动以来总流量；「仅失败」筛选时只统计失败请求，
-    /// 与下方最近请求的筛选保持一致，卡上如实标注。
-    private var trafficCard: some View {
-        let summary = SurgeTrafficSummary(requests: store.requests)
-        return VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Surge 流量",
-                          trailing: summary.requestCount == 0
-                              ? nil : "最近 \(summary.requestCount) 条请求")
-            if summary.requestCount == 0 {
-                Text(store.isLoading
-                     ? "正在读取最近请求…"
-                     : "暂无请求样本，下拉刷新后这里按最近请求统计 Surge 流量。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 8) {
-                    StatTile(title: "样本下行",
-                             value: bytes(Double(summary.inBytes))).equatable()
-                    StatTile(title: "样本上行",
-                             value: bytes(Double(summary.outBytes))).equatable()
-                    StatTile(title: "样本合计",
-                             value: bytes(Double(summary.totalBytes))).equatable()
-                    StatTile(title: "失败",
-                             value: "\(summary.failedCount) 条").equatable()
-                }
-                Text(failedOnly
-                     ? "当前只统计失败请求；在下方「最近请求」切到「全部」看完整样本。这不是 Surge 启动以来的总流量，设备（R2S）流量在「设备」页。"
-                     : "按最近请求样本统计，不是 Surge 启动以来的总流量；设备（R2S）流量在「设备」页。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(PulseLayout.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
     }
 
     // MARK: 全部测速（一级按钮，逐组测，不用逐组展开点）

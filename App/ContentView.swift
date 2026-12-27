@@ -295,9 +295,6 @@ struct ContentView: View {
                     .padding(.horizontal, PulseLayout.cardPadding)
                     .padding(.vertical, 4)
                     .plainCard()
-                // 设备流量（R2S 等 Agent 上报）就放在设备页里，
-                // 不再单独列一个「流量」页；Surge 流量在 Surge 页。
-                DeviceTrafficSection(networkPoints: model.networkPoints)
                 if !model.groupNames.isEmpty { groupChips(model) }
                 serverSection(model)
                 if model.list.count > visibleLimit {
@@ -355,7 +352,7 @@ struct ContentView: View {
             }
             Button("取消", role: .cancel) { deleting = nil }
         } message: {
-            Text("历史曲线和到期提醒会一起删掉，不能恢复。")
+            Text("历史曲线会一起删掉，不能恢复。")
         }
         .refreshable { await store.refresh() }
         .onChange(of: debouncedQuery) { _ in visibleLimit = 30 }
@@ -369,7 +366,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 总览（只汇总状态；流量分开看：设备流量在设备页、Surge 流量在 Surge 页）
+    // MARK: 总览（只汇总状态）
 
     /// Tailscale 入口副标题：有 Agent 上报就显示在线数，没有就说明能看什么。
     var tailscaleSubtitle: String {
@@ -386,7 +383,6 @@ struct ContentView: View {
                                    groupFilter: "全部", sort: sort)
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
-                homeNetworkCard(model)
                 // 一级入口行（入口名 = 目的地页标题）：Tailscale / MCP 服务器。流量不在总览单独列。
                 VStack(spacing: 0) {
                     NavigationLink { TailscaleView() } label: {
@@ -490,8 +486,6 @@ struct ContentView: View {
             Text("设备").frame(maxWidth: .infinity, alignment: .leading)
             Text("CPU").frame(width: 48)
             Text("内存").frame(width: 48)
-            Text("下行").frame(width: 86)
-            Text("到期").frame(width: 62)
         }
         .font(.caption.bold()).foregroundStyle(.secondary)
         .padding(.horizontal, PulseLayout.cardPadding)
@@ -513,8 +507,6 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(pct(metrics?.cpu)).frame(width: 48).monospacedDigit()
                 Text(pct(metrics?.memory)).frame(width: 48).monospacedDigit()
-                Text(rate(metrics?.netIn)).frame(width: 86).lineLimit(1).monospacedDigit()
-                Text(expiryText(server) ?? "—").frame(width: 62).lineLimit(1)
             }
             .font(.caption)
             .frame(minHeight: PulseLayout.menuRowHeight)
@@ -540,115 +532,6 @@ struct ContentView: View {
         Button("编辑设备") { editing = server }
         Button("复制设备") { store.duplicateServer(server) }
         Button("删除设备", role: .destructive) { deleting = server }
-    }
-
-    /// 总览大卡（本页唯一玻璃层）：Nexus 品牌头 + 在线大数字 +
-    /// 四项统计 + Surge 状态行 + 四个快捷入口，一屏管全家。
-    func homeNetworkCard(_ model: HomeModel) -> some View {
-        let surgeStatus: String = {
-            guard let status = surgeStore.status else {
-                return surgeStore.isConfigured
-                    ? (surgeStore.lastError ?? "已配置，正在连接…") : ""
-            }
-            var parts: [String] = []
-            if let profile = status.profile, !profile.isEmpty { parts.append(profile) }
-            if let mode = status.outboundMode?.title ?? status.mode, !mode.isEmpty {
-                parts.append("\(mode)模式")
-            }
-            if let uptime = status.uptimeText { parts.append("已运行 \(uptime)") }
-            return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
-        }()
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "v.square.fill")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(NexusPalette.cyan)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Nexus 家庭网络").font(.headline)
-                    Text(store.refreshing ? "刷新中…"
-                         : store.siteServers.isEmpty ? "还没添加设备"
-                         : "本站 \(store.siteServers.count) 台设备")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                StatusPill(online: model.onlineCount > 0).equatable()
-            }
-            if store.siteServers.isEmpty {
-                Text("还没有设备数据。去「设备」页添加家里的服务器/NAS，或先去「Surge」页连接网关，这里就会显示在线数和延迟。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(model.onlineCount)")
-                        .font(.system(size: 44, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                    Text("/ \(store.siteServers.count) 台在线")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(model.avgLatency.map { "\(Int($0.rounded())) ms" } ?? "—")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                        Text("平均延迟").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                HStack(spacing: 8) {
-                    StatTile(title: "离线",
-                             value: model.knownCount == 0 ? "—"
-                                : "\(model.knownCount - model.onlineCount) 台").equatable()
-                    StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
-                    StatTile(title: "即将到期", value: "\(model.expiringCount) 台").equatable()
-                    StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
-                }
-            }
-            Divider()
-            Button { tab = .surge } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "bolt.shield.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(NexusPalette.accent)
-                        .frame(width: 36, height: 36)
-                        .background(NexusPalette.accent.opacity(0.10),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Surge").foregroundStyle(.primary)
-                        Text(surgeStatus.isEmpty ? "未连接，点这里去 Surge 页连接" : surgeStatus)
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.bold()).foregroundStyle(.tertiary)
-                }
-                .frame(minHeight: PulseLayout.menuRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(surgeStatus.isEmpty ? "Surge 未连接，去连接" : "Surge \(surgeStatus)")
-            HStack(spacing: 8) {
-                quickAction(title: "Surge", icon: "bolt.shield.fill") { tab = .surge }
-                quickAction(title: "设备", icon: "server.rack") { tab = .devices }
-                quickAction(title: "告警", icon: "bell.badge.fill") { tab = .alerts }
-            }
-        }
-        .padding(20)
-        .heroGlass()
-    }
-
-    private func quickAction(title: String, icon: String,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(NexusPalette.cyan)
-                Text(title).font(.caption.bold()).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(NexusPalette.inset,
-                        in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
-            .contentShape(RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
     }
 
     /// 总览汇总：所有设备 + 站点切换 + 三环 + 状态统计（不含流量）。
@@ -680,7 +563,6 @@ struct ContentView: View {
                             : "\(model.knownCount - model.onlineCount) 台").equatable()
                 StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
                 StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
-                StatTile(title: "即将到期", value: "\(model.expiringCount) 台").equatable()
             }
         }
         .padding(PulseLayout.cardPadding)
@@ -738,11 +620,6 @@ struct ServerCard: View, Equatable {
                 Spacer(minLength: 8)
                 StatusPill(online: metrics?.online == true).equatable()
             }
-            if let text = expiryText(server), let days = server.daysToExpiry,
-               days <= server.expiryRemindDays {
-                Label(text, systemImage: "calendar.badge.exclamationmark")
-                    .font(.caption2.bold()).foregroundStyle(days < 0 ? .red : .orange)
-            }
             if let metrics, !metrics.online, !metrics.message.isEmpty {
                 Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red).lineLimit(2)
@@ -756,8 +633,6 @@ struct ServerCard: View, Equatable {
             }
             Divider()
             HStack(spacing: 12) {
-                Label(rate(metrics?.netIn), systemImage: "arrow.down")
-                Label(rate(metrics?.netOut), systemImage: "arrow.up")
                 Spacer()
                 if let latency = metrics?.latencyMs {
                     Text("\(Int(latency)) ms")
@@ -769,8 +644,6 @@ struct ServerCard: View, Equatable {
             .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             if !compact {
                 HStack(spacing: 12) {
-                    Label(bytes(metrics?.trafficIn), systemImage: "arrow.down.circle")
-                    Label(bytes(metrics?.trafficOut), systemImage: "arrow.up.circle")
                     Spacer()
                     if let price = server.priceText { Label(price, systemImage: "creditcard") }
                     Text("运行 \(formatUptime(metrics?.uptime))")
@@ -826,18 +699,6 @@ struct DetailView: View {
                         Text("CPU 最低 \(Int(summary.min))% · 平均 \(Int(summary.avg))% · P95 \(Int(summary.p95))% · 最高 \(Int(summary.max))%")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
-                }
-                chartCard("网络速率 MB/s", history: history) { points in
-                    Chart(points) { point in
-                        LineMark(x: .value("时间", point.date),
-                                 y: .value("下行", point.netIn / 1048576))
-                            .foregroundStyle(NexusPalette.cyan)
-                        LineMark(x: .value("时间", point.date),
-                                 y: .value("上行", point.netOut / 1048576))
-                            .foregroundStyle(NexusPalette.indigo)
-                    }
-                    .frame(height: 140)
-                    Text("青下行 · 靛蓝上行").font(.caption2).foregroundStyle(.secondary)
                 }
                 chartCard("延迟 ms", history: history) { points in
                     Chart(points) { point in
@@ -953,8 +814,6 @@ struct DetailView: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Label(rate(metrics?.netIn), systemImage: "arrow.down")
-                Label(rate(metrics?.netOut), systemImage: "arrow.up")
                 Spacer()
                 if let latency = metrics?.latencyMs { Text("\(Int(latency)) ms") }
                 Text("运行 \(formatUptime(metrics?.uptime))")
@@ -1089,18 +948,6 @@ struct DetailView: View {
                 } ?? ""))
             }
             InfoRow(label: "运行时间", value: formatUptime(m?.uptime))
-            InfoRow(label: "流量",
-                    value: bytes(m?.trafficIn) + " ↓ / " + bytes(m?.trafficOut) + " ↑")
-            if live.trafficQuotaGB > 0 {
-                let usage = TrafficQuota.cycleUsage(
-                    currentTotal: m?.trafficTotal,
-                    history: store.history[live.id] ?? [],
-                    resetDay: live.trafficResetDay)
-                InfoRow(label: "流量配额",
-                        value: (usage.map { "本期 \(bytes($0))" } ?? "本期数据不足")
-                            + " / \(Int(live.trafficQuotaGB)) GB · 每月 \(live.trafficResetDay) 日重置")
-            }
-            InfoRow(label: "到期", value: expiryText(live) ?? "未设置")
             InfoRow(label: "Swap", value: pct(m?.swap))
             InfoRow(label: "进程数", value: m?.processCount.map { "\(Int($0))" } ?? "—")
             InfoRow(label: "延迟", value: m?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
@@ -1119,8 +966,6 @@ struct EditView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var store: ServerStore
     @State var server: ServerNode
-    @State private var hasExpiry = false
-    @State private var expiry = Date()
     @State private var testing = false
     @State private var testResult = ""
     let isNew: Bool
@@ -1194,34 +1039,6 @@ struct EditView: View {
                             .foregroundStyle(testResult.hasPrefix("连接成功") ? .green : .red)
                     }
                 }
-                Section("到期与流量") {
-                    Toggle("设置到期日", isOn: $hasExpiry)
-                    if hasExpiry {
-                        DatePicker("到期日", selection: $expiry, displayedComponents: .date)
-                        Stepper("提前 \(server.expiryRemindDays) 天提醒",
-                                value: $server.expiryRemindDays, in: 0...90)
-                    }
-                    HStack {
-                        Text("流量配额 GB（0 不限）")
-                        Spacer()
-                        TextField("0", value: $server.trafficQuotaGB, format: .number)
-                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                            .frame(width: 100)
-                    }
-                    Stepper("每月 \(server.trafficResetDay) 日重置",
-                            value: $server.trafficResetDay, in: 1...31)
-                    HStack {
-                        Text("续费价格")
-                        TextField("0", value: $server.price, format: .number)
-                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                        TextField("币种", text: $server.currency).frame(width: 64)
-                            .textInputAutocapitalization(.characters)
-                    }
-                    Picker("账期", selection: $server.billingCycleDays) {
-                        Text("每月").tag(30); Text("每季").tag(90)
-                        Text("半年").tag(180); Text("每年").tag(365); Text("两年").tag(730)
-                    }
-                }
                 Section("告警") {
                     Toggle("开启告警", isOn: $server.alertsEnabled)
                     Stepper("CPU > \(Int(server.cpuAlert))%",
@@ -1254,7 +1071,6 @@ struct EditView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 Button(isNew ? "添加设备" : "保存") {
-                    server.expiryDate = hasExpiry ? expiry : nil
                     save(server)
                     dismiss()
                 }
@@ -1263,10 +1079,6 @@ struct EditView: View {
                 .padding(.horizontal, PulseLayout.page)
                 .padding(.vertical, 8)
                 .background(NexusPalette.pageBackground)
-            }
-            .onAppear {
-                hasExpiry = server.expiryDate != nil
-                expiry = server.expiryDate ?? Date()
             }
         }
     }
@@ -1298,17 +1110,10 @@ struct AlertsView: View {
         return result
     }
 
-    private var expiring: [ServerNode] {
-        store.servers
-            .filter { $0.daysToExpiry != nil }
-            .sorted { ($0.daysToExpiry ?? 9999) < ($1.daysToExpiry ?? 9999) }
-    }
-
     var body: some View {
         ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 issuesSection(items: issues)
-                expirySection(servers: expiring)
                 thresholdSection
                 notifySection
                 footnote
@@ -1345,28 +1150,6 @@ struct AlertsView: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { Divider().padding(.leading, 48) }
                     NavigationLink { DetailView(server: item.server) } label: { AlertIssueRow(item: item) }.buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, PulseLayout.cardPadding)
-            .plainCard()
-        }
-    }
-
-    @ViewBuilder
-    private func expirySection(servers: [ServerNode]) -> some View {
-        SectionHeader(title: "到期提醒",
-                      trailing: servers.isEmpty ? nil : "\(servers.count) 台")
-        if servers.isEmpty {
-            Text("还没有设置到期日的服务器")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(PulseLayout.cardPadding)
-                .plainCard()
-        } else {
-            VStack(spacing: 0) {
-                ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
-                    if index > 0 { Divider().padding(.leading, 48) }
-                    NavigationLink { DetailView(server: server) } label: { AlertExpiryRow(server: server) }.buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, PulseLayout.cardPadding)
@@ -1445,38 +1228,6 @@ private struct AlertIssueRow: View {
     }
 }
 
-private struct AlertExpiryRow: View {
-    let server: ServerNode
-
-    private var iconColor: Color {
-        let days: Int = server.daysToExpiry ?? 99
-        if days < 0 { return .red }
-        if days <= server.expiryRemindDays { return .orange }
-        return .secondary
-    }
-
-    private var dateText: String {
-        server.expiryDate?.formatted(date: .abbreviated, time: .omitted) ?? ""
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "calendar.badge.clock")
-                .foregroundStyle(iconColor)
-                .frame(width: 36, height: 36)
-                .background(Color.primary.opacity(0.05),
-                            in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.name).lineLimit(1)
-                Text(dateText)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text(expiryText(server) ?? "").font(.caption.bold())
-        }
-        .frame(minHeight: PulseLayout.menuRowHeight)
-    }
-}
 
 private struct AlertThresholdRow: View {
     let server: ServerNode
@@ -1734,7 +1485,7 @@ struct RefreshSettingsView: View {
                 Stepper("告警防抖：连续 \(store.alertConfirmCount) 次才通知",
                         value: $store.alertConfirmCount, in: 1...10)
             } footer: {
-                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(max(store.intervalSec, 3)) * store.alertConfirmCount) 秒确认。后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值/到期会发通知。")
+                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(max(store.intervalSec, 3)) * store.alertConfirmCount) 秒确认。后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值会发通知。")
             }
         }
         .pulsePage()
