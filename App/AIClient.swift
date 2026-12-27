@@ -143,20 +143,6 @@ enum AIAction: Codable, Equatable {
         }
     }
 
-    /// 只读动作可直接执行、不弹确认卡；写操作必须确认。
-    var isReadOnly: Bool {
-        switch self {
-        case .queryStatus, .refreshDevices: return true
-        default: return false
-        }
-    }
-
-    /// 是否需要确认卡（unknown 不执行，也不需要确认）。
-    var requiresConfirmation: Bool {
-        if case .unknown = self { return false }
-        return !isReadOnly
-    }
-
     /// rule / global / direct → 规则 / 全局 / 直连。
     static func modeTitle(_ mode: String) -> String {
         switch mode.lowercased() {

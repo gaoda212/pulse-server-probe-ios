@@ -62,12 +62,9 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(h.disk, 0)
         XCTAssertEqual(h.latencyMs, 0)
     }
-    func testSSHCommandAndExpiry() {
+    func testExpiry() {
         var s = ServerNode(name: "vps")
         s.host = "example.com"
-        s.sshUser = "ubuntu"
-        s.sshPort = 2222
-        XCTAssertEqual(s.sshCommand, "ssh -p 2222 ubuntu@example.com")
         s.expiryDate = Calendar.current.date(byAdding: .day, value: 3, to: Date())
         XCTAssertEqual(s.daysToExpiry, 3)
     }
@@ -92,10 +89,7 @@ final class PulseTests: XCTestCase {
         // query 里的尾斜杠不能截
         s.url = "http://1.2.3.4:9100/metrics?token=abc/"
         XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics?token=abc/")
-        // SSH 目标只取主机，不拿整条 URL
         s.host = ""
-        XCTAssertEqual(s.sshTarget, "1.2.3.4")
-        XCTAssertEqual(s.sshCommand, "ssh -p 22 root@1.2.3.4")
         // 非 JSON 响应算离线并给出可操作提示，不能装在线
         let notJSON = MetricsParser.parse(data: Data("<html>hi</html>".utf8),
                                           kind: .customJSON, host: "")
@@ -358,14 +352,10 @@ final class PulseTests: XCTestCase {
         s.host = "2001:db8::1"
         XCTAssertEqual(try ProbeClient.url(s).absoluteString,
                        "http://[2001:db8::1]:9100/metrics")
-        XCTAssertEqual(s.sshTarget, "2001:db8::1")
         s.host = "[2001:db8::1]:9200"
         XCTAssertEqual(try ProbeClient.url(s).absoluteString,
                        "http://[2001:db8::1]:9200/metrics")
-        XCTAssertEqual(s.sshTarget, "2001:db8::1")
-        // 主机带 Agent 端口时 SSH 不能把端口当主机名
         s.host = "1.2.3.4:9200"
-        XCTAssertEqual(s.sshTarget, "1.2.3.4")
         XCTAssertEqual(ProbeURL.hostOnly("example.com:443"), "example.com")
         XCTAssertNil(ProbeURL.hostOnly("example.com/path"))
         XCTAssertNil(ProbeURL.authority("bad host"))

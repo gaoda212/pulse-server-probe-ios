@@ -1,4 +1,3 @@
-import Foundation
 import SwiftUI
 
 // MARK: - Surge 控制页（家庭网络中控）

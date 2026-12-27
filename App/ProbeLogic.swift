@@ -258,8 +258,6 @@ struct AlertDebouncer: Codable, Equatable {
         }
         return events
     }
-
-    mutating func reset() { pending = [:]; active = []; recovering = [:] }
 }
 
 // MARK: - 历史数据保留策略

@@ -364,12 +364,6 @@ struct SurgeMCPClient {
         return await setMode(mode)
     }
 
-    /// 全局模式下选全局节点。
-    @discardableResult
-    func setGlobalPolicy(policy: String) async -> Bool {
-        await performWrite(tool: "set_global_policy", arguments: ["policy": policy])
-    }
-
     /// 清 DNS 缓存。
     @discardableResult
     func flushDNS() async -> Bool {

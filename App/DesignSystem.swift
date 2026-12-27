@@ -89,61 +89,8 @@ extension View {
     /// 无 backdrop blur，滚动不卡。
     func heroGlass() -> some View { modifier(NexusCardModifier(intensity: 1)) }
 
-    /// 可交互玻璃（浮动主按钮等）：iOS 26 interactive 玻璃。
-    @ViewBuilder
-    func interactiveGlass(cornerRadius: CGFloat = PulseLayout.controlRadius) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            glassEffect(.regular.tint(NexusPalette.indigo.opacity(0.30)).interactive(),
-                        in: .rect(cornerRadius: cornerRadius))
-                .overlay(gradientStroke(radius: cornerRadius))
-        } else {
-            materialFallback(radius: cornerRadius)
-        }
-        #else
-        materialFallback(radius: cornerRadius)
-        #endif
-    }
-
-    func materialCard() -> some View {
-        background {
-            ZStack {
-                RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-                    .fill(NexusPalette.indigo.opacity(0.16))
-            }
-        }
-        .overlay(gradientStroke(radius: PulseLayout.cardRadius))
-    }
-
-    private func materialFallback(radius: CGFloat) -> some View {
-        background {
-            ZStack {
-                RoundedRectangle(cornerRadius: radius).fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: radius)
-                    .fill(NexusPalette.indigo.opacity(0.16))
-            }
-        }
-        .overlay(gradientStroke(radius: radius))
-    }
-
-    /// 品牌渐变细描边：左上靛蓝、右下青，低透明度，高级感来源。
-    func gradientStroke(radius: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: radius)
-            .stroke(LinearGradient(
-                colors: [NexusPalette.indigo.opacity(0.55),
-                         NexusPalette.cyan.opacity(0.35),
-                         NexusPalette.stroke],
-                startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 1)
-    }
-
     /// 普通信息卡：点阵玻璃 + 环境光（标准档），所有卡片统一。
     func plainCard() -> some View { modifier(NexusCardModifier(intensity: 0.55)) }
-
-    /// 兼容旧调用：普通卡。
-    func glass() -> some View { plainCard() }
 }
 
 // MARK: - 点阵玻璃卡面（所有卡片）
@@ -451,44 +398,6 @@ struct StatusPill: View, Equatable {
         .foregroundStyle(online ? Color.green : Color.red)
         .padding(.horizontal, 9).padding(.vertical, 4)
         .background((online ? Color.green : Color.red).opacity(0.14), in: Capsule())
-    }
-}
-
-/// 指标条：标签 + 数值 + 渐变轨道，按阈值变色。
-struct MetricBar: View, Equatable {
-    let title: String
-    let value: Double?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text(title).foregroundStyle(.secondary)
-                Spacer()
-                Text(pct(value)).bold().monospacedDigit()
-            }
-            .font(.caption)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(NexusPalette.inset)
-                    Capsule().fill(barGradient)
-                        .frame(width: geo.size.width * min(max((value ?? 0) / 100, 0), 1))
-                }
-            }
-            .frame(height: 6)
-        }
-        .frame(maxWidth: .infinity)
-    }
-    private var barGradient: LinearGradient {
-        let v = value ?? 0
-        if v > 90 {
-            return LinearGradient(colors: [.orange, .red],
-                                  startPoint: .leading, endPoint: .trailing)
-        }
-        if v > 70 {
-            return LinearGradient(colors: [.yellow, .orange],
-                                  startPoint: .leading, endPoint: .trailing)
-        }
-        return LinearGradient(colors: [NexusPalette.indigo, NexusPalette.cyan],
-                              startPoint: .leading, endPoint: .trailing)
     }
 }
 

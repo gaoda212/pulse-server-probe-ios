@@ -4,7 +4,7 @@ import Security
 // 内置 SSH 终端已移除（只看数据、不做运维）；只保留 SSHKeychain，
 // OpsNotifier 的通知渠道密钥存这里。service 名保持不变，已存的密钥不用迁移。
 
-// MARK: - Keychain（密码 / 私钥 / 主机指纹只存这里，不明文落盘）
+// MARK: - Keychain（通知渠道密钥只存这里，不明文落盘）
 
 enum SSHKeychain {
     private static let service = "com.example.pulse.ssh"
@@ -39,21 +39,5 @@ enum SSHKeychain {
             add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             SecItemAdd(add as CFDictionary, nil)
         }
-    }
-
-    static func password(serverID: UUID) -> String? {
-        get(account: "password:\(serverID.uuidString)")
-            .map { String(decoding: $0, as: UTF8.self) }
-    }
-    static func setPassword(_ password: String?, serverID: UUID) {
-        set(password.flatMap { $0.isEmpty ? nil : Data($0.utf8) },
-            account: "password:\(serverID.uuidString)")
-    }
-    static func hostPin(host: String, port: Int) -> String? {
-        get(account: "hostkey:\(host.lowercased()):\(port)")
-            .map { String(decoding: $0, as: UTF8.self) }
-    }
-    static func setHostPin(_ fingerprint: String?, host: String, port: Int) {
-        set(fingerprint.map { Data($0.utf8) }, account: "hostkey:\(host.lowercased()):\(port)")
     }
 }

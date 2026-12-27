@@ -1,4 +1,3 @@
-import Foundation
 import SwiftUI
 
 // 通知渠道：只看数据、不做运维后本文件只保留告警转发（OpsNotifier）与其设置页，
