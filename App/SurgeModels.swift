@@ -33,8 +33,8 @@ struct SurgeStatus: Decodable, Equatable {
 
     /// 大白话运行时长，如「2 天 3 小时」。
     var uptimeText: String? {
-        guard let uptime, uptime >= 0 else { return nil }
-        let total = Int(uptime)
+        guard let uptime, uptime.isFinite, uptime >= 0 else { return nil }
+        let total = Int(min(uptime, 86400 * 36500))
         let days = total / 86400
         let hours = (total % 86400) / 3600
         let minutes = (total % 3600) / 60
@@ -204,13 +204,23 @@ struct SurgeTrafficSummary: Equatable {
     var failedCount = 0
     var inBytes: Int64 = 0
     var outBytes: Int64 = 0
-    var totalBytes: Int64 { inBytes + outBytes }
+    var totalBytes: Int64 {
+        // 两项都接近 Int64 上限时直接相加会溢出崩溃，饱和封顶。
+        let (sum, overflow) = inBytes.addingReportingOverflow(outBytes)
+        return overflow ? Int64.max : sum
+    }
 
     init(requests: [SurgeRequest]) {
         requestCount = requests.count
         failedCount = requests.filter(\.failed).count
-        inBytes = requests.reduce(0) { $0 + max($1.inBytes, 0) }
-        outBytes = requests.reduce(0) { $0 + max($1.outBytes, 0) }
+        inBytes = requests.reduce(Int64(0)) {
+            let (sum, overflow) = $0.addingReportingOverflow(max($1.inBytes, 0))
+            return overflow ? Int64.max : sum
+        }
+        outBytes = requests.reduce(Int64(0)) {
+            let (sum, overflow) = $0.addingReportingOverflow(max($1.outBytes, 0))
+            return overflow ? Int64.max : sum
+        }
     }
 }
 
@@ -243,6 +253,7 @@ struct SurgePolicyTestResult: Decodable, Equatable, Identifiable {
         name = SurgeDecode.firstString(c, keys: [.name, .policy]) ?? ""
         latencyMs = SurgeDecode.firstDouble(
             c, keys: [.latencyMs, .latency, .delay, .ms, .rtt])
+            .flatMap { $0.isFinite ? min(max($0, 0), 600_000) : nil }
         success = SurgeDecode.firstBool(c, keys: [.success, .ok])
         message = SurgeDecode.firstString(c, keys: [.message, .error])
     }
@@ -377,7 +388,11 @@ enum SurgeDecode {
 
     static func flexibleInt64<K: CodingKey>(_ c: KeyedDecodingContainer<K>, forKey key: K) -> Int64? {
         if let v = try? c.decodeIfPresent(Int64.self, forKey: key) { return v }
-        if let v = try? c.decodeIfPresent(Double.self, forKey: key) { return Int64(v) }
+        if let v = try? c.decodeIfPresent(Double.self, forKey: key) {
+            // 1e100 这类 JSON 数字直接 Int64(v) 会崩，钳到安全范围。
+            guard v.isFinite else { return nil }
+            return Int64(min(max(v, -9.0e18), 9.0e18))
+        }
         if let v = try? c.decodeIfPresent(String.self, forKey: key) { return Int64(v) }
         return nil
     }

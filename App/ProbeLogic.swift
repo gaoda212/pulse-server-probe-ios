@@ -2,10 +2,14 @@ import Foundation
 
 // MARK: - 格式化（纯函数，可单测）
 
-func pct(_ v: Double?) -> String { v.map { "\(Int($0.rounded()))%" } ?? "—" }
+func pct(_ v: Double?) -> String {
+    // 异常值（NaN/超大）不能让 Int 转换崩掉界面。
+    guard let v, v.isFinite else { return "—" }
+    return "\(Int(min(max(v, 0), 100).rounded()))%"
+}
 
 func rate(_ v: Double?) -> String {
-    guard let v, v > 0 else { return v == nil ? "—" : "0 B/s" }
+    guard let v, v.isFinite, v > 0 else { return v == nil ? "—" : "0 B/s" }
     if v >= 1073741824 { return String(format: "%.2f GB/s", v / 1073741824) }
     if v >= 1048576 { return String(format: "%.1f MB/s", v / 1048576) }
     if v >= 1024 { return String(format: "%.0f KB/s", v / 1024) }
@@ -13,7 +17,7 @@ func rate(_ v: Double?) -> String {
 }
 
 func bytes(_ v: Double?) -> String {
-    guard let v, v > 0 else { return v == nil ? "—" : "0 B" }
+    guard let v, v.isFinite, v > 0 else { return v == nil ? "—" : "0 B" }
     if v >= 1099511627776 { return String(format: "%.2f TB", v / 1099511627776) }
     if v >= 1073741824 { return String(format: "%.1f GB", v / 1073741824) }
     if v >= 1048576 { return String(format: "%.0f MB", v / 1048576) }
@@ -22,8 +26,8 @@ func bytes(_ v: Double?) -> String {
 }
 
 func formatUptime(_ seconds: Double?) -> String {
-    guard let seconds, seconds > 0 else { return "—" }
-    let total = Int(seconds)
+    guard let seconds, seconds.isFinite, seconds > 0 else { return "—" }
+    let total = Int(min(seconds, 86400 * 36500))
     let days = total / 86400, hours = (total % 86400) / 3600, minutes = (total % 3600) / 60
     if days > 0 { return "\(days) 天 \(hours) 小时" }
     if hours > 0 { return "\(hours) 小时 \(minutes) 分" }
@@ -393,14 +397,14 @@ enum MetricsParser {
                        arch: str(d, ["arch", "architecture", "machine"]),
                        virtualization: str(d, ["virtualization", "virt", "hypervisor"]),
                        gpu: str(d, ["gpu", "gpu_model", "gpu_name"]),
-                       memUsed: n(["mem_used", "memory_used", "memUsed", "ram_used"]),
-                       memTotal: n(["mem_total", "memory_total", "memTotal", "ram_total"]),
-                       diskUsed: n(["disk_used", "diskUsed"]),
-                       diskTotal: n(["disk_total", "diskTotal"]),
-                       swapUsed: n(["swap_used", "swapUsed"]),
-                       swapTotal: n(["swap_total", "swapTotal"]),
+                       memUsed: nonNegative(["mem_used", "memory_used", "memUsed", "ram_used"]),
+                       memTotal: nonNegative(["mem_total", "memory_total", "memTotal", "ram_total"]),
+                       diskUsed: nonNegative(["disk_used", "diskUsed"]),
+                       diskTotal: nonNegative(["disk_total", "diskTotal"]),
+                       swapUsed: nonNegative(["swap_used", "swapUsed"]),
+                       swapTotal: nonNegative(["swap_total", "swapTotal"]),
                        connections: nonNegative(["connections", "tcp_connections", "conn_count"]),
-                       cpuTemp: n(["cpu_temp", "cpuTemp"]),
+                       cpuTemp: n(["cpu_temp", "cpuTemp"]).flatMap { (-50...200).contains($0) ? $0 : nil },
                        gpuPercent: percent(n(["gpu_percent", "gpuPercent"])),
                        dockerContainers: nonNegative(["docker_containers", "dockerContainers"]),
                        tailscale: parseTailscale(d["tailscale"]))
@@ -425,7 +429,16 @@ enum MetricsParser {
             }
             return [merged]
         }
-        if let a = o as? [Any] { return a.flatMap { collect($0, depth: depth + 1) } }
+        if let a = o as? [Any] {
+            // 封顶 512 条：4MB 响应能塞几万个小对象，全展开再逐个
+            // 匹配主机名是纯浪费，正常面板列表远小于此。
+            var out: [[String: Any]] = []
+            for item in a {
+                out.append(contentsOf: collect(item, depth: depth + 1))
+                if out.count >= 512 { break }
+            }
+            return Array(out.prefix(512))
+        }
         return []
     }
 
@@ -496,7 +509,8 @@ enum MetricsParser {
         peer.rxBytes = num(d, ["rx_bytes", "rxBytes", "rx"]).map { max($0, 0) }
         peer.txBytes = num(d, ["tx_bytes", "txBytes", "tx"]).map { max($0, 0) }
         peer.lastSeen = parseTailscaleDate(d["last_seen"] ?? d["lastSeen"])
-        peer.latencyMs = num(d, ["latency_ms", "latencyMs", "latency"]).map { max($0, 0) }
+        peer.latencyMs = num(d, ["latency_ms", "latencyMs", "latency"])
+            .flatMap { $0.isFinite ? min(max($0, 0), 600_000) : nil }
         peer.exitNode = bool(d, ["exit_node", "exitNode", "exit_node_option"])
         peer.isSelf = isSelf
         // 本机只要上报了这份状态就是在线的，agent 没给 online 时不显示离线。
@@ -598,19 +612,27 @@ struct ConfigBackup: Codable {
     static func stripURLCredentials(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return text }
+        let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
+                                      "password", "passwd", "secret", "auth",
+                                      "access_token", "x-api-key", "x-key"]
+        func isSensitive(_ rawName: String) -> Bool {
+            // 参数名可能被百分号编码（%74oken），解码后再比对。
+            let name = (rawName.removingPercentEncoding ?? rawName).lowercased()
+            return sensitive.contains(name)
+        }
         guard var components = URLComponents(string: trimmed),
               components.scheme != nil, components.host != nil else {
             // 无协议写法（192.168.1.10:9100/metrics?token=…）：
-            // 手工剥 userinfo 与敏感查询参数，同样不带进备份。
+            // 手工剥 userinfo、敏感查询参数与整个 fragment。
             var result = trimmed
+            if let hashIndex = result.firstIndex(of: "#") {
+                result = String(result[..<hashIndex])
+            }
             if let qIndex = result.firstIndex(of: "?") {
                 let head = String(result[..<qIndex])
                 let query = String(result[result.index(after: qIndex)...])
-                let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
-                                              "password", "secret", "auth", "access_token"]
                 let kept = query.split(separator: "&").filter {
-                    !sensitive.contains(String($0.split(separator: "=").first ?? "")
-                        .lowercased())
+                    !isSensitive(String($0.split(separator: "=").first ?? ""))
                 }
                 result = kept.isEmpty ? head : head + "?" + kept.joined(separator: "&")
             }
@@ -622,12 +644,10 @@ struct ConfigBackup: Codable {
         }
         components.user = nil
         components.password = nil
+        // fragment 里也可能夹 token（#token=…），整段不带进备份/界面。
+        components.fragment = nil
         if let items = components.queryItems {
-            let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
-                                          "password", "secret", "auth", "access_token"]
-            components.queryItems = items.filter {
-                !sensitive.contains($0.name.lowercased())
-            }
+            components.queryItems = items.filter { !isSensitive($0.name) }
             if components.queryItems?.isEmpty == true { components.queryItems = nil }
         }
         return components.string ?? text
@@ -701,7 +721,10 @@ enum ProbeURL {
     static func authority(_ raw: String) -> String? {
         let host = raw.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty, !host.contains(where: { $0.isWhitespace }),
-              !host.contains("/"), !host.contains("://") else { return nil }
+              !host.contains("/"), !host.contains("://"),
+              !host.contains("@"), !host.contains("?"), !host.contains("#"),
+              host.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
         if host.hasPrefix("[") {
             guard host.contains("]") else { return nil }
             return host

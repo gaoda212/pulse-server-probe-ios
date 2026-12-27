@@ -178,7 +178,7 @@ struct MCPCommandsView: View {
                 Text(store.isConfigured ? "已连接" : "未连接")
                     .font(.subheadline.bold())
                     .foregroundStyle(store.isConfigured ? Color.green : Color.red)
-                Text(store.config.endpoint)
+                Text(ConfigBackup.stripURLCredentials(store.config.endpoint))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text("共 \(MCPCommandCatalog.all.count) 个命令，点任意一条填参数执行。"
@@ -377,6 +377,27 @@ struct MCPCommandDetailView: View {
                     set: { boolValues[param.name] = $0; boolTouched.insert(param.name) }))
                     .labelsHidden()
                     .frame(minHeight: PulseLayout.iconButtonSize)
+            } else if param.kind == "array" || param.kind == "object"
+                        || param.name == "content" || param.name == "code" {
+                // 数组参数即使带枚举选项（如 watch_events 的 events）
+                // 也必须多行填、按数组发送；走单选 Picker 会把字符串
+                // 发给服务端，schema 校验必失败。
+                VStack(alignment: .leading, spacing: 4) {
+                    TextEditor(text: Binding(
+                        get: { textValues[param.name] ?? "" },
+                        set: { textValues[param.name] = $0 }))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 88)
+                        .padding(6)
+                        .background(NexusPalette.inset,
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !param.options.isEmpty {
+                        Text("可选值（每行一个）：\(param.options.joined(separator: "、"))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             } else if !param.options.isEmpty {
                 Picker(param.name, selection: Binding(
                     get: { textValues[param.name] ?? "" },
@@ -386,18 +407,6 @@ struct MCPCommandDetailView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(minHeight: PulseLayout.iconButtonSize)
-            } else if param.kind == "array" || param.kind == "object"
-                        || param.name == "content" || param.name == "code" {
-                TextEditor(text: Binding(
-                    get: { textValues[param.name] ?? "" },
-                    set: { textValues[param.name] = $0 }))
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(minHeight: 88)
-                    .padding(6)
-                    .background(NexusPalette.inset,
-                                in: RoundedRectangle(cornerRadius: 10))
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
             } else {
                 TextField(param.name, text: Binding(
                     get: { textValues[param.name] ?? "" },
@@ -406,7 +415,7 @@ struct MCPCommandDetailView: View {
                     .frame(minHeight: PulseLayout.iconButtonSize)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                    .keyboardType(param.kind == "integer" ? .numberPad : .default)
+                    .keyboardType(param.kind == "integer" ? .numbersAndPunctuation : .default)
             }
         }
         .padding(.vertical, 8)
@@ -431,9 +440,14 @@ struct MCPCommandDetailView: View {
                 }
                 args[param.name] = value
             case "array":
-                args[param.name] = raw.split(whereSeparator: \.isNewline)
+                let values = raw.split(whereSeparator: \.isNewline)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty }
+                if !param.options.isEmpty,
+                   let bad = values.first(where: { !param.options.contains($0) }) {
+                    throw MCPInputError(message: "参数 \(param.name) 的值「\(bad)」不在可选范围内。")
+                }
+                args[param.name] = values
             case "object":
                 guard let data = raw.data(using: .utf8),
                       let object = try? JSONSerialization.jsonObject(with: data),
@@ -442,6 +456,9 @@ struct MCPCommandDetailView: View {
                 }
                 args[param.name] = object
             default:
+                if !param.options.isEmpty, !param.options.contains(raw) {
+                    throw MCPInputError(message: "参数 \(param.name) 要从可选值里选。")
+                }
                 args[param.name] = raw
             }
         }

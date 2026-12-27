@@ -195,6 +195,12 @@ class TestPrivateClient(unittest.TestCase):
         for ip in ("8.8.8.8", "1.2.3.4", "203.0.113.9", "", "nope", None):
             self.assertFalse(agent.is_private_client(ip), ip)
 
+    def test_ipv4_mapped_unwrapped(self):
+        # 双栈监听的局域网来源是 ::ffff:192.168.x.x，不能误拒；
+        # 公网 mapped 仍拒绝。
+        self.assertTrue(agent.is_private_client("::ffff:192.168.5.20"))
+        self.assertFalse(agent.is_private_client("::ffff:8.8.8.8"))
+
 
 class TestTailscale(unittest.TestCase):
     def setUp(self):

@@ -114,12 +114,18 @@ struct DeviceTrafficSection: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 Divider()
-                ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, item in
+                // 本区是 LazyVStack 里的单个元素，行全建会抵消列表分页；
+                // 按流量排序只展示前 30 台，合计仍按全部算。
+                ForEach(Array(model.rows.prefix(30).enumerated()), id: \.element.id) { index, item in
                     if index > 0 { Divider() }
                     NavigationLink { DetailView(server: item.server) } label: {
                         row(item)
                     }
                     .buttonStyle(.plain)
+                }
+                if model.rows.count > 30 {
+                    Text("只显示流量前 30 台（共 \(model.rows.count) 台），其余在下方设备列表看。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

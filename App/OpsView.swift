@@ -12,8 +12,10 @@ enum OpsNotifier {
             return String(decoding: data, as: UTF8.self)
         }
         if let legacy = UserDefaults.standard.string(forKey: key), !legacy.isEmpty {
-            SSHKeychain.set(Data(legacy.utf8), account: "notify:\(key)")
-            UserDefaults.standard.removeObject(forKey: key)
+            // 钥匙串写成功才删明文，写失败保留旧值下次再迁，不丢密钥。
+            if SSHKeychain.set(Data(legacy.utf8), account: "notify:\(key)") {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             return legacy
         }
         return ""
@@ -25,6 +27,15 @@ enum OpsNotifier {
 
     /// 返回实际发出的渠道数（0 = 没填渠道）；只校验地址格式，
     /// 对端是否收到以渠道为准，不假装已送达。
+    /// 有界发送：不用 URLSession.shared 无界下载响应体，
+    /// webhook 对端异常返回大 body 时不吃内存（只看发出，不读内容）。
+    private static func fireAndForget(_ request: URLRequest) {
+        Task {
+            _ = try? await BoundedHTTP.shared.fetch(
+                request, limit: 64 * 1024, truncate: true)
+        }
+    }
+
     @discardableResult
     static func send(title: String, body: String) -> Int {
         var sent = 0
@@ -35,16 +46,20 @@ enum OpsNotifier {
             var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["title": title, "body": body, "text": text])
-            URLSession.shared.dataTask(with: req).resume()
+            fireAndForget(req)
             sent += 1
         }
         let token = secret("notifyTgToken"), chat = secret("notifyTgChat")
+        // token 进 URL 路径段：收紧编码，斜杠/问号不能改掉请求路径。
+        let tokenAllowed = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "-._~:"))
         if !token.isEmpty, !chat.isEmpty,
-           let url = URL(string: "https://api.telegram.org/bot\(token)/sendMessage") {
+           let encoded = token.addingPercentEncoding(withAllowedCharacters: tokenAllowed),
+           let url = URL(string: "https://api.telegram.org/bot\(encoded)/sendMessage") {
             var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["chat_id": chat, "text": text])
-            URLSession.shared.dataTask(with: req).resume()
+            fireAndForget(req)
             sent += 1
         }
         let bark = secret("notifyBark")
@@ -55,7 +70,7 @@ enum OpsNotifier {
             let b = body.addingPercentEncoding(withAllowedCharacters: allowed) ?? body
             if let url = URL(string: bark.hasSuffix("/") ? bark + "\(t)/\(b)" : bark + "/\(t)/\(b)"),
                url.scheme == "https" || url.scheme == "http", url.host != nil {
-                URLSession.shared.dataTask(with: url).resume()
+                fireAndForget(URLRequest(url: url))
                 sent += 1
             }
         }

@@ -539,4 +539,57 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(summary.totalBytes, 1250)
         XCTAssertEqual(SurgeTrafficSummary(requests: []).totalBytes, 0)
     }
+
+    func testAuditHardening() {
+        // 格式化异常值不崩
+        XCTAssertEqual(pct(.nan), "—")
+        XCTAssertEqual(pct(1e20), "100%")
+        XCTAssertEqual(rate(.infinity), "0 B/s")
+        XCTAssertEqual(bytes(-5), "0 B")
+        XCTAssertNotEqual(formatUptime(1e20), "—")
+        // 主机字段不许夹 userinfo/query（会把 token 发到别的 authority）
+        XCTAssertNil(ProbeURL.authority("user@evil.example"))
+        XCTAssertNil(ProbeURL.authority("host?x=1"))
+        XCTAssertEqual(ProbeURL.authority("192.168.1.10:9100"), "192.168.1.10:9100")
+        // 备份剥 fragment 与编码参数名
+        let stripped = ConfigBackup.stripURLCredentials(
+            "https://example.com/metrics?%74oken=abc&x=1#token=def")
+        XCTAssertFalse(stripped.contains("abc"))
+        XCTAssertFalse(stripped.contains("def"))
+        XCTAssertTrue(stripped.contains("x=1"))
+        // AI 明文 http 私网判断不能被域名前缀绕过
+        XCTAssertFalse(AIClient.isEndpointAllowed(URL(string: "http://fd.evil.example/v1")!))
+        XCTAssertFalse(AIClient.isEndpointAllowed(URL(string: "http://fe80.evil.example/v1")!))
+        XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "http://[fd00::1]:11434/v1")!))
+        // MCP 打码 Authorization/Bearer/引号值
+        let auth = SurgeMCPStore.renderResult(
+            Data("Authorization: Bearer abc123".utf8))
+        XCTAssertFalse(auth.contains("abc123"))
+        let quoted = SurgeMCPStore.renderResult(
+            Data(#"{"password": "two words"}"#.utf8))
+        XCTAssertFalse(quoted.contains("two words"))
+        // Surge 流量溢出饱和不崩
+        let summary = SurgeTrafficSummary(requests: [
+            SurgeRequest(inBytes: Int64.max, outBytes: Int64.max),
+            SurgeRequest(inBytes: Int64.max, outBytes: 1),
+        ])
+        XCTAssertEqual(summary.totalBytes, Int64.max)
+        // 策略组去重+封顶
+        let groups = SurgeMCPStore.sanitizedGroups([
+            SurgePolicyGroup(name: "A", options: [
+                SurgePolicyOption(name: "n1"), SurgePolicyOption(name: "n1")]),
+            SurgePolicyGroup(name: "A"),
+        ])
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.options.count, 1)
+        // 导入清洗钳到 UI 范围
+        var bad = ServerNode(name: "x")
+        bad.cpuAlert = .nan
+        bad.trafficQuotaGB = 1e20
+        bad.expiryRemindDays = 365
+        let cleaned = ServerStore.sanitized(bad)
+        XCTAssertEqual(cleaned.cpuAlert, 50)
+        XCTAssertLessThanOrEqual(cleaned.trafficQuotaGB, 1_000_000)
+        XCTAssertEqual(cleaned.expiryRemindDays, 90)
+    }
 }

@@ -286,13 +286,33 @@ struct SurgeMCPClient {
             async let fetchedStatus = client.call(SurgeStatus.self, tool: "get_status")
             async let fetchedGroups = client.call(SurgePolicyGroupList.self,
                                                   tool: "list_policy_groups")
-            status = try await fetchedStatus
-            groups = try await fetchedGroups.groups
+            // 两份都拿到才一起发布：一份成功一份失败时不把新状态
+            // 配旧策略组展示（模式/选中会互相矛盾）。
+            let newStatus = try await fetchedStatus
+            let newGroups = try await fetchedGroups.groups
+            status = newStatus
+            groups = Self.sanitizedGroups(newGroups)
             lastError = nil
             lastUpdatedAt = Date()
         } catch {
             if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
         }
+    }
+
+    /// 策略组封顶 + 按名去重：异常响应给几万组/同名组会让列表
+    /// 渲染爆炸、SwiftUI id 重复串行；正常配置远小于上限。
+    static func sanitizedGroups(_ groups: [SurgePolicyGroup]) -> [SurgePolicyGroup] {
+        var seenGroups = Set<String>()
+        var out: [SurgePolicyGroup] = []
+        for var group in groups.prefix(200) {
+            guard seenGroups.insert(group.name).inserted else { continue }
+            var seenOptions = Set<String>()
+            group.options = Array(group.options.prefix(2000).filter {
+                seenOptions.insert($0.name).inserted
+            })
+            out.append(group)
+        }
+        return out
     }
 
     /// 拉最近请求记录。failedOnly 时只留失败的（服务端参数 + 本地再过滤一遍）。
@@ -401,7 +421,16 @@ struct SurgeMCPClient {
         defer { if isWrite { isWriting = false } }
         let data = try await client.call(tool: name, arguments: arguments)
         lastError = nil
-        if isWrite { Task { await refresh() } }
+        if isWrite {
+            // 同 performWrite：写前启动的 refresh 拿的是旧状态，
+            // 等它结束再真刷一次；不能丢个 Task 就释放写闸，
+            // 否则下一个写会和这轮刷新交叉、界面停在旧值。
+            if let inFlight = refreshTask {
+                await inFlight.value
+                if refreshTask == inFlight { refreshTask = nil }
+            }
+            await refresh()
+        }
         return SurgeMCPStore.renderResult(data)
     }
 
@@ -426,21 +455,26 @@ struct SurgeMCPClient {
 
     private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
                                         "token", "apikey", "api_key",
-                                        "private", "credential"]
+                                        "private", "credential",
+                                        "authorization", "cookie"]
     private static func isSensitive(_ key: String) -> Bool {
         let lower = key.lowercased()
         return sensitiveKeys.contains { lower.contains($0) }
             || lower == "key" || lower.hasSuffix("-key") || lower.hasSuffix("_key")
     }
-    private static func redact(_ value: Any) -> Any {
+    private static func redact(_ value: Any, depth: Int = 0) -> Any {
+        // 深度封顶：32MB 响应能塞深层嵌套，递归不封顶会爆栈。
+        guard depth < 32 else { return "•••" }
         if let dict = value as? [String: Any] {
             var out: [String: Any] = [:]
             for (key, item) in dict {
-                out[key] = isSensitive(key) ? "•••" : redact(item)
+                out[key] = isSensitive(key) ? "•••" : redact(item, depth: depth + 1)
             }
             return out
         }
-        if let array = value as? [Any] { return array.map(redact) }
+        if let array = value as? [Any] {
+            return array.map { redact($0, depth: depth + 1) }
+        }
         if let string = value as? String { return redactText(string) }
         return value
     }
@@ -450,15 +484,19 @@ struct SurgeMCPClient {
     private static func redactText(_ text: String) -> String {
         var out = text
         let patterns = [
-            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key)(\\s*[:=]\\s*)[^\\s,;]+",
+            // key=value / "key": "带空格的值" 都遮：引号值整段遮，
+            // 裸值遮到分隔符为止。
+            "(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
+            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key|x[-_]?key|authorization|cookie)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
             "(://)[^/@\\s:]+:[^/@\\s]+@",
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let range = NSRange(out.startIndex..., in: out)
+            let template = pattern.hasPrefix("(://)") ? "$1•••@"
+                : pattern.hasPrefix("(?i)(bearer") ? "$1•••" : "$1$2•••"
             out = regex.stringByReplacingMatches(
-                in: out, range: range,
-                withTemplate: pattern.hasPrefix("(://)") ? "$1•••@" : "$1$2•••")
+                in: out, range: range, withTemplate: template)
         }
         return out
     }

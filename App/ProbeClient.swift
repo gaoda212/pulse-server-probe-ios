@@ -88,6 +88,27 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
         lock.unlock()
     }
 
+    /// 重定向跨主机或 https→http 降级时剥掉凭据头：URLSession 只会
+    /// 自动剥 Authorization，X-Key / X-API-Key 这类自定义头会原样
+    /// 跟到新主机，等于把 Surge MCP Key / Agent Token 送给重定向目标。
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        var request = request
+        let from = response.url
+        let to = request.url
+        let crossHost = from?.host?.lowercased() != to?.host?.lowercased()
+        let downgrade = from?.scheme?.lowercased() == "https"
+            && to?.scheme?.lowercased() == "http"
+        if crossHost || downgrade {
+            for field in ["Authorization", "X-Key", "X-API-Key"] {
+                request.setValue(nil, forHTTPHeaderField: field)
+            }
+        }
+        completionHandler(request)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         lock.lock()

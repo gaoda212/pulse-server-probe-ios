@@ -74,8 +74,12 @@ enum TailscaleAPIClient {
         guard let key = KeychainHelper.load(key: TailscaleAPIConfig.keychainKey),
               !key.isEmpty else { throw TailscaleAPIError.notConfigured }
         let tailnet = TailscaleAPIConfig.tailnet
+        // urlPathAllowed 放行 /，tailnet 里带斜杠会改掉请求路径；
+        // 只放行域名/tailnet 名实际会用到的字符。
+        let allowed = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "-._~@"))
         let encoded = tailnet.addingPercentEncoding(
-            withAllowedCharacters: .urlPathAllowed) ?? tailnet
+            withAllowedCharacters: allowed) ?? tailnet
         guard let url = URL(string:
             "https://api.tailscale.com/api/v2/tailnet/\(encoded)/devices?fields=all")
         else { throw TailscaleAPIError.badResponse }
@@ -108,14 +112,16 @@ enum TailscaleAPIClient {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let devices = obj["devices"] as? [Any] else { return nil }
         var status = TailscaleStatus(source: "api")
-        status.peers = devices.compactMap { raw -> TailscalePeer? in
+        // 与 Agent 源同口径封顶 1000 台，16MB 响应不无界展开。
+        status.peers = devices.prefix(1000).compactMap { raw -> TailscalePeer? in
             guard let d = raw as? [String: Any] else { return nil }
             var peer = TailscalePeer()
             peer.hostname = MetricsParser.str(d, ["hostname"])
             peer.dnsName = MetricsParser.str(d, ["name"])
                 .trimmingCharacters(in: CharacterSet(charactersIn: "."))
             if let addresses = d["addresses"] as? [Any] {
-                peer.ips = addresses.compactMap { $0 as? String }.filter { !$0.isEmpty }
+                peer.ips = addresses.prefix(16).compactMap { $0 as? String }
+                    .filter { !$0.isEmpty }.map { String($0.prefix(64)) }
             }
             peer.os = MetricsParser.str(d, ["os"])
             peer.lastSeen = MetricsParser.parseTailscaleDate(d["lastSeen"])
@@ -138,7 +144,8 @@ enum TailscaleAPIClient {
                         guard let entry = entry as? [String: Any] else { return nil }
                         return MetricsParser.num(entry, ["latencyMs", "latency_ms"])
                     }
-                    peer.latencyMs = values.min()
+                    peer.latencyMs = values.filter { $0.isFinite }
+                        .min().map { min(max($0, 0), 600_000) }
                 }
             }
             return peer

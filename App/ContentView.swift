@@ -892,30 +892,36 @@ struct DetailView: View {
         .task(id: "\(pointCount)-\(range.rawValue)-\(aggregation.rawValue)") {
             let points = store.history[server.id] ?? []
             let r = range; let mode = aggregation
-            cachedHistory = await Task.detached(priority: .userInitiated) {
+            let aggregated = await Task.detached(priority: .userInitiated) {
                 HistoryStats.aggregate(r.filter(points), mode: mode)
             }.value
+            // detached 不随 .task 取消：范围/聚合已切换时旧结果
+            // 不能盖掉新结果。
+            if !Task.isCancelled { cachedHistory = aggregated }
         }
         // CSV 随历史点数变化在后台重生成：只在进页面生成一次的话，
         // 停留期间的新数据导不出去；同步写文件又会卡滑动。
         .task(id: pointCount) {
             let server = live
             let history = store.history[server.id] ?? []
-            csvURL = await Task.detached(priority: .utility) {
+            let generated = await Task.detached(priority: .utility) {
                 guard !history.isEmpty else { return nil }
                 // 固定文件名覆盖写：点数变化每 15 秒重生成时
                 // 不在临时目录堆一串带时间戳的旧 CSV。
                 let safe = server.name
                     .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
                     .joined(separator: "-")
+                // 带 id 后缀：同名设备不互相覆盖对方的导出文件。
                 let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pulse-history-\(safe).csv")
+                    .appendingPathComponent(
+                        "pulse-history-\(safe)-\(server.id.uuidString.prefix(8)).csv")
                 do {
                     try HistoryCSV.make(rows: [(serverName: server.name, points: history)])
                         .write(to: url, atomically: true, encoding: .utf8)
                     return url
                 } catch { return nil }
             }.value
+            if !Task.isCancelled { csvURL = generated }
         }
     }
 
@@ -923,7 +929,11 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text([live.region, live.host.isEmpty ? live.url : live.host]
+                    // URL 可能夹 ?token=…，详情头同卡片口径剥凭据再显示。
+                    Text([live.region,
+                          live.host.isEmpty
+                              ? ConfigBackup.stripURLCredentials(live.url)
+                              : live.host]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

@@ -460,7 +460,8 @@ struct PulsePillTabBar: View {
             // 内宽扣掉栏体 padding：手势区含 padding 环
             // （此前 5pt 环是死区，点/拖边缘无反应）。
             let innerWidth = max(0, geo.size.width - 10)
-            let itemWidth = (innerWidth - spacing * (count - 1)) / count
+            // 窄分屏下 itemWidth 不能为负（负 frame/透镜宽度未定义）。
+            let itemWidth = max(0, (innerWidth - spacing * (count - 1)) / count)
             let step = itemWidth + spacing
             // 图标行是唯一参与布局的层；辉光/透镜放 background，
             // 不参与尺寸计算（旧版辉光高 92pt 撑大 ZStack，

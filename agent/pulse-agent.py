@@ -273,7 +273,8 @@ _tailscale_refresh_done.set()
 
 
 def _ts_str(value):
-    return value if isinstance(value, str) else ""
+    # 封顶 256 字：异常 status 输出不让响应/界面被超长字符串拖垮
+    return value[:256] if isinstance(value, str) else ""
 
 
 def _ts_int(value):
@@ -287,7 +288,7 @@ def _ts_ips(node):
     ips = node.get("TailscaleIPs")
     if not isinstance(ips, list):
         return []
-    return [ip for ip in ips if isinstance(ip, str) and ip]
+    return [ip[:64] for ip in ips[:16] if isinstance(ip, str) and ip]
 
 
 def _ts_dns_name(node):
@@ -369,15 +370,13 @@ def parse_tailscale_ping(output):
 
 
 def _ping_target(peer):
-    # 优先 IPv4，其次任意 IP，最后 DNS 名/主机名
-    for ip in peer["ips"]:
-        if ":" not in ip:
-            return ip
-    if peer["ips"]:
-        return peer["ips"][0]
-    target = peer["dns_name"] or peer["hostname"]
-    # 以 - 开头会被 tailscale ping 当选项解析，不 ping 这种目标
-    return target if target and not target.startswith("-") else str()
+    # 以 - 开头会被 tailscale ping 当选项解析，任何来源的目标都不 ping
+    candidates = [ip for ip in peer["ips"] if ":" not in ip] + peer["ips"]
+    candidates.append(peer["dns_name"] or peer["hostname"])
+    for target in candidates:
+        if target and not target.startswith("-"):
+            return target
+    return str()
 
 
 def _tailscale_ping(target):
@@ -558,7 +557,8 @@ _UNSET = object()  # 区分「没传」和 tailscale 的合法结果 None
 
 def _collect_metrics_locked(now=None, expensive=None, tailscale=_UNSET):
     global _last_net
-    now = time.time() if now is None else now
+    # monotonic：系统时钟校时（NTP 跳变）不能让 dt 变负/速率爆表
+    now = time.monotonic() if now is None else now
     rx, tx = net_totals()
     net_in = net_out = None
     if rx is not None and _last_net is not None:
@@ -693,6 +693,10 @@ def is_private_client(address):
         ip = ipaddress.ip_address(address)
     except (ValueError, TypeError):
         return False
+    # 双栈监听时 IPv4 客户端以 ::ffff:a.b.c.d 出现，拆回 IPv4 再判，
+    # 否则局域网来源会被误拒（公网 mapped 同样拆，不放宽口径）。
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     # 显式网段白名单：不用 is_private——它把文档保留段
     # （203.0.113.0/24 等）也算私网，口径太宽。
     return any(ip in ipaddress.ip_network(net) for net in (

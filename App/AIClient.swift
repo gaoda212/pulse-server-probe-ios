@@ -181,9 +181,10 @@ enum AIClientError: LocalizedError {
             return "还没配置 AI 接口，这句本地规则也听不懂。"
                 + "点右上角齿轮填 API 地址、Key 和模型，或者先用基础指令："
                 + "查状态、全部测速、清 DNS 缓存、切规则模式、切到某个节点。"
-        case .invalidEndpoint(let endpoint):
-            return "AI 接口地址不对：\(endpoint)。请在设置里检查，"
-                + "要填完整的 chat completions 地址。"
+        case .invalidEndpoint:
+            // 不回显地址原文：地址里可能夹带凭据参数。
+            return "AI 接口地址不对。请在设置里检查，"
+                + "要填完整的 chat completions 地址（公网须 https）。"
         case .http(let status, let message):
             if let message, !message.isEmpty {
                 return "AI 接口返回错误（HTTP \(status)）：\(message)"
@@ -300,7 +301,12 @@ struct AIClient {
             if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
             if parts[0] == 100 && (64...127).contains(parts[1]) { return true }
         }
-        return host == "::1" || host.hasPrefix("fd") || host.hasPrefix("fe80")
+        // IPv6 私网/链路本地：必须含冒号才是地址字面量，
+        // 否则 fd.evil.com 这类公网域名会被 hasPrefix 误放行明文 http。
+        guard host.contains(":") else { return false }
+        return host == "::1" || host.hasPrefix("fd") || host.hasPrefix("fc")
+            || host.hasPrefix("fe8") || host.hasPrefix("fe9")
+            || host.hasPrefix("fea") || host.hasPrefix("feb")
     }
 
     private static func systemPrompt(context: String) -> String {

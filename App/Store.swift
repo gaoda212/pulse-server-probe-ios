@@ -36,8 +36,10 @@ import WidgetKit
             if Self.historyChanged(from: oldValue, to: history) { dataVersion &+= 1 }
         }
     }
-    var refreshing = false
-    var lastRefreshAt: Date?
+    /// 必须 @Published：总览读它显示「刷新中/上次刷新」，不发布的话
+    /// 值没变的那轮界面永远停在旧文案。
+    @Published private(set) var refreshing = false
+    @Published private(set) var lastRefreshAt: Date?
     @Published var intervalSec = 30.0 { didSet { UserDefaults.standard.set(intervalSec, forKey: "interval") } }
     @Published var backgroundAlerts = true {
         didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "bgAlerts") }
@@ -81,6 +83,13 @@ import WidgetKit
            sites.contains(where: { $0.id == u }) { currentSiteID = u } else { currentSiteID = sites.first?.id }
         if let d = UserDefaults.standard.data(forKey: "servers"),
            let v = try? JSONDecoder().decode([ServerNode].self, from: d) { servers = v }
+        // 重复 id（手改/旧备份污染）会让 Dictionary(uniqueKeysWithValues:)
+        // 直接崩、SwiftUI 列表串行：启动时按 id 去重保留第一份。
+        var seenSiteIDs = Set<UUID>()
+        sites = sites.filter { seenSiteIDs.insert($0.id).inserted }
+        if sites.isEmpty { sites = [Site()] }
+        var seenServerIDs = Set<UUID>()
+        servers = servers.filter { seenServerIDs.insert($0.id).inserted }
         // 旧数据迁移到默认站点
         let fallback = sites.first?.id
         for i in servers.indices where servers[i].siteID == nil { servers[i].siteID = fallback }
@@ -88,7 +97,8 @@ import WidgetKit
            let v = try? JSONDecoder().decode([UUID: [HistoryPoint]].self, from: d) { history = v }
         intervalSec = UserDefaults.standard.double(forKey: "interval")
         // 最快 3 秒：1 秒一轮全表刷新滑动必卡，也耗电。
-        if intervalSec < 3 { intervalSec = 5 }
+        // NaN 的比较全为 false，必须单独挡，否则 Timer 拿到 NaN 间隔。
+        if !intervalSec.isFinite || intervalSec < 3 { intervalSec = 5 }
         if intervalSec > 300 { intervalSec = 300 }
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
@@ -199,11 +209,15 @@ import WidgetKit
             metrics[server.id] = nil
             history[server.id] = nil
             debouncers[server.id] = nil
-            widgetServerIDs.removeAll { $0 == server.id }
             UNUserNotificationCenter.current()
                 .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
         }
-        let removedIDs = Set(servers.filter { $0.siteID == site.id }.map(\.id.uuidString))
+        // 小组件选择一次批量清：逐台 removeAll 每台都触发落盘+刷时间线。
+        let removedUUIDs = Set(servers.filter { $0.siteID == site.id }.map(\.id))
+        if widgetServerIDs.contains(where: { removedUUIDs.contains($0) }) {
+            widgetServerIDs.removeAll { removedUUIDs.contains($0) }
+        }
+        let removedIDs = Set(removedUUIDs.map(\.uuidString))
         alerted = alerted.filter { key in !removedIDs.contains { key.contains($0) } }
         servers.removeAll { $0.siteID == site.id }
         sites.removeAll { $0.id == site.id }
@@ -378,7 +392,8 @@ import WidgetKit
         history[server.id] = nil
         debouncers[server.id] = nil
         widgetServerIDs.removeAll { $0 == server.id }
-        alerted = alerted.filter { !$0.hasPrefix(server.id.uuidString) }
+        // 到期去重键是 expiry-<id>-<day>，只按 id 前缀过滤清不掉。
+        alerted = alerted.filter { !$0.contains(server.id.uuidString) }
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
         persistHistory()
@@ -432,6 +447,11 @@ import WidgetKit
             guard !backup.servers.isEmpty || !backup.sites.isEmpty else {
                 return "备份里没有站点或服务器，未导入"
             }
+            // 数量封顶：5MB JSON 能塞几万台，导入后刷新/列表/历史
+            // 全被拖垮；正常家庭规模远小于此。
+            guard backup.servers.count <= 1000, backup.sites.count <= 100 else {
+                return "导入失败：备份里站点/服务器太多（上限 100 个站点、1000 台服务器）"
+            }
             var cleaned = backup
             cleaned.servers = backup.servers.map(Self.sanitized)
             let merged = cleaned.merged(into: sites, servers: servers)
@@ -459,17 +479,31 @@ import WidgetKit
         if s.name.isEmpty { s.name = "未命名服务器" }
         s.port = min(max(s.port, 1), 65535)
         s.sshPort = min(max(s.sshPort, 1), 65535)
-        s.cpuAlert = min(max(s.cpuAlert, 1), 100)
-        s.memAlert = min(max(s.memAlert, 1), 100)
-        s.diskAlert = min(max(s.diskAlert, 1), 100)
-        s.swapAlert = min(max(s.swapAlert, 0), 100)
-        s.loadAlert = max(s.loadAlert, 0)
-        s.latencyAlertMs = max(s.latencyAlertMs, 0)
-        s.trafficQuotaGB = s.trafficQuotaGB.isFinite ? max(s.trafficQuotaGB, 0) : 0
+        // 阈值钳到编辑页 Stepper 的范围，越界值进 Stepper 会跳变；
+        // NaN 比较全 false，要先挡 finite。
+        func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
+            v.isFinite ? min(max(v, lo), hi) : lo
+        }
+        s.cpuAlert = clamp(s.cpuAlert, 50, 100)
+        s.memAlert = clamp(s.memAlert, 50, 100)
+        s.diskAlert = clamp(s.diskAlert, 50, 100)
+        s.swapAlert = clamp(s.swapAlert, 0, 100)
+        s.loadAlert = clamp(s.loadAlert, 0, 64)
+        s.latencyAlertMs = min(max(s.latencyAlertMs, 0), 5000)
+        s.trafficQuotaGB = clamp(s.trafficQuotaGB, 0, 1_000_000)
         s.trafficResetDay = min(max(s.trafficResetDay, 1), 31)
-        s.price = s.price.isFinite ? max(s.price, 0) : 0
-        s.billingCycleDays = s.billingCycleDays > 0 ? s.billingCycleDays : 30
-        s.expiryRemindDays = min(max(s.expiryRemindDays, 0), 365)
+        s.price = clamp(s.price, 0, 1_000_000_000)
+        s.billingCycleDays = [30, 90, 180, 365, 730].contains(s.billingCycleDays)
+            ? s.billingCycleDays : 30
+        s.expiryRemindDays = min(max(s.expiryRemindDays, 0), 90)
+        // 文本字段封顶：超长字符串进列表渲染/备份只会拖慢界面。
+        s.name = String(s.name.prefix(200))
+        s.host = String(s.host.prefix(512))
+        s.url = String(s.url.prefix(2048))
+        s.group = String(s.group.prefix(100))
+        s.region = String(s.region.prefix(100))
+        s.tags = String(s.tags.prefix(512))
+        s.currency = String(s.currency.prefix(16))
         if s.sshAuthMethod != "key" { s.sshAuthMethod = "password" }
         return s
     }
@@ -478,7 +512,10 @@ import WidgetKit
     func checkExpiry() {
         let day = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         for s in servers where s.alertsEnabled {
-            guard let days = s.daysToExpiry, days <= s.expiryRemindDays else { continue }
+            // 过期超过 30 天就不再每天提醒（用户显然已处理或放弃），
+            // 否则一台忘删的过期设备天天弹通知。
+            guard let days = s.daysToExpiry, days <= s.expiryRemindDays,
+                  days >= -30 else { continue }
             let key = "expiry-\(s.id.uuidString)-\(Int(day))"
             if alerted.contains(key) { continue }
             alerted.insert(key)

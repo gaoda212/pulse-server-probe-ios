@@ -98,7 +98,8 @@ struct PulseWidgetView: View {
             if let days = s.daysToExpiry, days <= 7 {
                 Text(days < 0 ? "已过期" : "\(days)天").font(.caption2).foregroundStyle(.orange)
             }
-            Text(s.cpu.map { "\(Int($0))%" } ?? "—").font(.caption.monospacedDigit())
+            Text(s.cpu.flatMap { $0.isFinite ? "\(Int(min(max($0, 0), 100)))%" : nil }
+                 ?? "—").font(.caption.monospacedDigit())
         }
     }
 }
