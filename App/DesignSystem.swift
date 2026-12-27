@@ -416,6 +416,19 @@ struct PulsePillTabBar: View {
     /// 移动方向 -1 / 0 / 1，驱动前缘探出。
     @State private var dragDirection: CGFloat = 0
     @State private var isPressing = false
+    /// 手势是否进行中：与 dragPosition 分开记。松手后
+    /// dragPosition 保留 0.5 秒播吸附动画，快速连点/连拖时
+    /// 新手势若靠 dragPosition 判开始会被误判为续拖、不递增
+    /// session，旧定时器随后把新拖动的透镜清掉（滑块跳没）。
+    @State private var isDragging = false
+    /// 本次手势是否已竖向取消（手指明显上/下划出药丸）：
+    /// 取消后松手不切换、透镜回原选中项。
+    @State private var dragCancelled = false
+    /// 手势是否被系统持有：GestureState 在手势结束或被系统
+    /// 取消（滚动抢占/来电等）时自动复位，DragGesture 却没有
+    /// onCancelled——靠它检测取消并复位，免得透镜卡在半路、
+    /// 下一次点按被误判为续拖。
+    @GestureState private var gestureActive = false
     @State private var lastHapticIndex: Int?
     @State private var dragSession = 0
     @State private var lastSample: (position: CGFloat, time: Date)?
@@ -440,7 +453,10 @@ struct PulsePillTabBar: View {
     var body: some View {
         GeometryReader { geo in
             let count = CGFloat(tabs.count)
-            let itemWidth = (geo.size.width - spacing * (count - 1)) / count
+            // 内宽扣掉栏体 padding：手势区含 padding 环
+            // （此前 5pt 环是死区，点/拖边缘无反应）。
+            let innerWidth = max(0, geo.size.width - 10)
+            let itemWidth = (innerWidth - spacing * (count - 1)) / count
             let step = itemWidth + spacing
             // 图标行是唯一参与布局的层；辉光/透镜放 background，
             // 不参与尺寸计算（旧版辉光高 92pt 撑大 ZStack，
@@ -452,22 +468,30 @@ struct PulsePillTabBar: View {
                     item(tab, index: index, width: itemWidth)
                 }
             }
-            .frame(width: geo.size.width, height: itemHeight)
+            .frame(width: innerWidth, height: itemHeight)
             .background(alignment: .leading) {
                 ZStack(alignment: .leading) {
                     ambientGlow(itemWidth: itemWidth, step: step,
-                                totalWidth: geo.size.width)
+                                totalWidth: innerWidth)
                     lens(itemWidth: itemWidth, step: step,
-                         totalWidth: geo.size.width)
+                         totalWidth: innerWidth)
                 }
-                .frame(width: geo.size.width, height: itemHeight)
+                .frame(width: innerWidth, height: itemHeight)
                 .clipShape(Capsule())
             }
+            .padding(5)
             .contentShape(Capsule())
             .gesture(dragGesture(step: step, itemWidth: itemWidth))
+            // 手势被系统取消时 onEnded 不触发，GestureState
+            // 复位是唯一信号：此时 isDragging 还为 true 即判定
+            // 取消，透镜回原选中项。正常松手 onEnded 先把
+            // isDragging 置 false，这里不误触发。
+            .onChange(of: gestureActive) { active in
+                guard !active, isDragging else { return }
+                resetDragAfterCancel()
+            }
         }
-        .frame(height: itemHeight)
-        .padding(5)
+        .frame(height: itemHeight + 10)
         .modifier(PulsePillGlass())
         .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
         .animation(snapAnimation, value: selection)
@@ -583,7 +607,7 @@ struct PulsePillTabBar: View {
     /// 由 squeeze 压扁，不冲出栏体太多。
     private func position(forX x: CGFloat, step: CGFloat,
                           itemWidth: CGFloat) -> CGFloat {
-        let raw = (x - itemWidth / 2) / step
+        let raw = (x - 5 - itemWidth / 2) / step
         let maxPosition = CGFloat(tabs.count - 1)
         if raw < 0 { return max(raw * 0.35, -0.14) }
         if raw > maxPosition {
@@ -593,14 +617,41 @@ struct PulsePillTabBar: View {
         return raw
     }
 
+    /// 取消复位（竖向滑出取消与系统取消共用）：不切换、
+    /// 透镜弹性回原选中项，0.5 秒后清拖动位置（快速连点时
+    /// 新拖动已开始则不清新透镜，靠 session + isDragging 双判）。
+    private func resetDragAfterCancel() {
+        isDragging = false
+        dragCancelled = false
+        let session = dragSession
+        withAnimation(snapAnimation) {
+            dragPosition = CGFloat(selectedIndex)
+            stretch = 0
+            dragDirection = 0
+            isPressing = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if dragSession == session, !isDragging {
+                dragPosition = nil
+                lastHapticIndex = nil
+                lastSample = nil
+            }
+        }
+    }
+
     private func dragGesture(step: CGFloat, itemWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($gestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 let pos = position(forX: value.location.x,
                                    step: step, itemWidth: itemWidth)
                 let now = Date()
-                if dragPosition == nil {
+                if !isDragging {
                     dragSession += 1
+                    isDragging = true
+                    dragCancelled = false
                     isPressing = true
                     lastHapticIndex = nearestIndex(pos)
                     lastSample = (pos, now)
@@ -608,6 +659,21 @@ struct PulsePillTabBar: View {
                         .impactOccurred(intensity: 0.55)
                     withAnimation(snapAnimation) { dragPosition = pos }
                 } else {
+                    // 竖向拖取消：纵向位移明显超过横向且越过
+                    // 阈值，视为滑出药丸取消本次选择（从药丸
+                    // 上起手滚动页面不再误切 Tab）。
+                    if !dragCancelled,
+                       abs(value.translation.height) > 44,
+                       abs(value.translation.height)
+                           > abs(value.translation.width) * 1.5 {
+                        dragCancelled = true
+                        withAnimation(snapAnimation) {
+                            dragPosition = CGFloat(selectedIndex)
+                            stretch = 0
+                            dragDirection = 0
+                        }
+                    }
+                    if dragCancelled { return }
                     // 速度采样 → 拉长量；方向 → 前缘探出。
                     if let last = lastSample {
                         let dt = max(now.timeIntervalSince(last.time), 0.001)
@@ -628,11 +694,19 @@ struct PulsePillTabBar: View {
                 }
             }
             .onEnded { value in
+                if dragCancelled {
+                    resetDragAfterCancel()
+                    return
+                }
+                isDragging = false
                 let current = dragPosition ?? CGFloat(selectedIndex)
-                // 甩动按预测落点吸附，最多越过当前一项多。
+                // 吸附以手指实际位置为准，预测落点只作方向
+                // 修正（最多 ±0.6 项）：慢拖松手时预测外推
+                // 曾把选择甩过手指所在项，落点与手指对不上。
                 let predicted = position(forX: value.predictedEndLocation.x,
                                          step: step, itemWidth: itemWidth)
-                let limited = min(max(predicted, current - 1.25), current + 1.25)
+                let delta = min(max(predicted - current, -0.6), 0.6)
+                let limited = current + delta
                 let target = nearestIndex(limited)
                 let changed = tabs[target] != selection
                 let session = dragSession
@@ -648,7 +722,9 @@ struct PulsePillTabBar: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    if dragSession == session {
+                    // 快速连点：新拖动已开始时旧定时器
+                    // 不许清新透镜位置。
+                    if dragSession == session, !isDragging {
                         dragPosition = nil
                         lastHapticIndex = nil
                         lastSample = nil

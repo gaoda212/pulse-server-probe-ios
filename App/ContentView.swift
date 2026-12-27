@@ -253,8 +253,14 @@ struct ContentView: View {
                 PulsePillTabBar(selection: $tab)
                     // iPad 上不整宽拉伸，药丸保持手机口径宽度居中。
                     .frame(maxWidth: 560)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 4)
+                    // 真机反馈药丸偏高：safeAreaInset 把它顶在
+                    // 安全区上方（15 Pro Max 底部安全区 34pt，
+                    // 药丸底边离屏底约 38pt）。视觉下移 16pt
+                    // 探入 Home 指示条区，像系统悬浮底栏；布局
+                    // 占位不变，页面底部留白不受影响。
+                    .offset(y: 16)
             }
         }
         .onReceive(NotificationCenter.default.publisher(
