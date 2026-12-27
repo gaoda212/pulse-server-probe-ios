@@ -750,7 +750,9 @@ struct SurgeControlView: View {
 
 // MARK: - 连接设置（全屏编辑；Key 密码框、存钥匙串、不回显明文）
 
-private struct SurgeMCPConfigEditView: View {
+// 不能标 private：设置页（ContentView.swift）也要打开这个连接编辑页，
+// private 是文件作用域，跨文件引用编译不过（ContentView:673）。
+struct SurgeMCPConfigEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var endpoint: String
     @State private var keyInput = ""
