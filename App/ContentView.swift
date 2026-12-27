@@ -1,7 +1,6 @@
 import SwiftUI
 import Charts
 import UIKit
-import UserNotifications
 
 /// 本地主题：强调色 + 深浅色，设置页「外观」可换。
 enum PulseTheme: String, CaseIterable, Identifiable {
@@ -553,114 +552,28 @@ struct EditView: View {
     }
 }
 
-// MARK: - 设置（一级目录 → 子页，入口名 = 子页标题，不再一页混排所有设置）
+// MARK: - 设置（只留「通用」与「关于」两区，不再堆子页）
+//
+// 链接信息已写死（HomeNetwork）、R2S 自动预填、Tailscale 直连
+// Agent，站点/备份/小组件/通知渠道等旧入口全部撤掉。通用区
+// 直接放常用项（外观、刷新、Surge Key），不点进子页；关于区
+// 放版本与 Agent 说明。
 
 struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
     @EnvironmentObject var surgeStore: SurgeMCPStore
     @State private var editingSurgeConnection = false
-    @State private var editingTailscaleAPI = false
+    @State private var copiedInstall = false
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                SectionHeader(title: "连接")
-                VStack(spacing: 0) {
-                    Button { editingSurgeConnection = true } label: {
-                        MenuRow(title: "Surge 连接设置",
-                                subtitle: surgeStore.isConfigured ? "已连接" : "还没填 Key",
-                                systemImage: "antenna.radiowaves.left.and.right",
-                                tint: .blue)
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    Button { editingTailscaleAPI = true } label: {
-                        MenuRow(title: "Tailscale API 设置",
-                                subtitle: TailscaleAPIConfig.isConfigured
-                                    ? "已配置（备选数据源）" : "未配置（默认直连 R2S）",
-                                systemImage: "point.3.connected.trianglepath.dotted",
-                                tint: .cyan)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
+            LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 SectionHeader(title: "通用")
-                VStack(spacing: 0) {
-                    NavigationLink { SitesSettingsView() } label: {
-                        MenuRow(title: "站点",
-                                subtitle: "当前：\(store.currentSite?.name ?? "默认站点")",
-                                systemImage: "building.2", tint: .blue,
-                                trailing: "\(store.sites.count) 个")
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    NavigationLink { AppearanceSettingsView() } label: {
-                        MenuRow(title: "外观",
-                                subtitle: "\(themeRaw) · \(appearanceRaw)",
-                                systemImage: "paintpalette", tint: .purple)
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    NavigationLink { RefreshSettingsView() } label: {
-                        MenuRow(title: "刷新与后台",
-                                subtitle: "每 \(Int(max(store.intervalSec, 3))) 秒刷新 · 后台巡检\(store.backgroundAlerts ? "开" : "关")",
-                                systemImage: "arrow.clockwise", tint: .green)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
-                SectionHeader(title: "数据")
-                VStack(spacing: 0) {
-                    NavigationLink { BackupSettingsView() } label: {
-                        MenuRow(title: "备份与恢复",
-                                subtitle: "导出 / 导入配置 JSON",
-                                systemImage: "externaldrive", tint: .orange)
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    NavigationLink { DataSettingsView() } label: {
-                        MenuRow(title: "历史与通知权限",
-                                subtitle: "历史曲线 \(store.historyPointCount) 个点",
-                                systemImage: "chart.xyaxis.line", tint: .cyan)
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    NavigationLink { NotifyChannelsView() } label: {
-                        MenuRow(title: "通知渠道",
-                                subtitle: "告警转发 Webhook / Telegram / Bark",
-                                systemImage: "paperplane", tint: .red)
-                    }
-                    .buttonStyle(.plain)
-                    Divider().padding(.leading, 44)
-                    NavigationLink { WidgetSettingsView() } label: {
-                        MenuRow(title: "小组件",
-                                subtitle: store.widgetServerIDs.isEmpty
-                                    ? "显示全部设备"
-                                    : "已选 \(store.widgetServerIDs.count)/8 台",
-                                systemImage: "rectangle.on.rectangle", tint: .pink)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-
+                generalCard
                 SectionHeader(title: "关于")
-                VStack(spacing: 0) {
-                    NavigationLink { AboutSettingsView() } label: {
-                        MenuRow(title: "连接与 Agent 安装",
-                                subtitle: "连接方式与 Agent 安装",
-                                systemImage: "info.circle", tint: .gray)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
+                aboutCard
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
@@ -682,365 +595,102 @@ struct SettingsView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $editingTailscaleAPI) {
-            TailscaleSettingsView()
-        }
     }
-}
 
-struct SitesSettingsView: View {
-    @EnvironmentObject var store: ServerStore
-    @State private var newSiteName = ""
-    @State private var deletingSite: Site?
-
-    var body: some View {
-        Form {
-            Section("站点") {
-                ForEach(store.sites) { site in
-                    HStack {
-                        Text(site.name)
-                        Spacer()
-                        Text("\(store.servers.filter { $0.siteID == site.id }.count) 台")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if store.currentSiteID == site.id {
-                            Image(systemName: "checkmark").foregroundStyle(.green)
-                        }
-                    }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.currentSiteID = site.id
-                        store.publishSnapshot()
-                    }
-                    .swipeActions {
-                        if store.sites.count > 1 {
-                            // 删站点会连带删掉站内所有服务器，必须先确认。
-                            Button("删除", role: .destructive) { deletingSite = site }
-                        }
+    private var generalCard: some View {
+        VStack(spacing: 0) {
+            // 外观：分段直接选，不进子页。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("外观").font(.body)
+                Picker("外观", selection: $appearanceRaw) {
+                    ForEach(PulseAppearance.allCases) {
+                        Text($0.rawValue).tag($0.rawValue)
                     }
                 }
+                .pickerStyle(.segmented)
             }
-            Section("添加站点") {
-                TextField("新站点名称", text: $newSiteName)
-                Button("添加站点") {
-                    store.addSite(name: newSiteName, baseURL: "", token: "")
-                    newSiteName = ""
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-            }
-        }
-        .pulsePage()
-        .navigationTitle("站点")
-        .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("删除站点「\(deletingSite?.name ?? "")」？",
-                            isPresented: Binding(
-                                get: { deletingSite != nil },
-                                set: { if !$0 { deletingSite = nil } }),
-                            titleVisibility: .visible) {
-            Button("删除站点和站内服务器", role: .destructive) {
-                if let deletingSite { store.deleteSite(deletingSite) }
-                deletingSite = nil
-            }
-            Button("取消", role: .cancel) { deletingSite = nil }
-        } message: {
-            Text("站内 \(deletingSite.map { site in store.servers.filter { $0.siteID == site.id }.count } ?? 0) 台服务器和它们的历史曲线会一起删掉，不能恢复。")
-        }
-    }
-}
-
-struct AppearanceSettingsView: View {
-    @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
-
-    var body: some View {
-        Form {
-            Section("强调色") {
+            .padding(.vertical, 10)
+            Divider()
+            // 强调色：一排色点直接选。
+            HStack(spacing: 12) {
+                Text("强调色").font(.body)
+                Spacer()
                 ForEach(PulseTheme.allCases) { theme in
                     Button {
                         themeRaw = theme.rawValue
                     } label: {
-                        HStack(spacing: 12) {
-                            Circle().fill(theme.color).frame(width: 22, height: 22)
-                            Text(theme.rawValue).foregroundStyle(.primary)
-                            Spacer()
-                            if themeRaw == theme.rawValue {
-                                Image(systemName: "checkmark").foregroundStyle(.green)
-                            }
-                        }
-                        .frame(minHeight: PulseLayout.iconButtonSize)
-                        .contentShape(Rectangle())
+                        Circle()
+                            .fill(theme.color)
+                            .frame(width: 26, height: 26)
+                            .overlay(Circle().stroke(
+                                themeRaw == theme.rawValue
+                                    ? Color.primary : Color.clear,
+                                lineWidth: 2))
+                            .frame(width: 36, height: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("强调色 \(theme.rawValue)")
+                    .accessibilityAddTraits(themeRaw == theme.rawValue
+                        ? [.isButton, .isSelected] : [.isButton])
                 }
             }
-            Section("外观") {
-                Picker("外观", selection: $appearanceRaw) {
-                    ForEach(PulseAppearance.allCases) { Text($0.rawValue).tag($0.rawValue) }
+            Divider()
+            Stepper("刷新间隔：每 \(Int(max(store.intervalSec, 3))) 秒",
+                    value: $store.intervalSec, in: 3...300, step: 1)
+                .onChange(of: store.intervalSec) { _ in store.restartTimer() }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+            Divider()
+            Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
+                .onChange(of: store.backgroundAlerts) { on in
+                    if on { store.requestNotificationAuthorization() }
                 }
-                .pickerStyle(.segmented)
-                Text("本地主题即时生效。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                .frame(minHeight: PulseLayout.iconButtonSize)
+            Divider()
+            // Surge 地址已写死，只剩 Key 需要填一次（存钥匙串）。
+            Button { editingSurgeConnection = true } label: {
+                MenuRow(title: "Surge 连接",
+                        subtitle: surgeStore.isConfigured
+                            ? "已连接，Key 已保存" : "还没填 Key，点这里填",
+                        systemImage: "antenna.radiowaves.left.and.right",
+                        tint: .blue)
             }
+            .buttonStyle(.plain)
         }
-        .pulsePage()
-        .navigationTitle("外观")
-        .navigationBarTitleDisplayMode(.inline)
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
     }
-}
 
-struct RefreshSettingsView: View {
-    @EnvironmentObject var store: ServerStore
-
-    var body: some View {
-        Form {
-            Section {
-                // 最快 3 秒：1 秒全表刷新既卡滑动又耗电，派生数据来不及画完。
-                Stepper("实时刷新：每 \(Int(max(store.intervalSec, 3))) 秒",
-                        value: $store.intervalSec, in: 3...300, step: 1)
-                    .onChange(of: store.intervalSec) { _ in store.restartTimer() }
-                Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
-                    .onChange(of: store.backgroundAlerts) { on in
-                        if on { store.requestNotificationAuthorization() }
-                    }
-                Stepper("告警防抖：连续 \(store.alertConfirmCount) 次才通知",
-                        value: $store.alertConfirmCount, in: 1...10)
-            } footer: {
-                Text("离线和阈值告警都要连续命中这么多次才发通知，恢复通知同理。1 次 = 立即通知；默认 3 次，前台约 \(Int(max(store.intervalSec, 3)) * store.alertConfirmCount) 秒确认。后台由系统择机唤醒（约 15 分钟起），刷当前站点，离线/超阈值会发通知。")
+    private var aboutCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            InfoRow(label: "应用", value: "Nexus")
+            InfoRow(label: "版本", value: versionText)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("连接方式").font(.body)
+                Text("只用自己的连接：R2S 跑自建 Agent（地址已写死、"
+                     + "局域网/tailnet 内免 Key），Surge 走 MCP，"
+                     + "Tailscale 数据直连 R2S Agent。打开就能看，不用填地址。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button(copiedInstall ? "已复制安装命令" : "复制 Agent 安装命令") {
+                    UIPasteboard.general.string =
+                        "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=改成你的密码 python3 pulse-agent.py"
+                    copiedInstall = true
+                }
+                .buttonStyle(PulseSecondaryButtonStyle())
+                .padding(.top, 4)
             }
+            .padding(.vertical, 10)
         }
-        .pulsePage()
-        .navigationTitle("刷新与后台")
-        .navigationBarTitleDisplayMode(.inline)
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
     }
-}
 
-struct BackupSettingsView: View {
-    @EnvironmentObject var store: ServerStore
-    @State private var importText = ""
-    @State private var importResult = ""
-    @State private var copiedBackup = false
-    @State private var backupText = ""
-
-    var body: some View {
-        Form {
-            Section("导出") {
-                ShareLink(item: backupText) {
-                    Label("导出配置（分享 JSON）", systemImage: "square.and.arrow.up")
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                Button {
-                    UIPasteboard.general.string = backupText
-                    copiedBackup = true
-                } label: {
-                    Label(copiedBackup ? "已复制到剪贴板" : "复制配置 JSON",
-                          systemImage: "doc.on.doc")
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                Text("Token 只存钥匙串，备份里不含 Token；恢复后需重新填 Token（旧版备份里的 Token 导入时会自动迁入钥匙串）。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Section("导入") {
-                TextEditor(text: $importText)
-                    .frame(minHeight: 120)
-                    .overlay(alignment: .topLeading) {
-                        if importText.isEmpty {
-                            Text("把备份 JSON 粘贴到这里")
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 8).padding(.leading, 4)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                Button("合并导入") {
-                    importResult = store.importBackup(importText)
-                    if importResult.hasPrefix("导入完成") {
-                        importText = ""
-                        backupText = store.exportBackup()
-                    }
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                .disabled(importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Text("导入为合并：重复的服务器会跳过，不会覆盖现有配置。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if !importResult.isEmpty {
-                    Text(importResult).font(.footnote)
-                }
-            }
-        }
-        .pulsePage()
-        .navigationTitle("备份与恢复")
-        .navigationBarTitleDisplayMode(.inline)
-        // 导出 JSON 只在进页面/导入后生成一次，不随每轮刷新重编码。
-        .onAppear { if backupText.isEmpty { backupText = store.exportBackup() } }
-    }
-}
-
-struct DataSettingsView: View {
-    @EnvironmentObject var store: ServerStore
-    @State private var confirmingClearHistory = false
-    @State private var allCSVURL: URL?
-    @State private var notifStatus = "检查中…"
-
-    var body: some View {
-        Form {
-            Section("历史曲线") {
-                HStack {
-                    Text("历史数据")
-                    Spacer()
-                    Text("\(store.historyPointCount) 个点 · 保留 30 天")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                if let allCSVURL {
-                    ShareLink(item: allCSVURL) {
-                        Label("导出全部历史 CSV", systemImage: "square.and.arrow.up")
-                    }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
-                }
-                Button("清空历史曲线", role: .destructive) {
-                    confirmingClearHistory = true
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                .disabled(store.historyPointCount == 0)
-            }
-            Section("通知") {
-                HStack {
-                    Text("通知权限")
-                    Spacer()
-                    Text(notifStatus).font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                if notifStatus == "已关闭" {
-                    Button("去系统设置开启通知") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
-                }
-            }
-        }
-        .pulsePage()
-        .navigationTitle("历史与通知权限")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            // 全量历史 CSV 后台生成，进页面不在主线程同步写文件卡滑动。
-            let servers = store.servers
-            let history = store.history
-            allCSVURL = await Task.detached(priority: .utility) { () -> URL? in
-                let rows = servers.map { (serverName: $0.name, points: history[$0.id] ?? []) }
-                guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pulse-history-all.csv")
-                do {
-                    try HistoryCSV.make(rows: rows)
-                        .write(to: url, atomically: true, encoding: .utf8)
-                    return url
-                } catch { return nil }
-            }.value
-        }
-        .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
-                            titleVisibility: .visible) {
-            Button("清空", role: .destructive) { store.clearHistory() }
-            Button("取消", role: .cancel) {}
-        }
-        .task {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral: notifStatus = "已开启"
-            case .denied: notifStatus = "已关闭"
-            default: notifStatus = "未决定"
-            }
-        }
-    }
-}
-
-struct WidgetSettingsView: View {
-    @EnvironmentObject var store: ServerStore
-
-    var body: some View {
-        Form {
-            Section {
-                Text("长按桌面添加 Nexus 小组件。不选服务器时显示全部设备；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
-                    .font(.footnote)
-            }
-            Section("显示的服务器") {
-                if store.servers.isEmpty {
-                    Text("还没有服务器").foregroundStyle(.secondary)
-                }
-                ForEach(store.servers) { server in
-                    HStack(spacing: 12) {
-                        Image(systemName: store.widgetServerIDs.contains(server.id)
-                              ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(store.widgetServerIDs.contains(server.id)
-                                             ? .green : .secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(server.name)
-                            Text(store.sites.first { $0.id == server.siteID }?.name ?? "")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if let index = store.widgetServerIDs.firstIndex(of: server.id) {
-                            Text("#\(index + 1)").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
-                    .contentShape(Rectangle())
-                    .onTapGesture { store.toggleWidgetServer(server) }
-                }
-                if !store.widgetServerIDs.isEmpty {
-                    Button("清除选择（显示全部）") {
-                        store.widgetServerIDs = []
-                        store.publishSnapshot()
-                    }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
-                }
-            }
-        }
-        .pulsePage()
-        .navigationTitle("小组件")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct AboutSettingsView: View {
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("连接方式").font(.headline)
-                    Text("只用自己的连接：服务器跑 agent/pulse-agent.py，添加服务器时连接方式选「自建 Agent」，URL 填 http://服务器:9100/metrics；HTTP / TCP 探活只看在线与延迟。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .padding(PulseLayout.cardPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .plainCard()
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("版本").font(.headline)
-                    Text("Nexus \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")（\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")）")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .padding(PulseLayout.cardPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .plainCard()
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Agent 安装").font(.headline)
-                    Text("在服务器上运行自带 agent（纯 Python 标准库），然后添加服务器选「自建 Agent」，地址填 http://服务器IP:9100/metrics。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Button("复制安装命令") {
-                        UIPasteboard.general.string =
-                            "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=改成你的密码 python3 pulse-agent.py"
-                    }
-                    .buttonStyle(PulseSecondaryButtonStyle())
-                }
-                .padding(PulseLayout.cardPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .plainCard()
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("连接与 Agent 安装")
-        .navigationBarTitleDisplayMode(.inline)
+    private var versionText: String {
+        let short = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? short : "\(short)（\(build)）"
     }
 }

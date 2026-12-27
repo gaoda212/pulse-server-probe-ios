@@ -1,7 +1,7 @@
 import SwiftUI
 
-// 通知渠道：只看数据、不做运维后本文件只保留告警转发（OpsNotifier）与其设置页，
-// ContentView 的通知渠道入口和 Store 的告警转发都在用。
+// 通知渠道：只保留告警转发（OpsNotifier），Store 告警时调用。
+// 设置页只留通用/关于，渠道填写入口已撤（已填的渠道照常转发）。
 
 // MARK: - 通知渠道（Webhook / Telegram / Bark，告警同步转发）
 
@@ -75,61 +75,5 @@ enum OpsNotifier {
             }
         }
         return sent
-    }
-}
-
-// MARK: - 通知渠道设置页
-
-struct NotifyChannelsView: View {
-    // 含 Token/Key，只存钥匙串（OpsNotifier.secret/setSecret），不明文存 UserDefaults。
-    @State private var webhook = ""
-    @State private var tgToken = ""
-    @State private var tgChat = ""
-    @State private var bark = ""
-    @State private var sentText = ""
-    var body: some View {
-        Form {
-            Section("Webhook") {
-                // Webhook 地址常带密钥参数，用密码框不回显。
-                SecureField("https://… 接收 JSON {title,body}", text: $webhook)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-            }
-            Section("Telegram") {
-                SecureField("Bot Token", text: $tgToken).autocorrectionDisabled().textInputAutocapitalization(.never)
-                TextField("Chat ID", text: $tgChat).autocorrectionDisabled().textInputAutocapitalization(.never)
-            }
-            Section("Bark") {
-                SecureField("https://api.day.app/你的Key", text: $bark)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-            }
-            Button(sentText.isEmpty ? "发送测试通知" : sentText) {
-                saveAll()
-                let count = OpsNotifier.send(title: "Nexus 测试", body: "通知渠道已接通")
-                sentText = count == 0 ? "还没填任何渠道"
-                    : "已发往 \(count) 个渠道，查收确认"
-            }
-            .frame(minHeight: PulseLayout.iconButtonSize)
-            Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。Token/Key 只存本机钥匙串。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .pulsePage()
-        .navigationTitle("通知渠道")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            webhook = OpsNotifier.secret("notifyWebhook")
-            tgToken = OpsNotifier.secret("notifyTgToken")
-            tgChat = OpsNotifier.secret("notifyTgChat")
-            bark = OpsNotifier.secret("notifyBark")
-        }
-        // 不逐字写钥匙串（每次按键一次 SecItemUpdate，且 onAppear
-        // 回填也会触发）；离开页面/发测试时统一保存。
-        .onDisappear { saveAll() }
-    }
-
-    private func saveAll() {
-        OpsNotifier.setSecret("notifyWebhook", webhook)
-        OpsNotifier.setSecret("notifyTgToken", tgToken)
-        OpsNotifier.setSecret("notifyTgChat", tgChat)
-        OpsNotifier.setSecret("notifyBark", bark)
     }
 }

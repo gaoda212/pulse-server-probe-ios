@@ -15,6 +15,56 @@ struct MCPParam: Identifiable, Hashable {
     let required: Bool
     var options: [String] = [] // 枚举可选值，非空时用选择器
     var id: String { name }
+    /// 参数中文名（英文名仍在旁边小字显示，对照 schema 不迷路）。
+    var title: String {
+        switch name {
+        case "group": return "策略组"
+        case "policy", "policies": return "策略 / 节点"
+        case "domain": return "域名"
+        case "address": return "IP 地址"
+        case "target": return "目标"
+        case "url": return "网址"
+        case "name": return "名称"
+        case "mode": return "出站模式"
+        case "feature": return "功能"
+        case "enabled": return "开启"
+        case "action": return "操作"
+        case "rule": return "规则"
+        case "section": return "配置段落"
+        case "content": return "内容"
+        case "code": return "脚本代码"
+        case "key": return "标识"
+        case "id": return "请求 ID"
+        case "limit": return "条数上限"
+        case "offset": return "偏移"
+        case "filter": return "关键词过滤"
+        case "scope": return "范围"
+        case "part": return "部分"
+        case "session": return "抓包会话"
+        case "type": return "类型"
+        case "test": return "测试类型"
+        case "level": return "日志级别"
+        case "lines": return "行数"
+        case "source": return "来源"
+        case "seconds": return "秒数"
+        case "events": return "事件"
+        case "device": return "设备"
+        case "direction": return "方向"
+        case "benchmark": return "基准类型"
+        case "values": return "键值"
+        case "argument": return "参数"
+        case "variant": return "版本"
+        case "revision": return "修订号"
+        case "trace": return "显示追踪"
+        case "interface": return "接口"
+        case "failed_only": return "只看失败"
+        case "detail": return "详情"
+        case "explain": return "解释过程"
+        case "port": return "端口"
+        case "protocol": return "协议"
+        default: return name
+        }
+    }
     var kindTitle: String {
         switch kind {
         case "integer": return "数字"
@@ -135,9 +185,13 @@ struct MCPCommandsView: View {
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 header
+                if query.isEmpty && filter == "全部" {
+                    quickSection
+                }
                 HStack(spacing: 8) {
                     ForEach(["全部", "只读", "写操作", "危险"], id: \.self) { name in
-                        PulseChip(title: name, selected: filter == name) { filter = name }
+                        PulseChip(title: "\(name) \(count(for: name))",
+                                  selected: filter == name) { filter = name }
                     }
                     Spacer()
                 }
@@ -176,6 +230,53 @@ struct MCPCommandsView: View {
         .searchable(text: $query, prompt: "搜索命令")
     }
 
+    private func count(for filterName: String) -> Int {
+        switch filterName {
+        case "只读": return MCPCommandCatalog.all.filter(\.readOnly).count
+        case "写操作":
+            return MCPCommandCatalog.all.filter { !$0.readOnly && !$0.destructive }.count
+        case "危险": return MCPCommandCatalog.all.filter(\.destructive).count
+        default: return MCPCommandCatalog.all.count
+        }
+    }
+
+    /// 常用命令：一级直达，不用在 59 条里翻。
+    private var quickSection: some View {
+        let names = ["get_status", "list_requests", "dns_lookup",
+                     "get_network_summary", "test_network", "get_logs"]
+        let cmds = names.compactMap { name in
+            MCPCommandCatalog.all.first { $0.name == name }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: "常用命令")
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                      spacing: 8) {
+                ForEach(cmds) { cmd in
+                    NavigationLink { MCPCommandDetailView(command: cmd) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(NexusPalette.accent)
+                            Text(cmd.title).font(.subheadline.bold())
+                                .foregroundStyle(.primary).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: PulseLayout.iconButtonSize)
+                        .background(NexusPalette.card,
+                                    in: RoundedRectangle(
+                                        cornerRadius: PulseLayout.insetRadius))
+                        .overlay(RoundedRectangle(
+                            cornerRadius: PulseLayout.insetRadius)
+                            .stroke(NexusPalette.stroke, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -189,7 +290,7 @@ struct MCPCommandsView: View {
                  + "只读命令不会改动 Surge；写操作执行前会先确认。")
                 .font(.caption).foregroundStyle(.secondary)
             if !store.isConfigured {
-                Text("还没填 Key：先回 Surge 页右上角填连接信息。")
+                Text("还没填 Key：去「设置 → 通用 → Surge 连接」填一次。")
                     .font(.caption.bold()).foregroundStyle(.orange)
             }
         }
@@ -253,7 +354,7 @@ struct MCPCommandDetailView: View {
             if param.kind == "boolean" { return !boolTouched.contains(param.name) }
             return (textValues[param.name] ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }.map(\.name)
+        }.map(\.title)
     }
 
     var body: some View {
@@ -280,36 +381,30 @@ struct MCPCommandDetailView: View {
                 .padding(PulseLayout.cardPadding)
                 .plainCard()
 
-                if !command.params.isEmpty {
-                    SectionHeader(title: "参数",
-                                  trailing: "必填 \(command.params.filter(\.required).count) 个")
-                    VStack(spacing: 0) {
-                        ForEach(Array(command.params.enumerated()),
-                                id: \.element.id) { index, param in
-                            if index > 0 { Divider() }
-                            paramField(param)
-                        }
+                if !requiredParams.isEmpty {
+                    SectionHeader(title: "必填参数",
+                                  trailing: "\(requiredParams.count) 个")
+                    paramCard(requiredParams)
+                }
+                if !optionalParams.isEmpty {
+                    DisclosureGroup {
+                        paramCard(optionalParams)
+                            .padding(.top, 8)
+                    } label: {
+                        Text("可选参数（\(optionalParams.count) 个，不填用默认）")
+                            .font(.body)
                     }
                     .padding(.horizontal, PulseLayout.cardPadding)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .plainCard()
                 }
-
-                Button {
-                    if command.readOnly { run() } else { confirming = true }
-                } label: {
-                    Label(running ? "执行中…" : "执行 \(command.title)",
-                          systemImage: "play.fill")
-                        .lineLimit(1)
-                }
-                .buttonStyle(PulsePrimaryButtonStyle())
-                .disabled(running || !store.isConfigured || !missingRequired.isEmpty)
-                if !missingRequired.isEmpty {
-                    Text("还缺必填参数：\(missingRequired.joined(separator: "、"))")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                if !store.isConfigured {
-                    Text("还没连接 MCP：先回 Surge 页填地址和 Key。")
-                        .font(.caption).foregroundStyle(.orange)
+                if command.params.isEmpty {
+                    Text("这个命令不用填参数，点下面执行就行。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(PulseLayout.cardPadding)
+                        .plainCard()
                 }
 
                 if let errorText {
@@ -349,6 +444,30 @@ struct MCPCommandDetailView: View {
         .pulsePage()
         .navigationTitle(command.title)
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 6) {
+                if !missingRequired.isEmpty {
+                    Text("还缺必填参数：\(missingRequired.joined(separator: "、"))")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if !store.isConfigured {
+                    Text("还没连接 MCP：去「设置 → 通用 → Surge 连接」填 Key。")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Button {
+                    if command.readOnly { run() } else { confirming = true }
+                } label: {
+                    Label(running ? "执行中…" : "执行 \(command.title)",
+                          systemImage: "play.fill")
+                        .lineLimit(1)
+                }
+                .buttonStyle(PulsePrimaryButtonStyle())
+                .disabled(running || !store.isConfigured
+                          || !missingRequired.isEmpty)
+            }
+            .padding(.horizontal, PulseLayout.page)
+            .padding(.vertical, 8)
+            .background(NexusPalette.pageBackground)
+        }
         .confirmationDialog("执行「\(command.title)」？",
                             isPresented: $confirming, titleVisibility: .visible) {
             Button(command.destructive ? "确认执行（危险）" : "确认执行",
@@ -363,12 +482,34 @@ struct MCPCommandDetailView: View {
         }
     }
 
+    private var requiredParams: [MCPParam] {
+        command.params.filter(\.required)
+    }
+    private var optionalParams: [MCPParam] {
+        command.params.filter { !$0.required }
+    }
+
+    private func paramCard(_ params: [MCPParam]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(params.enumerated()), id: \.element.id) { index, param in
+                if index > 0 { Divider() }
+                paramField(param)
+            }
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
+    }
+
     @ViewBuilder
     private func paramField(_ param: MCPParam) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(param.name)
-                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                Text(param.title).font(.subheadline.bold())
+                if param.title != param.name {
+                    Text(param.name)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
                 if param.required {
                     Text("必填").font(.caption2.bold()).foregroundStyle(.orange)
                 }
