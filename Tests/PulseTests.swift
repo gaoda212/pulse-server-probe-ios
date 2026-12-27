@@ -504,4 +504,25 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(HistoryCSV.escape("normal"), "normal")
     }
 
+    func testMCPCommandCatalogComplete() {
+        // 与真实 tvOS Surge MCP tools/list 对齐：59 个、无重名、分组齐全。
+        XCTAssertEqual(MCPCommandCatalog.all.count, 59)
+        XCTAssertEqual(Set(MCPCommandCatalog.all.map(\.name)).count, 59)
+        for group in MCPCommandCatalog.groups {
+            XCTAssertTrue(MCPCommandCatalog.all.contains { $0.group == group }, group)
+        }
+        let stop = MCPCommandCatalog.all.first { $0.name == "stop_surge" }
+        XCTAssertEqual(stop?.destructive, true)
+        let mode = MCPCommandCatalog.all.first { $0.name == "set_outbound_mode" }
+        XCTAssertEqual(mode?.params.first?.options, ["rule", "direct", "proxy"])
+    }
+    func testMCPResultRedaction() {
+        let json = Data(#"{"password":"hunter2","nested":{"api_key":"abc"},"ok":"visible"}"#.utf8)
+        let out = SurgeMCPStore.renderResult(json)
+        XCTAssertFalse(out.contains("hunter2"))
+        XCTAssertFalse(out.contains("abc"))
+        XCTAssertTrue(out.contains("visible"))
+        let profile = Data("Node = ss, example.com, 443, password=secret123".utf8)
+        XCTAssertFalse(SurgeMCPStore.renderResult(profile).contains("secret123"))
+    }
 }

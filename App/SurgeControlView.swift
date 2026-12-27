@@ -77,6 +77,7 @@ struct SurgeControlView: View {
                     allTestButton
                     modeCard
                     toolsRow
+                    mcpEntry
                     groupsSection
                     requestsSection
                 } else {
@@ -234,17 +235,12 @@ struct SurgeControlView: View {
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 6) {
-                ForEach(Array([Color.red, Color.yellow, Color.green].enumerated()), id: \.offset) { _, color in
-                    Circle().fill(color.opacity(0.85)).frame(width: 9, height: 9)
-                }
-                Text("SURGE // MCP CONSOLE")
-                    .font(.system(.caption2, design: .monospaced).weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
+                Text("Surge · MCP")
+                    .font(.caption.bold()).foregroundStyle(.secondary)
                 Spacer()
-                Text(store.status == nil ? "OFFLINE" : "ONLINE")
-                    .font(.system(.caption2, design: .monospaced).weight(.bold))
-                    .foregroundStyle(store.status == nil ? Color.red : NexusPalette.cyan)
+                Text(store.status == nil ? "未连接" : "已连接")
+                    .font(.caption.bold())
+                    .foregroundStyle(store.status == nil ? Color.red : Color.green)
             }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -424,6 +420,18 @@ struct SurgeControlView: View {
         }
     }
 
+    /// MCP 服务器单独页面入口：全部命令列出来点选执行。
+    private var mcpEntry: some View {
+        NavigationLink { MCPCommandsView() } label: {
+            MenuRow(title: "MCP 服务器",
+                    subtitle: "全部 \(MCPCommandCatalog.all.count) 个命令 · 状态/策略/请求/测试/系统",
+                    systemImage: "terminal", tint: NexusPalette.accent)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .plainCard()
+    }
+
     // MARK: 策略组
 
     @ViewBuilder
@@ -458,9 +466,9 @@ struct SurgeControlView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(NexusPalette.accent)
                         .frame(width: 36, height: 36)
-                        .background(NexusPalette.brandGradient,
+                        .background(NexusPalette.accent.opacity(0.10),
                                     in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.name).font(.body).lineLimit(1)
@@ -470,10 +478,10 @@ struct SurgeControlView: View {
                     Spacer(minLength: 8)
                     Text(display(group.selected))
                         .font(.caption.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(NexusPalette.accent)
                         .lineLimit(1)
                         .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(NexusPalette.brandGradient, in: Capsule())
+                        .background(NexusPalette.accent.opacity(0.10), in: Capsule())
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.bold()).foregroundStyle(.tertiary)
                 }

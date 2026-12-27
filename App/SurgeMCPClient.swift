@@ -303,7 +303,7 @@ struct SurgeMCPClient {
         isLoading = true
         defer { if generation == requestsGeneration { isLoading = false } }
         do {
-            let arguments: [String: Any] = failedOnly ? ["failedOnly": true] : [:]
+            let arguments: [String: Any] = failedOnly ? ["failed_only": true] : [:]
             var list = try await client.call(SurgeRequestList.self, tool: "list_requests",
                                              arguments: arguments).requests
             if failedOnly { list = list.filter(\.failed) }
@@ -330,7 +330,7 @@ struct SurgeMCPClient {
         do {
             let results = try await client.call(SurgePolicyTestResultList.self,
                                                 tool: "test_policies",
-                                                arguments: ["names": names]).results
+                                                arguments: ["policies": names]).results
             for result in results where !result.name.isEmpty {
                 testResults[result.name] = result
             }
@@ -362,7 +362,9 @@ struct SurgeMCPClient {
     /// 切出站模式：规则 / 全局 / 直连。
     @discardableResult
     func setMode(_ mode: SurgeOutboundMode) async -> Bool {
-        await performWrite(tool: "set_outbound_mode", arguments: ["mode": mode.rawValue])
+        // 服务端枚举是 rule/proxy/direct，全局模式传 proxy（不是 global）。
+        let wire = mode == .global ? "proxy" : mode.rawValue
+        return await performWrite(tool: "set_outbound_mode", arguments: ["mode": wire])
     }
 
     /// 切出站模式（字符串版，取值 rule / global / direct，大小写不敏感）。
@@ -379,6 +381,86 @@ struct SurgeMCPClient {
     @discardableResult
     func flushDNS() async -> Bool {
         await performWrite(tool: "flush_dns_cache", arguments: [:])
+    }
+
+    // MARK: - MCP 命令页通用执行
+
+    /// 执行任意 MCP 命令（MCP 服务器页点选），返回打码后的可读结果。
+    /// 写操作与其它写共用串行闸；成功后刷新状态，界面不留旧值。
+    func executeTool(name: String, arguments: [String: Any],
+                     isWrite: Bool) async throws -> String {
+        guard let client = makeClient() else {
+            throw SurgeMCPError.notConfigured
+        }
+        if isWrite {
+            guard !isWriting else {
+                throw SurgeMCPError.toolError("上一个写操作还在执行，等它完成再试。")
+            }
+            isWriting = true
+        }
+        defer { if isWrite { isWriting = false } }
+        let data = try await client.call(tool: name, arguments: arguments)
+        lastError = nil
+        if isWrite { Task { await refresh() } }
+        return SurgeMCPStore.renderResult(data)
+    }
+
+    /// 结果渲染：JSON 美化 + 敏感字段打码 + 长度封顶，配置全文也不原样外露凭据。
+    static func renderResult(_ data: Data) -> String {
+        let cap = 60000
+        var text: String
+        if let object = try? JSONSerialization.jsonObject(with: data),
+           let pretty = try? JSONSerialization.data(
+               withJSONObject: redact(object),
+               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            text = String(decoding: pretty, as: UTF8.self)
+        } else {
+            text = String(decoding: data, as: UTF8.self)
+        }
+        text = redactText(text)
+        if text.count > cap {
+            text = String(text.prefix(cap)) + "\n…（结果太长，只显示前 \(cap) 字）"
+        }
+        return text.isEmpty ? "（无返回内容，执行成功）" : text
+    }
+
+    private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
+                                        "token", "apikey", "api_key",
+                                        "private", "credential"]
+    private static func isSensitive(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        return sensitiveKeys.contains { lower.contains($0) }
+            || lower == "key" || lower.hasSuffix("-key") || lower.hasSuffix("_key")
+    }
+    private static func redact(_ value: Any) -> Any {
+        if let dict = value as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (key, item) in dict {
+                out[key] = isSensitive(key) ? "•••" : redact(item)
+            }
+            return out
+        }
+        if let array = value as? [Any] { return array.map(redact) }
+        if let string = value as? String { return redactText(string) }
+        return value
+    }
+
+    /// 配置文本打码：password= / psk= / token= 等整行值遮掉，
+    /// 以及 URL 里的 user:pass@。只遮值，保留结构方便看。
+    private static func redactText(_ text: String) -> String {
+        var out = text
+        let patterns = [
+            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key)(\\s*[:=]\\s*)[^\\s,;]+",
+            "(://)[^/@\\s:]+:[^/@\\s]+@",
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(out.startIndex..., in: out)
+            out = regex.stringByReplacingMatches(
+                in: out, range: range,
+                withTemplate: pattern.hasPrefix("(://)") ? "$1•••@" : "$1$2•••")
+        }
+        return out
     }
 
     // MARK: - 内部

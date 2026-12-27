@@ -207,9 +207,9 @@ struct ContentView: View {
     @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
     @AppStorage("serverViewMode") private var viewModeRaw = ServerViewMode.card.rawValue
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .overview
-    @AppStorage("nexusStyleV1") private var nexusStyleApplied = false
+    @AppStorage("nexusStyleV2") private var nexusStyleApplied = false
     @State private var keyboardVisible = false
     /// Surge 中控状态（另一块新建 SurgeMCPStore / SurgeControlView / AIControlView）：
     /// 同一份注入 Surge 页、AI 页，总览顶部也读它的 status。
@@ -220,7 +220,9 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { overview }.tag(PulseTab.overview)
+            NavigationStack { overview }
+                .environmentObject(surgeStore)
+                .tag(PulseTab.overview)
             NavigationStack { SurgeControlView(store: surgeStore) }
                 .environmentObject(store)
                 .environmentObject(surgeStore)
@@ -276,11 +278,11 @@ struct ContentView: View {
             }
         }
         .tint((PulseTheme(rawValue: themeRaw) ?? .nexus).color)
-        .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .dark).scheme)
+        .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
             if !nexusStyleApplied {
                 themeRaw = PulseTheme.nexus.rawValue
-                appearanceRaw = PulseAppearance.dark.rawValue
+                appearanceRaw = PulseAppearance.system.rawValue
                 nexusStyleApplied = true
             }
             await store.refresh()
@@ -411,6 +413,13 @@ struct ContentView: View {
                         MenuRow(title: "流量",
                                 subtitle: "本站累计与每台配额",
                                 systemImage: "chart.bar", tint: .teal)
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                    NavigationLink { MCPCommandsView() } label: {
+                        MenuRow(title: "MCP 服务器",
+                                subtitle: "全部 \(MCPCommandCatalog.all.count) 个命令，点选执行",
+                                systemImage: "terminal", tint: NexusPalette.accent)
                     }
                     .buttonStyle(.plain)
                 }
@@ -613,9 +622,9 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(NexusPalette.accent)
                         .frame(width: 36, height: 36)
-                        .background(NexusPalette.brandGradient,
+                        .background(NexusPalette.accent.opacity(0.10),
                                     in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Surge").foregroundStyle(.primary)
@@ -654,8 +663,6 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, minHeight: 56)
             .background(NexusPalette.inset,
                         in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
-            .overlay(RoundedRectangle(cornerRadius: PulseLayout.insetRadius)
-                .stroke(NexusPalette.stroke, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
         }
         .buttonStyle(.plain)
@@ -767,9 +774,9 @@ struct ServerCard: View, Equatable {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "server.rack")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(NexusPalette.accent)
                     .frame(width: 36, height: 36)
-                    .background(NexusPalette.brandGradient,
+                    .background(NexusPalette.accent.opacity(0.10),
                                 in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.headline).lineLimit(1)
@@ -1559,7 +1566,7 @@ private struct AlertThresholdRow: View {
 struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
     var body: some View {
         ScrollView {
@@ -1709,7 +1716,7 @@ struct SitesSettingsView: View {
 
 struct AppearanceSettingsView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
-    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.dark.rawValue
+    @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
     var body: some View {
         Form {
