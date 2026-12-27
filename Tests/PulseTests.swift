@@ -525,4 +525,18 @@ final class PulseTests: XCTestCase {
         let profile = Data("Node = ss, example.com, 443, password=secret123".utf8)
         XCTAssertFalse(SurgeMCPStore.renderResult(profile).contains("secret123"))
     }
+
+    func testSurgeTrafficSummary() {
+        // Surge 流量只统计最近请求样本，负字节不抵扣。
+        let summary = SurgeTrafficSummary(requests: [
+            SurgeRequest(remoteHost: "a.example", failed: false, inBytes: 1000, outBytes: 200),
+            SurgeRequest(remoteHost: "b.example", failed: true, inBytes: -5, outBytes: 50),
+        ])
+        XCTAssertEqual(summary.requestCount, 2)
+        XCTAssertEqual(summary.failedCount, 1)
+        XCTAssertEqual(summary.inBytes, 1000)
+        XCTAssertEqual(summary.outBytes, 250)
+        XCTAssertEqual(summary.totalBytes, 1250)
+        XCTAssertEqual(SurgeTrafficSummary(requests: []).totalBytes, 0)
+    }
 }

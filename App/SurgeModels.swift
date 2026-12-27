@@ -197,6 +197,23 @@ struct SurgeRequest: Decodable, Identifiable {
     }
 }
 
+/// Surge 流量汇总：只统计 list_requests 返回的最近请求样本，
+/// 不是 Surge 启动以来的总流量，界面上须按样本口径标注。
+struct SurgeTrafficSummary: Equatable {
+    var requestCount = 0
+    var failedCount = 0
+    var inBytes: Int64 = 0
+    var outBytes: Int64 = 0
+    var totalBytes: Int64 { inBytes + outBytes }
+
+    init(requests: [SurgeRequest]) {
+        requestCount = requests.count
+        failedCount = requests.filter(\.failed).count
+        inBytes = requests.reduce(0) { $0 + max($1.inBytes, 0) }
+        outBytes = requests.reduce(0) { $0 + max($1.outBytes, 0) }
+    }
+}
+
 /// test_policies 返回的单个节点测速结果。
 struct SurgePolicyTestResult: Decodable, Equatable, Identifiable {
     var name: String

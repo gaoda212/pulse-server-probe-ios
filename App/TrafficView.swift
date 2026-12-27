@@ -1,15 +1,20 @@
 import SwiftUI
 import Charts
 
-/// 流量页：本站总览（玻璃）+ 每台流量卡（平涂、懒加载）。
-/// 排序、合计、每台曲线抽稀整页只算一次，滑动不再逐行扫历史。
-struct TrafficView: View {
+/// 设备流量区：嵌在「设备」页里，不再单独列一个「流量」页。
+///
+/// 口径分清：这里是 R2S 等设备的 Agent 上报的网卡流量
+/// （metrics 的 traffic_in/out 累计 + net_in/out 实时速率），
+/// 不是 Surge 的代理流量；Surge 流量在 Surge 页的「Surge 流量」卡。
+/// 排序、合计、每台账期用量整区只算一次，滑动不再逐行扫历史。
+struct DeviceTrafficSection: View {
     @EnvironmentObject var store: ServerStore
+    /// 全站近 1 小时速率曲线（HomeModel 算好传入，与设备列表同口径）。
+    let networkPoints: [NetworkPoint]
 
     struct Row: Identifiable {
         let server: ServerNode
         let metrics: Metrics?
-        let chartPoints: [HistoryPoint]
         /// 本账期用量（预计算）：row 求值时不再逐行扫整份历史。
         let cycleTotal: Double?
         /// 距下次流量重置天数（预计算，含日历运算）。
@@ -27,7 +32,7 @@ struct TrafficView: View {
     }
 
     // 模型缓存：与 HomeModel 同口径，store.dataVersion 没变就复用，
-    // body 反复求值（滑动、其它 Tab 发布）不再重排序/抽稀/扫历史。
+    // body 反复求值（滑动、其它 Tab 发布）不再重排序/扫历史。
     // daysToReset 随日期变，缓存最多复用 60 秒。
     private struct CacheEntry {
         let storeID: ObjectIdentifier
@@ -54,7 +59,6 @@ struct TrafficView: View {
             return Row(
                 server: server,
                 metrics: metrics,
-                chartPoints: Self.downsample(history, limit: 48),
                 // 没设配额就不扫历史算账期用量。
                 cycleTotal: server.trafficQuotaGB > 0
                     ? TrafficQuota.cycleUsage(
@@ -80,46 +84,15 @@ struct TrafficView: View {
         return model
     }
 
-    /// 曲线抽稀到至多 limit 个点：历史再多，Chart 绘制成本恒定。
-    static func downsample(_ points: [HistoryPoint], limit: Int) -> [HistoryPoint] {
-        guard points.count > limit, limit > 1 else { return points }
-        let step = Double(points.count - 1) / Double(limit - 1)
-        return (0..<limit).map { points[Int((Double($0) * step).rounded())] }
-    }
-
     var body: some View {
         let model = makeModel()
-        return ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                summary(model)
-                if model.rows.isEmpty {
-                    EmptyStateCard(systemImage: "chart.bar", title: "当前站点还没有服务器",
-                                   message: "先去「设备」页添加设备。")
-                } else {
-                    SectionHeader(title: "每台服务器", trailing: "\(model.rows.count) 台")
-                    ForEach(model.rows) { item in
-                        NavigationLink { DetailView(server: item.server) } label: {
-                            row(item)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("流量")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refresh() }
-    }
-
-    func summary(_ model: Model) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("本站累计").font(.title3.bold())
-                    Text("合计 \(bytes(model.totalIn + model.totalOut))")
+                    Text("设备流量").font(.title3.bold())
+                    Text("R2S 等设备的 Agent 上报 · 不是 Surge 流量")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("本站累计合计 \(bytes(model.totalIn + model.totalOut))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -133,9 +106,45 @@ struct TrafficView: View {
                 StatTile(title: "实时下行", value: rate(model.rateIn)).equatable()
                 StatTile(title: "实时上行", value: rate(model.rateOut)).equatable()
             }
+            if networkPoints.count >= 2 {
+                networkChart
+            }
+            if model.rows.isEmpty {
+                Text("当前站点还没有设备，添加后这里显示每台的累计流量与配额。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                Divider()
+                ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Divider() }
+                    NavigationLink { DetailView(server: item.server) } label: {
+                        row(item)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
         .padding(PulseLayout.cardPadding)
-        .heroGlass()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+    }
+
+    private var networkChart: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("近 1 小时速率").font(.caption).foregroundStyle(.secondary)
+            Chart(networkPoints) { point in
+                LineMark(x: .value("时间", point.date),
+                         y: .value("下行", point.inRate / 1048576))
+                    .foregroundStyle(NexusPalette.cyan).interpolationMethod(.catmullRom)
+                AreaMark(x: .value("时间", point.date),
+                         y: .value("下行", point.inRate / 1048576))
+                    .foregroundStyle(NexusPalette.cyan.opacity(0.16)).interpolationMethod(.catmullRom)
+                LineMark(x: .value("时间", point.date),
+                         y: .value("上行", point.outRate / 1048576))
+                    .foregroundStyle(NexusPalette.indigo).interpolationMethod(.catmullRom)
+            }
+            .chartYAxisLabel("MB/s")
+            .frame(height: 110)
+        }
     }
 
     func row(_ row: Row) -> some View {
@@ -146,7 +155,7 @@ struct TrafficView: View {
         let cycleTotal = row.cycleTotal
         let total = cycleTotal ?? 0
         let quota = server.trafficQuotaGB * 1073741824
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Circle().fill(metrics == nil ? Color.gray
                               : metrics?.online == true ? Color.green : Color.red)
@@ -154,6 +163,8 @@ struct TrafficView: View {
                 Text(server.name).font(.headline).lineLimit(1)
                 Spacer()
                 Text(bytes(metrics?.trafficTotal)).font(.subheadline.bold()).monospacedDigit()
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold()).foregroundStyle(.tertiary)
             }
             HStack(spacing: 12) {
                 Label(bytes(metrics?.trafficIn), systemImage: "arrow.down")
@@ -181,22 +192,9 @@ struct TrafficView: View {
                 Text("配额 \(Int(server.trafficQuotaGB)) GB · 本期用量数据不足（需要账期开始前的历史基线）")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            if row.chartPoints.count >= 2 {
-                Chart(row.chartPoints) { point in
-                    LineMark(x: .value("时间", point.date),
-                             y: .value("下行", point.netIn / 1048576))
-                        .foregroundStyle(.green)
-                    LineMark(x: .value("时间", point.date),
-                             y: .value("上行", point.netOut / 1048576))
-                        .foregroundStyle(.blue)
-                }
-                .frame(height: 90)
-                Text("速率 MB/s（绿下行 · 蓝上行）")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
         }
-        .padding(PulseLayout.cardPadding)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
+        .contentShape(Rectangle())
     }
 }

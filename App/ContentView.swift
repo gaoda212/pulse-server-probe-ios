@@ -51,9 +51,6 @@ struct HomeModel {
     var avgCPU: Double?
     var avgMemory: Double?
     var avgDisk: Double?
-    var totalIn = 0.0
-    var totalOut = 0.0
-    var trafficTotal: Double?
     var avgLatency: Double?
     var alertCount = 0
     var expiringCount = 0
@@ -115,10 +112,6 @@ struct HomeModel {
         model.avgCPU = avg(\.cpu)
         model.avgMemory = avg(\.memory)
         model.avgDisk = avg(\.disk)
-        model.totalIn = online.compactMap(\.netIn).reduce(0, +)
-        model.totalOut = online.compactMap(\.netOut).reduce(0, +)
-        let traffic = online.compactMap(\.trafficTotal)
-        model.trafficTotal = traffic.isEmpty ? nil : traffic.reduce(0, +)
         model.avgLatency = avg(\.latencyMs)
         // 告警数与告警页同口径（离线/阈值/流量，含本账期用量），只算本站。
         model.alertCount = siteServers.filter { server in
@@ -302,6 +295,9 @@ struct ContentView: View {
                     .padding(.horizontal, PulseLayout.cardPadding)
                     .padding(.vertical, 4)
                     .plainCard()
+                // 设备流量（R2S 等 Agent 上报）就放在设备页里，
+                // 不再单独列一个「流量」页；Surge 流量在 Surge 页。
+                DeviceTrafficSection(networkPoints: model.networkPoints)
                 if !model.groupNames.isEmpty { groupChips(model) }
                 serverSection(model)
                 if model.list.count > visibleLimit {
@@ -373,7 +369,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 总览（汇总三环 + 网络曲线 + 流量入口，只看数据）
+    // MARK: 总览（只汇总状态；流量分开看：设备流量在设备页、Surge 流量在 Surge 页）
 
     /// Tailscale 入口副标题：有 Agent 上报就显示在线数，没有就说明能看什么。
     var tailscaleSubtitle: String {
@@ -391,20 +387,13 @@ struct ContentView: View {
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 homeNetworkCard(model)
-                // 一级入口行（入口名 = 目的地页标题）：Tailscale / 流量。
+                // 一级入口行（入口名 = 目的地页标题）：Tailscale / MCP 服务器。流量不在总览单独列。
                 VStack(spacing: 0) {
                     NavigationLink { TailscaleView() } label: {
                         MenuRow(title: "Tailscale",
                                 subtitle: tailscaleSubtitle,
                                 systemImage: "point.3.connected.trianglepath.dotted",
                                 tint: NexusPalette.indigo)
-                    }
-                    .buttonStyle(.plain)
-                    Divider()
-                    NavigationLink { TrafficView() } label: {
-                        MenuRow(title: "流量",
-                                subtitle: "本站累计与每台配额",
-                                systemImage: "chart.bar", tint: .teal)
                     }
                     .buttonStyle(.plain)
                     Divider()
@@ -585,7 +574,7 @@ struct ContentView: View {
                 StatusPill(online: model.onlineCount > 0).equatable()
             }
             if store.siteServers.isEmpty {
-                Text("还没有设备数据。去「设备」页添加家里的服务器/NAS，或先去「Surge」页连接网关，这里就会显示在线数、流量和延迟。")
+                Text("还没有设备数据。去「设备」页添加家里的服务器/NAS，或先去「Surge」页连接网关，这里就会显示在线数和延迟。")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -603,9 +592,11 @@ struct ContentView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    StatTile(title: "总流量", value: bytes(model.trafficTotal)).equatable()
-                    StatTile(title: "下行", value: rate(model.totalIn)).equatable()
-                    StatTile(title: "上行", value: rate(model.totalOut)).equatable()
+                    StatTile(title: "离线",
+                             value: model.knownCount == 0 ? "—"
+                                : "\(model.knownCount - model.onlineCount) 台").equatable()
+                    StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
+                    StatTile(title: "即将到期", value: "\(model.expiringCount) 台").equatable()
                     StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
                 }
             }
@@ -660,8 +651,7 @@ struct ContentView: View {
         .accessibilityLabel(title)
     }
 
-    /// NeoServer 式总览：所有设备 + 站点切换 + 三环 + Network/I/O 曲线。
-    /// 这是本页唯一的玻璃功能层。
+    /// 总览汇总：所有设备 + 站点切换 + 三环 + 状态统计（不含流量）。
     func summary(_ model: HomeModel) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
@@ -684,20 +674,12 @@ struct ContentView: View {
                 RingGauge(title: "Disk", value: model.avgDisk, size: 84).equatable()
             }
             Divider()
-            HStack(spacing: 12) {
-                Text("Network / I/O").font(.subheadline.bold())
-                Spacer()
-                Label(rate(model.totalIn), systemImage: "arrow.down")
-                Label(rate(model.totalOut), systemImage: "arrow.up")
-            }
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            networkChart(model.networkPoints)
             HStack(spacing: 8) {
                 StatTile(title: "离线",
                          value: model.knownCount == 0 ? "—"
                             : "\(model.knownCount - model.onlineCount) 台").equatable()
                 StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
-                StatTile(title: "累计流量", value: bytes(model.trafficTotal)).equatable()
+                StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
                 StatTile(title: "即将到期", value: "\(model.expiringCount) 台").equatable()
             }
         }
@@ -721,28 +703,6 @@ struct ContentView: View {
         .frame(minHeight: PulseLayout.iconButtonSize)
     }
 
-    @ViewBuilder
-    func networkChart(_ points: [NetworkPoint]) -> some View {
-        if points.count < 2 {
-            Text("刷新两次后显示 Network 曲线")
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 72)
-        } else {
-            Chart(points) { point in
-                LineMark(x: .value("时间", point.date),
-                         y: .value("下行", point.inRate / 1048576))
-                    .foregroundStyle(NexusPalette.cyan).interpolationMethod(.catmullRom)
-                AreaMark(x: .value("时间", point.date),
-                         y: .value("下行", point.inRate / 1048576))
-                    .foregroundStyle(NexusPalette.cyan.opacity(0.16)).interpolationMethod(.catmullRom)
-                LineMark(x: .value("时间", point.date),
-                         y: .value("上行", point.outRate / 1048576))
-                    .foregroundStyle(NexusPalette.indigo).interpolationMethod(.catmullRom)
-            }
-            .chartYAxisLabel("MB/s")
-            .frame(height: 110)
-        }
-    }
 }
 
 // MARK: - 每台服务器卡（平涂、Equatable，值没变滑动时不重绘）
