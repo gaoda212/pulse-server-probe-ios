@@ -72,7 +72,12 @@ struct SurgeControlView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // 每轮渲染只算一次：visibleGroups 搜索时要扫全部组×选项，
+        // testableGroups 要逐组过滤选项，旧版 body 里各算 2–3 遍，
+        // 请求列表 3 秒轮询发布时整页跟着白扫。
+        let visible = visibleGroups
+        let testableCount = testableGroups.count
+        return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 if let error = store.lastError, !error.isEmpty, store.isConfigured {
                     errorBanner(error)
@@ -80,8 +85,8 @@ struct SurgeControlView: View {
                 if store.isConfigured {
                     statusCard
                     modeCard
-                    actionsRow
-                    groupsSection
+                    actionsRow(testableCount: testableCount)
+                    groupsSection(visible: visible)
                     requestsSection
                     detailsSection
                 } else {
@@ -301,7 +306,7 @@ struct SurgeControlView: View {
         store.groups.filter { !testableNames($0).isEmpty }
     }
 
-    private var allTestButton: some View {
+    private func allTestButton(testableCount: Int) -> some View {
         Button {
             if testingAll { testAllTask?.cancel() } else { testAllGroups() }
         } label: {
@@ -315,7 +320,7 @@ struct SurgeControlView: View {
                 .lineLimit(1)
         }
         .buttonStyle(PulsePrimaryButtonStyle())
-        .disabled((store.isLoading && !testingAll) || testableGroups.isEmpty)
+        .disabled((store.isLoading && !testingAll) || testableCount == 0)
         .accessibilityLabel(testingAll
             ? "全部测速进行中，已完成 \(testAllDone) 组，共 \(testAllTotal) 组"
             : "全部测速")
@@ -382,10 +387,10 @@ struct SurgeControlView: View {
 
     // MARK: 常用动作（全部测速 + 清 DNS 并排，一级可见）
 
-    private var actionsRow: some View {
+    private func actionsRow(testableCount: Int) -> some View {
         // 两按钮等宽等高：各占一半、高同主按钮 52。
         HStack(spacing: 8) {
-            allTestButton
+            allTestButton(testableCount: testableCount)
                 .frame(maxWidth: .infinity)
             Button {
                 confirmingFlushDNS = true
@@ -414,10 +419,10 @@ struct SurgeControlView: View {
     }
 
     @ViewBuilder
-    private var groupsSection: some View {
+    private func groupsSection(visible: [SurgePolicyGroup]) -> some View {
         SectionHeader(title: "策略组",
                       trailing: store.groups.isEmpty
-                          ? nil : "\(visibleGroups.count)/\(store.groups.count) 组")
+                          ? nil : "\(visible.count)/\(store.groups.count) 组")
         if !store.groups.isEmpty {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -448,14 +453,14 @@ struct SurgeControlView: View {
                 .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
                 .padding(.horizontal, PulseLayout.cardPadding)
                 .plainCard()
-        } else if visibleGroups.isEmpty {
+        } else if visible.isEmpty {
             Text("没搜到「\(groupQuery)」相关的策略组。")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
                 .padding(.horizontal, PulseLayout.cardPadding)
                 .plainCard()
         } else {
-            ForEach(visibleGroups) { group in
+            ForEach(visible) { group in
                 groupCard(group)
             }
         }
@@ -523,8 +528,14 @@ struct SurgeControlView: View {
                     .font(.subheadline.bold())
                     .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize)
                 }
+                // 展开组每轮渲染只过滤一次选项（大组上千项）。
+                let names = testableNames(group)
                 Button {
-                    testGroup(group)
+                    testingGroups.insert(group.name)
+                    Task {
+                        await store.testPolicies(names: names)
+                        testingGroups.remove(group.name)
+                    }
                 } label: {
                     Label(testingGroups.contains(group.name) ? "测速中…" : "测速这一组",
                           systemImage: "speedometer")
@@ -532,7 +543,7 @@ struct SurgeControlView: View {
                 .buttonStyle(PulseSecondaryButtonStyle())
                 .disabled(store.isLoading || testingAll
                           || testingGroups.contains(group.name)
-                          || testableNames(group).isEmpty)
+                          || names.isEmpty)
                 .padding(.vertical, 8)
             }
         }
@@ -550,16 +561,6 @@ struct SurgeControlView: View {
 
     private func testableNames(_ group: SurgePolicyGroup) -> [String] {
         group.options.filter { !$0.isGroup && $0.enabled }.map(\.name)
-    }
-
-    private func testGroup(_ group: SurgePolicyGroup) {
-        let names = testableNames(group)
-        guard !names.isEmpty else { return }
-        testingGroups.insert(group.name)
-        Task {
-            await store.testPolicies(names: names)
-            testingGroups.remove(group.name)
-        }
     }
 
     private func optionRow(group: SurgePolicyGroup,

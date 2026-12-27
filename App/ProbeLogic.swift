@@ -8,14 +8,6 @@ func pct(_ v: Double?) -> String {
     return "\(Int(min(max(v, 0), 100).rounded()))%"
 }
 
-func rate(_ v: Double?) -> String {
-    guard let v, v.isFinite, v > 0 else { return v == nil ? "—" : "0 B/s" }
-    if v >= 1073741824 { return String(format: "%.2f GB/s", v / 1073741824) }
-    if v >= 1048576 { return String(format: "%.1f MB/s", v / 1048576) }
-    if v >= 1024 { return String(format: "%.0f KB/s", v / 1024) }
-    return "\(Int(v)) B/s"
-}
-
 func bytes(_ v: Double?) -> String {
     guard let v, v.isFinite, v > 0 else { return v == nil ? "—" : "0 B" }
     if v >= 1099511627776 { return String(format: "%.2f TB", v / 1099511627776) }
@@ -32,93 +24,6 @@ func formatUptime(_ seconds: Double?) -> String {
     if days > 0 { return "\(days) 天 \(hours) 小时" }
     if hours > 0 { return "\(hours) 小时 \(minutes) 分" }
     return "\(max(minutes, 1)) 分"
-}
-
-// MARK: - 搜索 / 排序 / 分组
-
-enum ServerSearch {
-    /// 空格分词、全部命中才算匹配；字段含名称/主机/分组/URL/类型。
-    static func matches(_ s: ServerNode, query: String) -> Bool {
-        let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        if tokens.isEmpty { return true }
-        let fields = [s.name, s.host, s.group, s.region, s.tags, s.currency, s.url, s.kind.rawValue]
-        return tokens.allSatisfy { token in
-            fields.contains { $0.localizedCaseInsensitiveContains(token) }
-        }
-    }
-}
-
-enum ServerSort: String, CaseIterable, Identifiable {
-    case name = "名称"
-    case onlineFirst = "在线优先"
-    case cpu = "CPU 高→低"
-    case memory = "内存高→低"
-    case disk = "磁盘高→低"
-    case latency = "延迟低→高"
-    case expiry = "到期近→远"
-    case traffic = "流量多→少"
-    var id: String { rawValue }
-
-    func sorted(_ servers: [ServerNode], metrics: [UUID: Metrics]) -> [ServerNode] {
-        func byName(_ a: ServerNode, _ b: ServerNode) -> Bool {
-            a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
-        switch self {
-        case .name:
-            return servers.sorted(by: byName)
-        case .onlineFirst:
-            return servers.sorted {
-                let a = metrics[$0.id]?.online == true, b = metrics[$1.id]?.online == true
-                return a == b ? byName($0, $1) : a
-            }
-        case .cpu, .memory, .disk, .traffic:
-            func value(_ s: ServerNode) -> Double {
-                guard let m = metrics[s.id], m.online else { return -1 }
-                switch self {
-                case .cpu: return m.cpu ?? -1
-                case .memory: return m.memory ?? -1
-                case .disk: return m.disk ?? -1
-                default: return m.trafficTotal ?? -1
-                }
-            }
-            return servers.sorted { value($0) == value($1) ? byName($0, $1) : value($0) > value($1) }
-        case .latency:
-            return servers.sorted {
-                // 离线/未测的延迟是失败耗时，不能排到最前面冒充最快。
-                func value(_ s: ServerNode) -> Double {
-                    guard let m = metrics[s.id], m.online else { return .greatestFiniteMagnitude }
-                    return m.latencyMs ?? .greatestFiniteMagnitude
-                }
-                let a = value($0), b = value($1)
-                return a == b ? byName($0, $1) : a < b
-            }
-        case .expiry:
-            return servers.sorted {
-                let a = $0.daysToExpiry ?? Int.max, b = $1.daysToExpiry ?? Int.max
-                return a == b ? byName($0, $1) : a < b
-            }
-        }
-    }
-}
-
-struct ServerGroup: Identifiable {
-    var name: String
-    var servers: [ServerNode]
-    var id: String { name }
-}
-
-enum ServerGrouping {
-    /// 按分组名排序返回；空分组归到「默认」。
-    static func groups(_ servers: [ServerNode]) -> [ServerGroup] {
-        var map: [String: [ServerNode]] = [:]
-        for s in servers {
-            let key = s.group.trimmingCharacters(in: .whitespaces).isEmpty ? "默认" : s.group
-            map[key, default: []].append(s)
-        }
-        return map.keys
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            .map { ServerGroup(name: $0, servers: map[$0] ?? []) }
-    }
 }
 
 // MARK: - 校验
@@ -145,11 +50,8 @@ extension ServerNode {
             issues.append("主机 / IP 格式不对")
         }
         if !(1...65535).contains(port) { issues.append("TCP 端口要在 1–65535") }
-        if !(1...65535).contains(sshPort) { issues.append("SSH 端口要在 1–65535") }
-        if trafficQuotaGB < 0 || !trafficQuotaGB.isFinite { issues.append("流量配额不能为负") }
-        if price < 0 || !price.isFinite { issues.append("续费价格不能为负") }
-        if !(1...31).contains(trafficResetDay) { issues.append("流量重置日要在 1–31") }
-        if billingCycleDays <= 0 { issues.append("账期不对") }
+        // SSH/价格/配额等旧字段已无编辑入口，不再校验：旧数据越界
+        // 时用户在编辑页无处可改，校验只会把保存堵死。
         return issues
     }
 }
@@ -207,10 +109,6 @@ enum AlertEngine {
         return out
     }
 
-    static func messages(server s: ServerNode, metrics m: Metrics,
-                         trafficUsageGB: Double? = nil) -> [String] {
-        issues(server: s, metrics: m, trafficUsageGB: trafficUsageGB).map(\.message)
-    }
 }
 
 /// 告警防抖：同一问题连续命中 N 次才通知，恢复也要连续 N 次未命中才通知恢复。
@@ -545,70 +443,12 @@ enum MetricsParser {
     }()
 }
 
-// MARK: - 配置导入 / 导出
+// MARK: - URL 凭据剥离
 
-/// 备份文件格式。不含 Token（只存钥匙串）；URL 里夹带的
-/// 凭据参数导出时一并剥掉，见 redactedForBackup。
-struct ConfigBackup: Codable {
-    var version = 1
-    var exportedAt = Date()
-    var sites: [Site] = []
-    var servers: [ServerNode] = []
-    var intervalSec: Double?
-    var backgroundAlerts: Bool?
-    /// 告警防抖连续命中次数（旧备份没有此字段，解码为 nil 不覆盖现有设置）。
-    var alertConfirmCount: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case version, exportedAt, sites, servers, intervalSec, backgroundAlerts, alertConfirmCount
-    }
-    init(version: Int = 1, exportedAt: Date = Date(), sites: [Site] = [], servers: [ServerNode] = [],
-         intervalSec: Double? = nil, backgroundAlerts: Bool? = nil, alertConfirmCount: Int? = nil) {
-        self.version = version
-        self.exportedAt = exportedAt
-        self.sites = sites
-        self.servers = servers
-        self.intervalSec = intervalSec
-        self.backgroundAlerts = backgroundAlerts
-        self.alertConfirmCount = alertConfirmCount
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
-        sites = try c.decodeIfPresent([Site].self, forKey: .sites) ?? []
-        servers = try c.decodeIfPresent([ServerNode].self, forKey: .servers) ?? []
-        intervalSec = try c.decodeIfPresent(Double.self, forKey: .intervalSec)
-        backgroundAlerts = try c.decodeIfPresent(Bool.self, forKey: .backgroundAlerts)
-        alertConfirmCount = try c.decodeIfPresent(Int.self, forKey: .alertConfirmCount)
-    }
-
-    func jsonString() throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return String(decoding: try encoder.encode(redactedForBackup), as: UTF8.self)
-    }
-
-    /// 导出副本：Token 本就不编码，但用户可能把凭据写进 URL
-    /// （?token=… 或 user:pass@host），导出前剥掉，备份不带密钥。
-    var redactedForBackup: ConfigBackup {
-        var copy = self
-        copy.sites = sites.map { site in
-            var s = site
-            s.baseURL = Self.stripURLCredentials(s.baseURL)
-            s.token = ""
-            return s
-        }
-        copy.servers = servers.map { server in
-            var s = server
-            s.url = Self.stripURLCredentials(s.url)
-            s.token = ""
-            return s
-        }
-        return copy
-    }
-
+/// 显示 URL 前剥掉夹带的凭据（?token=… / user:pass@host / fragment），
+/// 界面与日志里不回显密钥。原配置备份导入/导出已随设置页精简删除，
+/// 只保留这个仍在用的剥离函数。
+enum URLCredentials {
     static func stripURLCredentials(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return text }
@@ -651,60 +491,6 @@ struct ConfigBackup: Codable {
             if components.queryItems?.isEmpty == true { components.queryItems = nil }
         }
         return components.string ?? text
-    }
-
-    static func decode(from text: String) throws -> ConfigBackup {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let data = text.data(using: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
-        return try decoder.decode(ConfigBackup.self, from: data)
-    }
-
-    struct MergeResult {
-        var sites: [Site]
-        var servers: [ServerNode]
-        var addedSites = 0
-        var addedServers = 0
-        var skippedServers = 0
-    }
-
-    /// 合并导入：站点按名称+地址去重，服务器按名称+主机+URL+类型去重；
-    /// 导入的服务器换新 id，避免与现有历史数据串台。
-    func merged(into existingSites: [Site], servers existingServers: [ServerNode]) -> MergeResult {
-        var result = MergeResult(sites: existingSites, servers: existingServers)
-        var siteMap: [UUID: UUID] = [:]
-        for site in sites {
-            if let found = result.sites.first(where: { $0.name == site.name && $0.baseURL == site.baseURL }) {
-                siteMap[site.id] = found.id
-            } else {
-                var copy = site
-                copy.id = UUID()
-                siteMap[site.id] = copy.id
-                result.sites.append(copy)
-                result.addedSites += 1
-            }
-        }
-        func key(_ s: ServerNode) -> String {
-            [s.name, s.host, s.url, s.kind.rawValue].joined(separator: "|").lowercased()
-        }
-        var known = Set(result.servers.map(key))
-        for server in servers {
-            if known.contains(key(server)) {
-                result.skippedServers += 1
-                continue
-            }
-            var copy = server
-            copy.id = UUID()
-            if let old = server.siteID, let mapped = siteMap[old] {
-                copy.siteID = mapped
-            } else if copy.siteID == nil || !result.sites.contains(where: { $0.id == copy.siteID }) {
-                copy.siteID = result.sites.first?.id
-            }
-            known.insert(key(copy))
-            result.servers.append(copy)
-            result.addedServers += 1
-        }
-        return result
     }
 }
 
@@ -791,50 +577,6 @@ enum ProbeURL {
     }
 }
 
-// MARK: - 历史 CSV 导出
-
-enum HistoryCSV {
-    static let header = "timestamp_iso8601,server,cpu_percent,memory_percent,disk_percent,"
-        + "net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms"
-
-    static func escape(_ field: String) -> String {
-        // 公式注入防护：服务器名以 = + - @ 开头时 Excel 会当公式执行。
-        var value = field
-        if let first = value.first, "=+-@\t\r".contains(first) {
-            value = "'" + value
-        }
-        if value.contains(",") || value.contains("\"")
-            || value.contains("\n") || value.contains("\r") {
-            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        return value
-    }
-
-    private static func num(_ v: Double) -> String {
-        guard v.isFinite else { return "0" }
-        return v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : String(format: "%.3f", v)
-    }
-
-    /// 一台或多台服务器的历史合并成一张表，按时间排序。
-    /// 历史点只存了这些指标（负载/Swap 当时没落历史），CSV 不编造没有的列。
-    static func make(rows: [(serverName: String, points: [HistoryPoint])]) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        var lines = [header]
-        let flat = rows.flatMap { row in row.points.map { (row.serverName, $0) } }
-            .sorted { $0.1.date < $1.1.date }
-        for (name, p) in flat {
-            lines.append([
-                formatter.string(from: p.date), escape(name),
-                num(p.cpu), num(p.memory), num(p.disk),
-                num(p.netIn), num(p.netOut),
-                num(p.trafficIn), num(p.trafficOut), num(p.latencyMs),
-            ].joined(separator: ","))
-        }
-        return lines.joined(separator: "\n") + "\n"
-    }
-}
-
 // MARK: - 历史范围 / 聚合 / 账期（纯函数，可单测）
 
 enum HistoryRange: String, CaseIterable, Identifiable {
@@ -912,55 +654,6 @@ enum HistoryStats {
     }
 }
 
-extension ServerNode {
-    /// 月均成本（按账期折算），没填价格返回 nil。
-    var monthlyCost: Double? {
-        guard price > 0, billingCycleDays > 0 else { return nil }
-        return price * 30.0 / Double(billingCycleDays)
-    }
-    var priceText: String? {
-        guard price > 0 else { return nil }
-        let cycle = billingCycleDays == 30 ? "月" : billingCycleDays == 365 ? "年" : "\(billingCycleDays)天"
-        return "\(currency) \(String(format: "%.2f", price))/\(cycle)"
-    }
-    /// 流量重置倒计时天数。重置日超过当月天数时按当月最后一天算
-    /// （如每月 31 日重置，2 月在 28/29 日重置），不能算出不存在的日期。
-    func daysToTrafficReset(now: Date = Date(), calendar: Calendar = .current) -> Int {
-        let next = TrafficQuota.nextReset(resetDay: trafficResetDay, now: now, calendar: calendar)
-        return max(calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
-                                           to: calendar.startOfDay(for: next)).day ?? 0, 0)
-    }
-}
-
-// MARK: - 可用率（按天，纯函数可单测）
-
-enum UptimeCalculator {
-    /// 最近 days 天（旧→新）每天是否有在线采样。
-    /// 历史只写在线点：首次采样之前的天返回 nil（无数据），之后没采样的天算离线 false，
-    /// 不能只数有点的天，否则可用率永远是 100%。
-    static func dailyOnline(points: [HistoryPoint], days: Int = 90,
-                            now: Date = Date(), calendar: Calendar = .current) -> [Bool?] {
-        guard days > 0 else { return [] }
-        let today = calendar.startOfDay(for: now)
-        let sampledDays = Set(points.map { calendar.startOfDay(for: $0.date) })
-        let firstDay = sampledDays.min()
-        return (0..<days).map { offset in
-            guard let day = calendar.date(byAdding: .day, value: offset - (days - 1), to: today) else { return nil }
-            if sampledDays.contains(day) { return true }
-            guard let firstDay, day >= firstDay else { return nil }
-            return false
-        }
-    }
-
-    /// 有数据天数里的在线占比；完全没数据返回 nil。
-    static func rate(points: [HistoryPoint], days: Int = 90,
-                     now: Date = Date(), calendar: Calendar = .current) -> Double? {
-        let daily = dailyOnline(points: points, days: days, now: now, calendar: calendar).compactMap { $0 }
-        guard !daily.isEmpty else { return nil }
-        return Double(daily.filter { $0 }.count) / Double(daily.count)
-    }
-}
-
 // MARK: - 流量账期（纯函数，可单测）
 
 enum TrafficQuota {
@@ -984,17 +677,6 @@ enum TrafficQuota {
         let prev = calendar.date(byAdding: .month, value: -1, to: thisMonth) ?? thisMonth
         return resetDate(resetDay: resetDay, year: calendar.component(.year, from: prev),
                          month: calendar.component(.month, from: prev), calendar: calendar)
-    }
-
-    static func nextReset(resetDay: Int, now: Date = Date(),
-                          calendar: Calendar = .current) -> Date {
-        let start = cycleStart(resetDay: resetDay, now: now, calendar: calendar)
-        let nextMonth = calendar.date(byAdding: .month, value: 1, to: start) ?? start
-        let candidate = resetDate(resetDay: resetDay,
-                                  year: calendar.component(.year, from: nextMonth),
-                                  month: calendar.component(.month, from: nextMonth),
-                                  calendar: calendar)
-        return candidate > now ? candidate : nextMonth
     }
 
     /// 本账期已用流量（字节）。Agent 报的是开机累计量，必须减掉账期开始时的

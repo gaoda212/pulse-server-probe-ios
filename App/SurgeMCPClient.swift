@@ -129,7 +129,7 @@ struct SurgeMCPClient {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             // 不把响应原文拼进错误文案：配置类响应可能含凭据，
-            // 错误文案会进界面、也可能被 AI 页回显。
+            // 错误文案会进界面回显。
             throw SurgeMCPError.badResponse(data.isEmpty ? "空响应" : "字段对不上")
         }
     }
@@ -227,6 +227,10 @@ struct SurgeMCPClient {
     private var refreshTask: Task<Void, Never>?
     /// loadRequests 代次：只应用最后一次调用的结果。
     private var requestsGeneration = 0
+    /// Key 内存缓存：makeClient 每轮刷新/3 秒请求轮询/每次写都调，
+    /// 每次 SecItemCopyMatching 是跨进程 IPC；只在 setKey 时更新。
+    /// nil = 还没读过（与读到空区分，空不反复查钥匙串）。
+    private var cachedKey: String??
     /// 请求记录最多留 500 条、测速结果最多留 2000 个节点，
     /// 服务端返回再多也不无界占内存（界面也只展示最近的）。
     private static let maxRequests = 500
@@ -246,6 +250,7 @@ struct SurgeMCPClient {
     func setKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         KeychainHelper.save(trimmed, key: SurgeMCPConfig.keychainKey)
+        cachedKey = trimmed.isEmpty ? nil : trimmed
         isConfigured = !trimmed.isEmpty
         if isConfigured {
             Task { await refresh() }
@@ -266,7 +271,7 @@ struct SurgeMCPClient {
     // MARK: - 读取
 
     /// 拉状态 + 策略组。已有一轮在跑时直接等它，不重复发请求
-    /// （下拉刷新、AI 页、写后自动刷新经常撞在一起）。
+    /// （下拉刷新、写后自动刷新经常撞在一起）。
     func refresh() async {
         if let refreshTask {
             await refreshTask.value
@@ -290,11 +295,20 @@ struct SurgeMCPClient {
             // 两份都拿到才一起发布：一份成功一份失败时不把新状态
             // 配旧策略组展示（模式/选中会互相矛盾）。
             let newStatus = try await fetchedStatus
-            let newGroups = try await fetchedGroups.groups
-            status = newStatus
-            groups = Self.sanitizedGroups(newGroups)
-            lastError = nil
-            lastUpdatedAt = Date()
+            let newGroups = Self.sanitizedGroups(try await fetchedGroups.groups)
+            // 内容没变不发布：uptime 每轮都变，忽略它比对，
+            // 否则每次下拉/写后刷新都整页重绘一遍。
+            // 「已运行」粒度是分钟，状态真变或跨分钟时自然更新。
+            var probe = newStatus
+            probe.uptime = status?.uptime
+            let statusChanged = probe != status
+            if statusChanged { status = newStatus }
+            if newGroups != groups { groups = newGroups }
+            if lastError != nil { lastError = nil }
+            if statusChanged || lastUpdatedAt == nil
+                || Date().timeIntervalSince(lastUpdatedAt!) >= 60 {
+                lastUpdatedAt = Date()
+            }
         } catch {
             if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
         }
@@ -333,8 +347,10 @@ struct SurgeMCPClient {
             if failedOnly { list = list.filter(\.failed) }
             // 期间又发起过更新的加载：旧结果丢弃，不覆盖新筛选。
             guard generation == requestsGeneration else { return }
-            requests = Array(list.prefix(Self.maxRequests))
-            lastError = nil
+            // 3 秒轮询内容没变不发布，整页不跟着重绘。
+            let capped = Array(list.prefix(Self.maxRequests))
+            if capped != requests { requests = capped }
+            if lastError != nil { lastError = nil }
         } catch {
             guard generation == requestsGeneration, !silent else { return }
             lastError = SurgeMCPStore.friendly(error)
@@ -344,7 +360,7 @@ struct SurgeMCPClient {
     /// 给一批节点测速，结果进 testResults 并返回。失败返回空数组、错误进 lastError。
     @discardableResult
     func testPolicies(names: [String]) async -> [SurgePolicyTestResult] {
-        // 去重 + 封顶 512，与 AI 解析层同口径，名单不无界膨胀。
+        // 去重 + 封顶 512，名单不无界膨胀。
         var seen = Set<String>()
         let names = names.filter { !$0.isEmpty && seen.insert($0).inserted }
             .prefix(512).map { $0 }
@@ -361,15 +377,15 @@ struct SurgeMCPClient {
             for result in results where !result.name.isEmpty {
                 merged[result.name] = result
             }
-            testResults = merged
             // 节点改名/换订阅后旧名字会一直留在字典里，封顶：
             // 超了只保留本轮结果，旧的整批丢掉。
-            if testResults.count > Self.maxTestResults {
-                testResults = Dictionary(
+            if merged.count > Self.maxTestResults {
+                merged = Dictionary(
                     results.filter { !$0.name.isEmpty }.map { ($0.name, $0) },
                     uniquingKeysWith: { _, last in last })
             }
-            lastError = nil
+            if merged != testResults { testResults = merged }
+            if lastError != nil { lastError = nil }
             return results
         } catch {
             // 用户取消测速不是故障，不弹错误横幅。
@@ -393,16 +409,6 @@ struct SurgeMCPClient {
         // 服务端枚举是 rule/proxy/direct，全局模式传 proxy（不是 global）。
         let wire = mode == .global ? "proxy" : mode.rawValue
         return await performWrite(tool: "set_outbound_mode", arguments: ["mode": wire])
-    }
-
-    /// 切出站模式（字符串版，取值 rule / global / direct，大小写不敏感）。
-    @discardableResult
-    func setMode(_ rawMode: String) async -> Bool {
-        guard let mode = SurgeOutboundMode(rawValue: rawMode.lowercased()) else {
-            lastError = "模式不对，只能是 rule（规则）、global（全局）或 direct（直连）。"
-            return false
-        }
-        return await setMode(mode)
     }
 
     /// 清 DNS 缓存。
@@ -695,13 +701,16 @@ struct SurgeMCPClient {
 
     /// 没填 Key 时置 isConfigured=false 并给大白话提示，返回 nil。
     private func makeClient() -> SurgeMCPClient? {
-        guard let key = KeychainHelper.load(key: SurgeMCPConfig.keychainKey),
-              !key.isEmpty else {
-            isConfigured = false
-            lastError = SurgeMCPError.notConfigured.errorDescription
+        if cachedKey == nil {
+            cachedKey = KeychainHelper.load(key: SurgeMCPConfig.keychainKey)
+        }
+        guard let key = cachedKey ?? nil, !key.isEmpty else {
+            if isConfigured { isConfigured = false }
+            let message = SurgeMCPError.notConfigured.errorDescription
+            if lastError != message { lastError = message }
             return nil
         }
-        isConfigured = true
+        if !isConfigured { isConfigured = true }
         return SurgeMCPClient(config: config, key: key)
     }
 

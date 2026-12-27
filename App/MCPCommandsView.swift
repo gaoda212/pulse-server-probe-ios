@@ -152,6 +152,16 @@ enum MCPCommandCatalog {
         MCPCommand(name: "restart_engine", title: "重启引擎", group: "系统", detail: "重启 Surge 引擎，连接会断，MCP 可能短暂不可用。", readOnly: false, destructive: true, params: []),
         MCPCommand(name: "stop_surge", title: "停止 Surge", group: "系统", detail: "停止 Surge，网络与 MCP 都会断，慎用。", readOnly: false, destructive: true, params: []),
     ]
+
+    /// 筛选计数与常用命令预计算一次：body 每轮渲染不再
+    /// 对 59 条命令反复 filter / first 扫描。
+    static let readOnlyCount = all.filter(\.readOnly).count
+    static let writeCount = all.filter { !$0.readOnly && !$0.destructive }.count
+    static let destructiveCount = all.filter(\.destructive).count
+    static let quick: [MCPCommand] = [
+        "get_status", "list_requests", "dns_lookup",
+        "get_network_summary", "test_network", "get_logs",
+    ].compactMap { name in all.first { $0.name == name } }
 }
 
 struct MCPCommandsView: View {
@@ -270,21 +280,16 @@ struct MCPCommandsView: View {
 
     private func count(for filterName: String) -> Int {
         switch filterName {
-        case "只读": return MCPCommandCatalog.all.filter(\.readOnly).count
-        case "写操作":
-            return MCPCommandCatalog.all.filter { !$0.readOnly && !$0.destructive }.count
-        case "危险": return MCPCommandCatalog.all.filter(\.destructive).count
+        case "只读": return MCPCommandCatalog.readOnlyCount
+        case "写操作": return MCPCommandCatalog.writeCount
+        case "危险": return MCPCommandCatalog.destructiveCount
         default: return MCPCommandCatalog.all.count
         }
     }
 
     /// 常用命令：一级直达，不用在 59 条里翻。
     private var quickSection: some View {
-        let names = ["get_status", "list_requests", "dns_lookup",
-                     "get_network_summary", "test_network", "get_logs"]
-        let cmds = names.compactMap { name in
-            MCPCommandCatalog.all.first { $0.name == name }
-        }
+        let cmds = MCPCommandCatalog.quick
         return VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: "常用命令")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
@@ -321,7 +326,7 @@ struct MCPCommandsView: View {
                 Text(store.isConfigured ? "已连接" : "未连接")
                     .font(.subheadline.bold())
                     .foregroundStyle(store.isConfigured ? Color.green : Color.red)
-                Text(ConfigBackup.stripURLCredentials(store.config.endpoint))
+                Text(URLCredentials.stripURLCredentials(store.config.endpoint))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text("共 \(MCPCommandCatalog.all.count) 个命令，点任意一条填参数执行。"

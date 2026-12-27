@@ -16,18 +16,10 @@ Optional environment variables: `PULSE_TOKEN` (enter the same token in the app; 
 
 HTTP probes check the status code; TCP probes connect to a host/port. They report only online state and latency, no metrics. If you enter only a host and choose the self-hosted agent, the app builds `http://<host>:9100/metrics`; without a scheme, agent URLs default to http.
 
-## Config backup
-
-Settings can export the config as JSON (share/copy; it contains tokens, keep it safe). Pasting JSON merges it in: sites are de-duplicated by name+address, servers by name+host+URL+type; duplicates are skipped and existing config is never overwritten. Imported values are clamped to valid ranges.
-
 ## Alert debouncing
 
-Settings can require N consecutive hits before notifying (default 3, 1 = immediate). Offline and threshold alerts notify after N consecutive hits, and recovery after N consecutive healthy checks. State is persisted so background checks continue the count.
-
-## History CSV
-
-Export one server from its detail page or all servers from Settings: `timestamp_iso8601,server,cpu_percent,memory_percent,disk_percent,net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms`.
+Alerts require N consecutive hits before notifying (default 3, 1 = immediate). Offline and threshold alerts notify after N consecutive hits, and recovery after N consecutive healthy checks. State is persisted so background checks continue the count.
 
 ## Widget server selection
 
-In Settings → Widgets, pick up to 8 servers (across sites) for the widget to show; with none picked it shows the current site overview.
+The widget shows up to 8 picked servers (across sites) when a selection was saved by an older version; with none picked it shows the current site overview.

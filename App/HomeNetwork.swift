@@ -9,11 +9,8 @@ enum HomeNetwork {
     static let r2sLANHost = "192.168.5.10"
     /// nanopi-r2s tailnet 地址（外网走这个）。
     static let r2sTailnetHost = "100.94.109.120"
-    /// Apple TV（Surge tvOS）局域网地址。
-    static let appleTVHost = "192.168.5.8"
 
     static let r2sMetricsURL = "http://192.168.5.10:9100/metrics"
-    static let r2sMetricsTailnetURL = "http://100.94.109.120:9100/metrics"
     static let tailscaleURLs = [
         "http://192.168.5.10:9100/tailscale",
         "http://100.94.109.120:9100/tailscale",

@@ -12,6 +12,7 @@ import SwiftUI
 //    api.tailscale.com 的 devices 列表（只有在线/IP/OS/首选 DERP，
 //    没有直连地址和流量，如实标注，不编造）。
 // API Key 只存 Keychain（key = "tailscaleAPIKey"），tailnet 存 UserDefaults。
+// 设置页已无填写入口（只读已存配置作备选源），save/clear 死代码已删。
 
 enum TailscaleAPIConfig {
     static let keychainKey = "tailscaleAPIKey"
@@ -26,19 +27,6 @@ enum TailscaleAPIConfig {
     }
     static var isConfigured: Bool { KeychainHelper.hasValue(key: keychainKey) }
 
-    static func save(tailnet: String, apiKey: String?) {
-        let trimmed = tailnet.trimmingCharacters(in: .whitespaces)
-        UserDefaults.standard.set(trimmed.isEmpty ? defaultTailnet : trimmed,
-                                  forKey: tailnetDefaultsKey)
-        if let apiKey {
-            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { KeychainHelper.save(key, key: keychainKey) }
-        }
-    }
-    static func clear() {
-        KeychainHelper.delete(key: keychainKey)
-        UserDefaults.standard.removeObject(forKey: tailnetDefaultsKey)
-    }
 }
 
 enum TailscaleAPIError: LocalizedError {
@@ -52,7 +40,7 @@ enum TailscaleAPIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "还没配置 Tailscale API，去「设置」页填 tailnet 和 API Key。"
+            return "还没配置 Tailscale API Key。"
         case .unauthorized:
             return "API Key 不对或已过期（401），去 Tailscale 后台重新生成一个再填。"
         case .tailnetNotFound:
@@ -254,7 +242,7 @@ struct TailscaleView: View {
             Task { await loadAPIIfNeeded() }
         }
         .onAppear {
-            // API 设置已统一放到「设置」页；改完切回来时按指纹补拉。
+            // 配置指纹变了（旧版存的 Key/tailnet 被清等）时补拉。
             if !loadedConfigFingerprint.isEmpty,
                loadedConfigFingerprint != configFingerprint {
                 Task { await loadAPIIfNeeded(force: true) }
@@ -265,9 +253,19 @@ struct TailscaleView: View {
     // MARK: 总览
 
     private func overview(_ status: TailscaleStatus, sourceText: String) -> some View {
-        let offline = max(status.totalCount - status.onlineCount, 0)
-        let ratio = status.totalCount > 0
-            ? Double(status.onlineCount) / Double(status.totalCount) : 0
+        // 五个数一遍扫完，不走模型上五个各自 reduce 的计算属性。
+        var online = status.selfPeer?.online == true ? 1 : 0
+        var direct = 0, relayed = 0
+        var exitNodes = status.selfPeer?.exitNode == true ? 1 : 0
+        for peer in status.peers {
+            if peer.online { online += 1 }
+            if peer.isDirect { direct += 1 }
+            if peer.isRelayed { relayed += 1 }
+            if peer.exitNode { exitNodes += 1 }
+        }
+        let total = status.totalCount
+        let offline = max(total - online, 0)
+        let ratio = total > 0 ? Double(online) / Double(total) : 0
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -276,13 +274,13 @@ struct TailscaleView: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                StatusPill(online: status.onlineCount > 0).equatable()
+                StatusPill(online: online > 0).equatable()
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(status.onlineCount)")
+                Text("\(online)")
                     .font(.system(size: 44, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                Text("/ \(status.totalCount) 台在线")
+                Text("/ \(total) 台在线")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
                 if loadingDefault || loadingAPI { ProgressView() }
@@ -290,10 +288,10 @@ struct TailscaleView: View {
             ProgressView(value: ratio)
                 .tint(NexusPalette.accent)
             HStack(spacing: 8) {
-                StatTile(title: "直连", value: "\(status.directCount) 台").equatable()
-                StatTile(title: "DERP 中继", value: "\(status.relayedCount) 台").equatable()
+                StatTile(title: "直连", value: "\(direct) 台").equatable()
+                StatTile(title: "DERP 中继", value: "\(relayed) 台").equatable()
                 StatTile(title: "离线", value: "\(offline) 台").equatable()
-                StatTile(title: "出口节点", value: "\(status.exitNodeCount) 台").equatable()
+                StatTile(title: "出口节点", value: "\(exitNodes) 台").equatable()
             }
         }
         .padding(PulseLayout.cardPadding)

@@ -26,11 +26,6 @@ struct SurgeStatus: Decodable, Equatable {
     var deviceName: String?
     var features: [String: Bool] = [:]
 
-    var outboundMode: SurgeOutboundMode? {
-        guard let mode else { return nil }
-        return SurgeOutboundMode(rawValue: mode.lowercased())
-    }
-
     /// 大白话运行时长，如「2 天 3 小时」。
     var uptimeText: String? {
         guard let uptime, uptime.isFinite, uptime >= 0 else { return nil }
@@ -148,7 +143,16 @@ struct SurgePolicyGroup: Decodable, Equatable, Identifiable {
 }
 
 /// list_requests 返回的一条请求记录。
-struct SurgeRequest: Decodable, Identifiable {
+struct SurgeRequest: Decodable, Identifiable, Equatable {
+    /// 内容相等（忽略本地生成的 id）：请求列表 3 秒轮询时
+    /// 内容没变就不发布，整页不重绘。
+    static func == (lhs: SurgeRequest, rhs: SurgeRequest) -> Bool {
+        lhs.remoteHost == rhs.remoteHost && lhs.policyName == rhs.policyName
+            && lhs.rule == rhs.rule && lhs.method == rhs.method
+            && lhs.failed == rhs.failed && lhs.inBytes == rhs.inBytes
+            && lhs.outBytes == rhs.outBytes
+    }
+
     /// 本地生成的标识，只供 SwiftUI 列表用，不来自服务端。
     var id = UUID()
     var remoteHost: String = ""
@@ -194,33 +198,6 @@ struct SurgeRequest: Decodable, Identifiable {
             c, keys: [.inBytes, .inBytesHyphen, .downloadBytes]) ?? 0
         outBytes = SurgeDecode.firstInt64(
             c, keys: [.outBytes, .outBytesHyphen, .uploadBytes]) ?? 0
-    }
-}
-
-/// Surge 流量汇总：只统计 list_requests 返回的最近请求样本，
-/// 不是 Surge 启动以来的总流量，界面上须按样本口径标注。
-struct SurgeTrafficSummary: Equatable {
-    var requestCount = 0
-    var failedCount = 0
-    var inBytes: Int64 = 0
-    var outBytes: Int64 = 0
-    var totalBytes: Int64 {
-        // 两项都接近 Int64 上限时直接相加会溢出崩溃，饱和封顶。
-        let (sum, overflow) = inBytes.addingReportingOverflow(outBytes)
-        return overflow ? Int64.max : sum
-    }
-
-    init(requests: [SurgeRequest]) {
-        requestCount = requests.count
-        failedCount = requests.filter(\.failed).count
-        inBytes = requests.reduce(Int64(0)) {
-            let (sum, overflow) = $0.addingReportingOverflow(max($1.inBytes, 0))
-            return overflow ? Int64.max : sum
-        }
-        outBytes = requests.reduce(Int64(0)) {
-            let (sum, overflow) = $0.addingReportingOverflow(max($1.outBytes, 0))
-            return overflow ? Int64.max : sum
-        }
     }
 }
 

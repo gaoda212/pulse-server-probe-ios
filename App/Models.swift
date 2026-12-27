@@ -75,7 +75,8 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var alertsEnabled = true
     var sshUser = "root"
     var sshPort = 22
-    /// 内置终端认证方式："password" 或 "key"（App 内生成的 ed25519 密钥，私钥只存 Keychain）。
+    /// 旧内置终端字段（终端已移除）：保留 Codable 兼容旧数据，
+    /// 删字段会让旧 JSON 多余键被忽略其实无害，但保留可无损往返。
     var sshAuthMethod = "password"
     var expiryDate: Date?
     var expiryRemindDays = 7
@@ -221,6 +222,23 @@ struct HistoryPoint: Identifiable, Codable {
         latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
         load1 = try c.decodeIfPresent(Double.self, forKey: .load1) ?? 0
         swap = try c.decodeIfPresent(Double.self, forKey: .swap) ?? 0
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        // id 只供 SwiftUI 图表标识，落盘不写：每台至多 6000 点、
+        // 每 15 秒整份编码一次，省掉每点一个 UUID 字符串的
+        // 编码/解码/存储成本；旧数据带 id 照样解（decodeIfPresent）。
+        try c.encode(date, forKey: .date)
+        try c.encode(cpu, forKey: .cpu)
+        try c.encode(memory, forKey: .memory)
+        try c.encode(netIn, forKey: .netIn)
+        try c.encode(netOut, forKey: .netOut)
+        try c.encode(trafficIn, forKey: .trafficIn)
+        try c.encode(trafficOut, forKey: .trafficOut)
+        try c.encode(disk, forKey: .disk)
+        try c.encode(latencyMs, forKey: .latencyMs)
+        try c.encode(load1, forKey: .load1)
+        try c.encode(swap, forKey: .swap)
     }
 }
 

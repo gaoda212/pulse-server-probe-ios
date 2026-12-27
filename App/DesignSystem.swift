@@ -18,11 +18,6 @@ enum NexusPalette {
     /// 旧名别名（图表第二序列用中性灰蓝，与主色拉开但不抢眼）。
     static let indigo = Color(red: 0.42, green: 0.48, blue: 0.60)
     static let cyan = accent
-    /// 旧渐变名保留兼容调用方，现为纯主色（无渐变）。
-    static let brandGradient: LinearGradient = {
-        LinearGradient(colors: [accent, accent],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }()
     /// 页面底：浅色浅灰画布，深色中性近黑。
     static let pageBackground = dynamic(
         dark: UIColor(red: 0.055, green: 0.059, blue: 0.067, alpha: 1),
@@ -53,7 +48,6 @@ enum PulseLayout {
     static let cardPadding: CGFloat = 16
     static let cardRadius: CGFloat = 18
     static let insetRadius: CGFloat = 12
-    static let controlRadius: CGFloat = 24
     static let primaryHeight: CGFloat = 52
     static let secondaryHeight: CGFloat = 48
     static let iconButtonSize: CGFloat = 44
@@ -80,20 +74,7 @@ extension View {
     func plainCard() -> some View { modifier(NexusCardModifier()) }
 }
 
-// MARK: - 卡面（平涂）
-//
-// 环境光环境值保留兼容注入点，但不再驱动卡面颜色：
-// 所有卡片同一中性样式，选中/状态色只出现在控件本身。
-
-private struct NexusAmbientKey: EnvironmentKey {
-    static let defaultValue: Color = NexusPalette.accent
-}
-extension EnvironmentValues {
-    var nexusAmbient: Color {
-        get { self[NexusAmbientKey.self] }
-        set { self[NexusAmbientKey.self] = newValue }
-    }
-}
+// MARK: - 卡面（平涂）：所有卡片同一中性样式，选中/状态色只出现在控件本身。
 
 private struct NexusCardModifier: ViewModifier {
     func body(content: Content) -> some View {
@@ -347,8 +328,6 @@ enum PulseTab: String, CaseIterable, Identifiable {
         case .settings: return "gearshape"
         }
     }
-    /// 单一主色（去多色环境光）。
-    var ambientColor: Color { NexusPalette.accent }
     var selectedIcon: String {
         switch self {
         case .surge: return "bolt.shield.fill"

@@ -20,11 +20,6 @@ enum OpsNotifier {
         }
         return ""
     }
-    static func setSecret(_ key: String, _ value: String) {
-        SSHKeychain.set(value.isEmpty ? nil : Data(value.utf8), account: "notify:\(key)")
-        UserDefaults.standard.removeObject(forKey: key)
-    }
-
     /// 返回实际发出的渠道数（0 = 没填渠道）；只校验地址格式，
     /// 对端是否收到以渠道为准，不假装已送达。
     /// 有界发送：不用 URLSession.shared 无界下载响应体，

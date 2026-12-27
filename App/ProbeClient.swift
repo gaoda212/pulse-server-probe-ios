@@ -26,8 +26,14 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
 
     private let lock = NSLock()
     private var pending: [Int: Pending] = [:]
-    private lazy var session = URLSession(configuration: .default,
-                                          delegate: self, delegateQueue: nil)
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.default
+        // 全是实时数据（指标/MCP/Tailscale）：关掉 HTTP 缓存，
+        // 不读旧响应、不写缓存盘，省 IO 也避免拿到过期指标。
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
 
     func fetch(_ request: URLRequest, limit: Int,
                truncate: Bool = false) async throws -> (Data, URLResponse) {

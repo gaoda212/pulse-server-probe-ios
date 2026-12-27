@@ -144,6 +144,10 @@ struct DetailView: View {
     @State private var aggregation: ChartAggregation = .raw
     @State private var editing = false
     @State private var cachedHistory: [HistoryPoint] = []
+    /// 图表摘要文案与历史一起在后台算好缓存：body 每轮刷新
+    /// 不再 map + 排序算两遍 summary。
+    @State private var cpuSummaryText: String?
+    @State private var latencySummaryText: String?
     let server: ServerNode
 
     var metrics: Metrics? { store.metrics[server.id] }
@@ -170,8 +174,8 @@ struct DetailView: View {
                     }
                     .chartYScale(domain: 0...100)
                     .frame(height: 180)
-                    if let summary = HistoryStats.summary(points.map(\.cpu)) {
-                        Text("CPU 最低 \(Int(summary.min))% · 平均 \(Int(summary.avg))% · P95 \(Int(summary.p95))% · 最高 \(Int(summary.max))%")
+                    if let cpuSummaryText {
+                        Text(cpuSummaryText)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -185,8 +189,8 @@ struct DetailView: View {
                             .foregroundStyle(.purple.opacity(0.15))
                     }
                     .frame(height: 120)
-                    if let summary = HistoryStats.summary(points.map(\.latencyMs)) {
-                        Text("平均 \(Int(summary.avg)) ms · P95 \(Int(summary.p95)) ms · 最高 \(Int(summary.max)) ms")
+                    if let latencySummaryText {
+                        Text(latencySummaryText)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -229,12 +233,24 @@ struct DetailView: View {
         .task(id: "\(pointCount)-\(range.rawValue)-\(aggregation.rawValue)") {
             let points = store.history[server.id] ?? []
             let r = range; let mode = aggregation
-            let aggregated = await Task.detached(priority: .userInitiated) {
-                HistoryStats.aggregate(r.filter(points), mode: mode)
+            let result = await Task.detached(priority: .userInitiated) {
+                () -> (points: [HistoryPoint], cpu: String?, latency: String?) in
+                let aggregated = HistoryStats.aggregate(r.filter(points), mode: mode)
+                let cpu = HistoryStats.summary(aggregated.map(\.cpu)).map {
+                    "CPU 最低 \(Int($0.min))% · 平均 \(Int($0.avg))% · P95 \(Int($0.p95))% · 最高 \(Int($0.max))%"
+                }
+                let latency = HistoryStats.summary(aggregated.map(\.latencyMs)).map {
+                    "平均 \(Int($0.avg)) ms · P95 \(Int($0.p95)) ms · 最高 \(Int($0.max)) ms"
+                }
+                return (aggregated, cpu, latency)
             }.value
             // detached 不随 .task 取消：范围/聚合已切换时旧结果
             // 不能盖掉新结果。
-            if !Task.isCancelled { cachedHistory = aggregated }
+            if !Task.isCancelled {
+                cachedHistory = result.points
+                cpuSummaryText = result.cpu
+                latencySummaryText = result.latency
+            }
         }
     }
 
@@ -245,7 +261,7 @@ struct DetailView: View {
                     // URL 可能夹 ?token=…，详情头同卡片口径剥凭据再显示。
                     Text([live.region,
                           live.host.isEmpty
-                              ? ConfigBackup.stripURLCredentials(live.url)
+                              ? URLCredentials.stripURLCredentials(live.url)
                               : live.host]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -440,11 +456,14 @@ struct EditView: View {
     let save: (ServerNode) -> Void
 
     var body: some View {
-        NavigationStack {
+        // 校验只算一次：旧版 body 里访问四遍，每遍都重拼 URL 校验，
+        // 打字每键一轮。
+        let issues = server.validationIssues
+        return NavigationStack {
             Form {
-                if !server.validationIssues.isEmpty {
+                if !issues.isEmpty {
                     Section {
-                        ForEach(server.validationIssues, id: \.self) { issue in
+                        ForEach(issues, id: \.self) { issue in
                             Label(issue, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange).font(.footnote)
                         }
@@ -501,7 +520,7 @@ struct EditView: View {
                         }
                     }
                     .frame(minHeight: PulseLayout.iconButtonSize)
-                    .disabled(testing || !server.validationIssues.isEmpty)
+                    .disabled(testing || !issues.isEmpty)
                     if !testResult.isEmpty {
                         Text(testResult).font(.footnote)
                             .foregroundStyle(testResult.hasPrefix("连接成功") ? .green : .red)
@@ -543,7 +562,7 @@ struct EditView: View {
                     dismiss()
                 }
                 .buttonStyle(PulsePrimaryButtonStyle())
-                .disabled(!server.validationIssues.isEmpty)
+                .disabled(!issues.isEmpty)
                 .padding(.horizontal, PulseLayout.page)
                 .padding(.vertical, 8)
                 .background(NexusPalette.pageBackground)

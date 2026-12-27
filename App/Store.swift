@@ -3,39 +3,18 @@ import UserNotifications
 import WidgetKit
 
 @MainActor final class ServerStore: ObservableObject {
-    /// 派生数据版本号：HomeModel 共享快照缓存的失效键。只在下面五项
-    /// 真变化时递增（didSet 里比对 oldValue，等值赋值不算）。
-    /// 故意不用 @Published：变化本身已由对应 @Published 触发重绘，
-    /// 再发布一次只会让全 Tab 多重绘一轮；本值只在 make 时被读。
-    /// init 里赋值不触发 didSet，版本保持 0——缓存此时为空，
-    /// 首次 make 必算，不影响正确性。
-    private(set) var dataVersion = 0
-    @Published var sites: [Site] = [] {
-        didSet {
-            if oldValue != sites { dataVersion &+= 1 }
-            saveSites()
-        }
-    }
+    // didSet 只做落盘，不做 oldValue 全量比对：原 dataVersion
+    // 派生缓存（HomeModel）已随总览页删除，比对 metrics 字典
+    // （含 Tailscale peer 列表）纯属每轮刷新白扫一遍。
+    @Published var sites: [Site] = [] { didSet { saveSites() } }
     @Published var currentSiteID: UUID? {
         didSet {
-            if oldValue != currentSiteID { dataVersion &+= 1 }
             UserDefaults.standard.set(currentSiteID?.uuidString, forKey: "currentSite")
         }
     }
-    @Published var servers: [ServerNode] = [] {
-        didSet {
-            if oldValue != servers { dataVersion &+= 1 }
-            save()
-        }
-    }
-    @Published var metrics: [UUID: Metrics] = [:] {
-        didSet { if oldValue != metrics { dataVersion &+= 1 } }
-    }
-    @Published var history: [UUID: [HistoryPoint]] = [:] {
-        didSet {
-            if Self.historyChanged(from: oldValue, to: history) { dataVersion &+= 1 }
-        }
-    }
+    @Published var servers: [ServerNode] = [] { didSet { save() } }
+    @Published var metrics: [UUID: Metrics] = [:]
+    @Published var history: [UUID: [HistoryPoint]] = [:]
     /// 不 @Published：每轮刷新改两次，发布就等于每轮多两次
     /// 全树失效；界面靠 metrics 本身更新，不靠这两个字段。
     private(set) var refreshing = false
@@ -151,24 +130,6 @@ import WidgetKit
         scheduleExpiryReminders()
     }
 
-    /// 历史是否真变化只看指纹（键集 + 每台点数 + 首尾点 id/时间）：
-    /// HistoryPoint 没 Equatable，全量比对在等值赋值时要扫完每台
-    /// 至多 6000 个点，反而拖慢刷新。现有写入只有追加/修剪/清空/
-    /// 删台，都会改指纹；原地改中间点的数值不改指纹，但没有这种
-    /// 写入路径，且 HomeModel 缓存 60 秒过期兜底。
-    private static func historyChanged(from old: [UUID: [HistoryPoint]],
-                                       to new: [UUID: [HistoryPoint]]) -> Bool {
-        guard old.count == new.count else { return true }
-        for (id, oldPoints) in old {
-            guard let newPoints = new[id],
-                  newPoints.count == oldPoints.count,
-                  newPoints.first?.id == oldPoints.first?.id,
-                  newPoints.last?.id == oldPoints.last?.id,
-                  newPoints.last?.date == oldPoints.last?.date else { return true }
-        }
-        return false
-    }
-
     func requestNotificationAuthorization() {
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
@@ -185,7 +146,6 @@ import WidgetKit
         guard let id = currentSite?.id else { return servers }
         return servers.filter { $0.siteID == id }
     }
-    var onlineCount: Int { siteServers.filter { metrics[$0.id]?.online == true }.count }
 
     func save() {
         syncTokens(servers.map { ($0.id, $0.token, $0.tokenKeychainKey) },
@@ -212,38 +172,6 @@ import WidgetKit
         }
         lastSaved = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.token) })
     }
-    func addSite(name: String, baseURL: String, token: String) {
-        let site = Site(name: name.isEmpty ? "站点 \(sites.count + 1)" : name, baseURL: baseURL, token: token)
-        sites.append(site)
-        currentSiteID = site.id
-    }
-    func deleteSite(_ site: Site) {
-        guard sites.count > 1 else { return }
-        // 站点下的服务器一起删，历史/告警/小组件选择/到期通知也要清干净，
-        // 否则删掉的服务器还会弹到期提醒。
-        KeychainHelper.delete(key: site.tokenKeychainKey)
-        for server in servers where server.siteID == site.id {
-            KeychainHelper.delete(key: server.tokenKeychainKey)
-            metrics[server.id] = nil
-            history[server.id] = nil
-            debouncers[server.id] = nil
-            UNUserNotificationCenter.current()
-                .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
-        }
-        // 小组件选择一次批量清：逐台 removeAll 每台都触发落盘+刷时间线。
-        let removedUUIDs = Set(servers.filter { $0.siteID == site.id }.map(\.id))
-        if widgetServerIDs.contains(where: { removedUUIDs.contains($0) }) {
-            widgetServerIDs.removeAll { removedUUIDs.contains($0) }
-        }
-        let removedIDs = Set(removedUUIDs.map(\.uuidString))
-        alerted = alerted.filter { key in !removedIDs.contains { key.contains($0) } }
-        servers.removeAll { $0.siteID == site.id }
-        sites.removeAll { $0.id == site.id }
-        if currentSiteID == site.id { currentSiteID = sites.first?.id }
-        persistHistory()
-        publishSnapshot()
-    }
-
     func restartTimer() {
         timer?.invalidate()
         let interval = max(intervalSec, 3)
@@ -285,11 +213,15 @@ import WidgetKit
         var newMetrics = metrics
         var newHistory = history
         var historyChanged = false
+        // 当前配置按 id 建表：逐台 first(where:) 线性扫 + 全字段比对
+        // 是 O(n²)，设备多时每轮刷新都白扫。
+        let currentByID = Dictionary(servers.map { ($0.id, $0) },
+                                     uniquingKeysWith: { first, _ in first })
         for server in targets {
             guard let result = results[server.id] else { continue }
             // 刷新期间被编辑/删除的服务器丢弃本轮结果，避免旧配置的指标
             // 盖掉新配置、或给已删服务器发告警。
-            guard servers.first(where: { $0.id == server.id }) == server else { continue }
+            guard currentByID[server.id] == server else { continue }
             newMetrics[server.id] = result
             // 离线不写零点，避免曲线被拉到 0 误导。
             // 历史最多 15 秒写一个点：高频刷新时不然点数暴涨，
@@ -352,9 +284,12 @@ import WidgetKit
                          cpu: metrics[s.id]?.cpu, memory: metrics[s.id]?.memory,
                          disk: metrics[s.id]?.disk, daysToExpiry: s.daysToExpiry)
         }
+        // siteServers/onlineCount 各算一次：旧版一轮里过滤三遍。
+        let site = siteServers
         let snapshot = PulseSnapshot(updatedAt: Date(), siteName: currentSite?.name ?? "",
-                      onlineCount: onlineCount, totalCount: siteServers.count,
-                      servers: siteServers.map(widget), allServers: servers.map(widget))
+                      onlineCount: site.filter { metrics[$0.id]?.online == true }.count,
+                      totalCount: site.count,
+                      servers: site.map(widget), allServers: servers.map(widget))
         // 内容没变（只差时间）就不重写快照、不刷小组件时间线：
         // 每轮刷新都 reload 会很快耗尽小组件刷新预算，之后反而刷不动。
         if let last = lastPublished,
@@ -369,15 +304,6 @@ import WidgetKit
         lastPublished = snapshot
         snapshot.save()
         WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    func toggleWidgetServer(_ server: ServerNode) {
-        if let i = widgetServerIDs.firstIndex(of: server.id) {
-            widgetServerIDs.remove(at: i)
-        } else if widgetServerIDs.count < 8 {
-            widgetServerIDs.append(server.id)
-        }
-        publishSnapshot()
     }
 
     func notify(id: String, title: String, body: String) {
@@ -410,23 +336,6 @@ import WidgetKit
         }
     }
 
-    // MARK: - 服务器增删 / 备份
-
-    func deleteServer(_ server: ServerNode) {
-        KeychainHelper.delete(key: server.tokenKeychainKey)
-        servers.removeAll { $0.id == server.id }
-        metrics[server.id] = nil
-        history[server.id] = nil
-        debouncers[server.id] = nil
-        widgetServerIDs.removeAll { $0 == server.id }
-        // 到期去重键是 expiry-<id>-<day>，只按 id 前缀过滤清不掉。
-        alerted = alerted.filter { !$0.contains(server.id.uuidString) }
-        UNUserNotificationCenter.current()
-            .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
-        persistHistory()
-        publishSnapshot()
-    }
-
     /// 历史落盘统一走串行队列：清空/删台的写入排在刷新快照之后，
     /// 旧快照不会把已清掉的历史又写回来；编码也不堵主线程。
     private func persistHistory() {
@@ -438,101 +347,6 @@ import WidgetKit
                 UserDefaults.standard.set(data, forKey: "history")
             }
         }
-    }
-
-    func duplicateServer(_ server: ServerNode) {
-        var copy = server
-        copy.id = UUID()
-        copy.name = server.name + " 副本"
-        servers.append(copy)
-        scheduleExpiryReminders()
-    }
-
-    func clearHistory() {
-        history = [:]
-        persistHistory()
-    }
-
-    var historyPointCount: Int { history.values.reduce(0) { $0 + $1.count } }
-
-    func exportBackup() -> String {
-        let backup = ConfigBackup(sites: sites, servers: servers,
-                                  intervalSec: intervalSec, backgroundAlerts: backgroundAlerts,
-                                  alertConfirmCount: alertConfirmCount)
-        return (try? backup.jsonString()) ?? ""
-    }
-
-    /// 合并导入备份 JSON，返回给用户看的结果文案。
-    func importBackup(_ text: String) -> String {
-        // 粘贴上限 5MB：正常备份几十 KB，超大文本多半贴错了，
-        // 不让它把解码和内存拖垮。
-        guard text.utf8.count <= 5 * 1024 * 1024 else {
-            return "导入失败：内容太大了（超过 5MB），确认贴的是 Nexus 备份 JSON"
-        }
-        do {
-            let backup = try ConfigBackup.decode(from: text)
-            guard !backup.servers.isEmpty || !backup.sites.isEmpty else {
-                return "备份里没有站点或服务器，未导入"
-            }
-            // 数量封顶：5MB JSON 能塞几万台，导入后刷新/列表/历史
-            // 全被拖垮；正常家庭规模远小于此。
-            guard backup.servers.count <= 1000, backup.sites.count <= 100 else {
-                return "导入失败：备份里站点/服务器太多（上限 100 个站点、1000 台服务器）"
-            }
-            var cleaned = backup
-            cleaned.servers = backup.servers.map(Self.sanitized)
-            let merged = cleaned.merged(into: sites, servers: servers)
-            sites = merged.sites
-            servers = merged.servers
-            if let interval = backup.intervalSec, interval >= 1 {
-                intervalSec = min(max(interval, 3), 300)
-                restartTimer()
-            }
-            if let bg = backup.backgroundAlerts { backgroundAlerts = bg }
-            if let count = backup.alertConfirmCount { alertConfirmCount = min(max(count, 1), 10) }
-            scheduleExpiryReminders()
-            publishSnapshot()
-            return "导入完成：新增 \(merged.addedServers) 台服务器、\(merged.addedSites) 个站点，跳过重复 \(merged.skippedServers) 台"
-        } catch {
-            return "导入失败：不是有效的 Nexus 备份 JSON"
-        }
-    }
-
-    /// 导入的配置可能来自旧版本/手改 JSON：端口、阈值、配额等钳回合法范围，
-    /// 避免 Stepper 拿到越界值、告警阈值变成负数之类的问题。
-    static func sanitized(_ server: ServerNode) -> ServerNode {
-        var s = server
-        s.name = s.name.trimmingCharacters(in: .whitespaces)
-        if s.name.isEmpty { s.name = "未命名服务器" }
-        s.port = min(max(s.port, 1), 65535)
-        s.sshPort = min(max(s.sshPort, 1), 65535)
-        // 阈值钳到编辑页 Stepper 的范围，越界值进 Stepper 会跳变；
-        // NaN 比较全 false，要先挡 finite。
-        func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
-            v.isFinite ? min(max(v, lo), hi) : lo
-        }
-        s.cpuAlert = clamp(s.cpuAlert, 50, 100)
-        s.memAlert = clamp(s.memAlert, 50, 100)
-        s.diskAlert = clamp(s.diskAlert, 50, 100)
-        s.swapAlert = clamp(s.swapAlert, 0, 100)
-        s.loadAlert = clamp(s.loadAlert, 0, 64)
-        s.latencyAlertMs = min(max(s.latencyAlertMs, 0), 5000)
-        s.trafficQuotaGB = clamp(s.trafficQuotaGB, 0, 1_000_000)
-        s.trafficResetDay = min(max(s.trafficResetDay, 1), 31)
-        s.price = clamp(s.price, 0, 1_000_000_000)
-        s.billingCycleDays = [30, 90, 180, 365, 730].contains(s.billingCycleDays)
-            ? s.billingCycleDays : 30
-        s.expiryRemindDays = min(max(s.expiryRemindDays, 0), 90)
-        // 文本字段封顶：超长字符串进列表渲染/备份只会拖慢界面。
-        s.name = String(s.name.prefix(200))
-        s.host = String(s.host.prefix(512))
-        s.url = String(s.url.prefix(2048))
-        s.group = String(s.group.prefix(100))
-        s.region = String(s.region.prefix(100))
-        s.tags = String(s.tags.prefix(512))
-        s.currency = String(s.currency.prefix(16))
-        if s.sshAuthMethod != "key" { s.sshAuthMethod = "password" }
-        return s
     }
 
     /// 到期前 N 天起每天提醒一次（按天去重）。
