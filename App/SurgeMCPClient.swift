@@ -446,7 +446,9 @@ struct SurgeMCPClient {
     /// JSON 代码，字段名翻中文、布尔/枚举/字节/时长格式化，
     /// 一行一条「名称：值」，嵌套缩进，数组报总数并逐项列。
     /// 敏感字段照旧打码，行数封顶防大结果卡界面。
-    static func renderResult(_ data: Data) -> String {
+    /// nonisolated：纯函数不碰主线程状态，executeTool 在
+    /// Task.detached 后台调用；类是 @MainActor，不标会编译不过。
+    nonisolated static func renderResult(_ data: Data) -> String {
         if let object = try? JSONSerialization.jsonObject(with: data) {
             var lines: [String] = []
             describe(redact(object), key: nil, depth: 0, into: &lines)
@@ -465,7 +467,7 @@ struct SurgeMCPClient {
         return text.isEmpty ? "执行成功，没有返回内容。" : text
     }
 
-    private static let keyNames: [String: String] = [
+    nonisolated private static let keyNames: [String: String] = [
         "version": "版本", "profile": "当前配置", "mode": "出站模式",
         "uptime": "已运行", "device-name": "设备名", "deviceName": "设备名",
         "device_name": "设备名", "features": "功能开关", "name": "名称",
@@ -509,7 +511,7 @@ struct SurgeMCPClient {
         "inactive": "不活跃", "running": "运行中", "stopped": "已停止",
     ]
 
-    private static let valueNames: [String: String] = [
+    nonisolated private static let valueNames: [String: String] = [
         "direct": "直连", "proxy": "代理", "rule": "规则",
         "global": "全局", "enabled": "已启用", "disabled": "已禁用",
         "on": "开", "off": "关", "success": "成功", "failed": "失败",
@@ -521,7 +523,7 @@ struct SurgeMCPClient {
         "default": "默认", "custom": "自定义",
     ]
 
-    private static func describe(_ value: Any, key: String?,
+    nonisolated private static func describe(_ value: Any, key: String?,
                                  depth: Int, into lines: inout [String]) {
         guard lines.count <= 420, depth <= 6 else { return }
         let indent = String(repeating: "  ", count: depth)
@@ -556,7 +558,7 @@ struct SurgeMCPClient {
         lines.append(label.map { "\(indent)\($0)：\(text)" } ?? "\(indent)\(text)")
     }
 
-    private static func scalarText(_ value: Any, key: String?) -> String {
+    nonisolated private static func scalarText(_ value: Any, key: String?) -> String {
         // JSONSerialization 的布尔是 NSNumber 子类，用 CF 类型区分，
         // 否则数字 1/0 会被误读成是/否。
         if CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(),
@@ -587,12 +589,12 @@ struct SurgeMCPClient {
         return "\(value)"
     }
 
-    private static func trimmed(_ d: Double) -> String {
+    nonisolated private static func trimmed(_ d: Double) -> String {
         if d == d.rounded(), abs(d) < 1e15 { return String(Int(d)) }
         return String(format: "%.2f", d)
     }
 
-    private static func durationText(_ seconds: Double) -> String {
+    nonisolated private static func durationText(_ seconds: Double) -> String {
         let total = Int(max(0, seconds))
         let days = total / 86400, hours = total % 86400 / 3600
         let minutes = total % 3600 / 60
@@ -602,7 +604,7 @@ struct SurgeMCPClient {
         return "\(total) 秒"
     }
 
-    private static func bytesText(_ bytes: Double) -> String {
+    nonisolated private static func bytesText(_ bytes: Double) -> String {
         let units = ["B", "KB", "MB", "GB", "TB"]
         var value = abs(bytes), unit = 0
         while value >= 1024, unit < units.count - 1 {
@@ -611,16 +613,16 @@ struct SurgeMCPClient {
         return "\(trimmed(value)) \(units[unit])"
     }
 
-    private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
+    nonisolated private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
                                         "token", "apikey", "api_key",
                                         "private", "credential",
                                         "authorization", "cookie"]
-    private static func isSensitive(_ key: String) -> Bool {
+    nonisolated private static func isSensitive(_ key: String) -> Bool {
         let lower = key.lowercased()
         return sensitiveKeys.contains { lower.contains($0) }
             || lower == "key" || lower.hasSuffix("-key") || lower.hasSuffix("_key")
     }
-    private static func redact(_ value: Any, depth: Int = 0) -> Any {
+    nonisolated private static func redact(_ value: Any, depth: Int = 0) -> Any {
         // 深度封顶：32MB 响应能塞深层嵌套，递归不封顶会爆栈。
         guard depth < 32 else { return "•••" }
         if let dict = value as? [String: Any] {
@@ -639,7 +641,7 @@ struct SurgeMCPClient {
 
     /// 配置文本打码：password= / psk= / token= 等整行值遮掉，
     /// 以及 URL 里的 user:pass@。只遮值，保留结构方便看。
-    private static func redactText(_ text: String) -> String {
+    nonisolated private static func redactText(_ text: String) -> String {
         var out = text
         let patterns = [
             // key=value / "key": "带空格的值" 都遮：引号值整段遮，
