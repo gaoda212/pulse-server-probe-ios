@@ -8,7 +8,7 @@ import SwiftUI
 //
 // 对接：SurgeMCPStore / SurgeStatus / SurgePolicyGroup / SurgePolicyOption /
 // SurgeRequest / SurgeOutboundMode 见 SurgeModels.swift 与 SurgeMCPClient.swift。
-// 连接设置在「设置 → 通用」统一管理，走 store.config.endpoint + store.setEndpoint / store.setKey
+// 连接设置走本页未配置引导卡，store.config.endpoint + store.setEndpoint / store.setKey
 // （Key 进钥匙串 "surgeMCPKey"，本页不读明文、不回显）。
 //
 // 样式遵守 DesignSystem：英雄状态卡 heroGlass、成排列表 plainCard、
@@ -41,6 +41,7 @@ private struct PendingPolicySelection {
 }
 
 struct SurgeControlView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var store: SurgeMCPStore
 
     @State private var editingConfig = false
@@ -54,6 +55,7 @@ struct SurgeControlView: View {
     @State private var testAllTotal = 0
     @State private var testAllCurrentGroup = ""
     @State private var failedOnly = true
+    @State private var requestsExpanded = false
     @State private var pendingMode: SurgeOutboundMode?
     @State private var pendingSelection: PendingPolicySelection?
     @State private var confirmingFlushDNS = false
@@ -186,8 +188,7 @@ struct SurgeControlView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("连不上 Surge").font(.subheadline.bold())
                 Text(message).font(.caption).foregroundStyle(.secondary)
-                Text("先确认 Surge 正在运行、手机和它在同一个网络里，"
-                     + "再去「设置 → 通用」检查 Surge 连接。")
+                Text("先确认 Surge 正在运行、手机和它在同一个网络里。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
@@ -382,15 +383,18 @@ struct SurgeControlView: View {
     // MARK: 常用动作（全部测速 + 清 DNS 并排，一级可见）
 
     private var actionsRow: some View {
+        // 两按钮等宽等高：各占一半、高同主按钮 52。
         HStack(spacing: 8) {
             allTestButton
+                .frame(maxWidth: .infinity)
             Button {
                 confirmingFlushDNS = true
             } label: {
-                Label("清 DNS", systemImage: "trash").lineLimit(1)
+                Label("清除 DNS", systemImage: "trash").lineLimit(1)
             }
-            .buttonStyle(PulseSecondaryButtonStyle())
-            .frame(width: 128)
+            .buttonStyle(PulseSecondaryButtonStyle(
+                height: PulseLayout.primaryHeight))
+            .frame(maxWidth: .infinity)
             .disabled(store.isLoading || testingAll)
         }
     }
@@ -707,50 +711,78 @@ struct SurgeControlView: View {
         }
     }
 
-    // MARK: 最近请求
+    // MARK: 最近请求（默认折叠；展开后每 3 秒静默实时刷新）
 
-    @ViewBuilder
     private var requestsSection: some View {
-        SectionHeader(title: "最近请求",
-                      trailing: store.requests.isEmpty
-                          ? nil : "\(store.requests.count) 条")
-        HStack(spacing: 8) {
-            PulseChip(title: "仅失败", selected: failedOnly) {
-                setFailedOnly(true)
-            }
-            PulseChip(title: "全部", selected: !failedOnly) {
-                setFailedOnly(false)
-            }
-            Spacer()
-            if store.isLoading {
-                ProgressView().accessibilityLabel("正在加载请求")
-            }
-        }
-        if store.requests.isEmpty {
-            Text(emptyRequestsText)
-                .font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .padding(.vertical, 8)
-                .plainCard()
-        } else {
-            VStack(spacing: 0) {
-                ForEach(Array(store.requests.prefix(30).enumerated()),
-                        id: \.offset) { index, request in
-                    if index > 0 { Divider() }
-                    requestRow(request)
+        DisclosureGroup(isExpanded: $requestsExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    PulseChip(title: "仅失败", selected: failedOnly) {
+                        setFailedOnly(true)
+                    }
+                    PulseChip(title: "全部", selected: !failedOnly) {
+                        setFailedOnly(false)
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.green).frame(width: 7, height: 7)
+                        Text("实时").font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("每 3 秒自动刷新")
                 }
-                if store.requests.count > 30 {
-                    Divider()
-                    Text("只显示最近 30 条（共 \(store.requests.count) 条）")
+                if store.requests.isEmpty {
+                    Text(emptyRequestsText)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity,
+                               minHeight: PulseLayout.menuRowHeight)
+                        .padding(.vertical, 8)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(store.requests.prefix(30).enumerated()),
+                                id: \.offset) { index, request in
+                            if index > 0 { Divider() }
+                            requestRow(request)
+                        }
+                        if store.requests.count > 30 {
+                            Divider()
+                            Text("只显示最近 30 条（共 \(store.requests.count) 条）")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity,
+                                       minHeight: PulseLayout.iconButtonSize)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 8) {
+                Text("最近请求").font(.headline)
+                Spacer()
+                if !store.requests.isEmpty {
+                    Text("\(store.requests.count) 条")
                         .font(.caption).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize)
+                        .monospacedDigit()
                 }
             }
-            .padding(.horizontal, PulseLayout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .plainCard()
+            .frame(minHeight: PulseLayout.iconButtonSize)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+        // 展开且 App 在前台才轮询；收起/切后台自动取消，不耗电不打扰。
+        .task(id: "\(requestsExpanded)-\(failedOnly)-\(scenePhase == .active)") {
+            guard requestsExpanded, scenePhase == .active,
+                  store.isConfigured else { return }
+            while !Task.isCancelled {
+                await store.loadRequests(failedOnly: failedOnly, silent: true)
+                do {
+                    try await Task.sleep(nanoseconds: 3_000_000_000)
+                } catch { break }
+            }
         }
     }
 

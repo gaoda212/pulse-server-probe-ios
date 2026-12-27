@@ -552,18 +552,10 @@ struct EditView: View {
     }
 }
 
-// MARK: - 设置（只留「通用」与「关于」两区，不再堆子页）
-//
-// 链接信息已写死（HomeNetwork）、R2S 自动预填、Tailscale 直连
-// Agent，站点/备份/小组件/通知渠道等旧入口全部撤掉。通用区
-// 直接放常用项（外观、刷新、Surge Key），不点进子页；关于区
-// 放版本与 Agent 说明。
+// MARK: - 设置（通用只留外观/强调色并折叠；关于只留版本号）
 
 struct SettingsView: View {
-    @EnvironmentObject var store: ServerStore
-    @EnvironmentObject var surgeStore: SurgeMCPStore
-    @State private var editingSurgeConnection = false
-    @State private var copiedInstall = false
+    @State private var appearanceExpanded = false
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
@@ -582,108 +574,68 @@ struct SettingsView: View {
         .pulsePage()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $editingSurgeConnection) {
-            SurgeMCPConfigEditView(
-                endpoint: surgeStore.config.endpoint,
-                hasSavedKey: surgeStore.isConfigured
-            ) { endpoint, newKey in
-                surgeStore.setEndpoint(endpoint)
-                if let newKey {
-                    surgeStore.setKey(newKey)
-                } else {
-                    Task { await surgeStore.refresh() }
-                }
-            }
-        }
     }
 
     private var generalCard: some View {
-        VStack(spacing: 0) {
-            // 外观：分段直接选，不进子页。
-            VStack(alignment: .leading, spacing: 8) {
-                Text("外观").font(.body)
-                Picker("外观", selection: $appearanceRaw) {
-                    ForEach(PulseAppearance.allCases) {
-                        Text($0.rawValue).tag($0.rawValue)
+        DisclosureGroup(isExpanded: $appearanceExpanded) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("外观").font(.body)
+                    Picker("外观", selection: $appearanceRaw) {
+                        ForEach(PulseAppearance.allCases) {
+                            Text($0.rawValue).tag($0.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 10)
+                Divider()
+                HStack(spacing: 12) {
+                    Text("强调色").font(.body)
+                    Spacer()
+                    ForEach(PulseTheme.allCases) { theme in
+                        Button {
+                            themeRaw = theme.rawValue
+                        } label: {
+                            Circle()
+                                .fill(theme.color)
+                                .frame(width: 26, height: 26)
+                                .overlay(Circle().stroke(
+                                    themeRaw == theme.rawValue
+                                        ? Color.primary : Color.clear,
+                                    lineWidth: 2))
+                                .frame(width: 36, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("强调色 \(theme.rawValue)")
+                        .accessibilityAddTraits(themeRaw == theme.rawValue
+                            ? [.isButton, .isSelected] : [.isButton])
                     }
                 }
-                .pickerStyle(.segmented)
             }
-            .padding(.vertical, 10)
-            Divider()
-            // 强调色：一排色点直接选。
-            HStack(spacing: 12) {
-                Text("强调色").font(.body)
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 8) {
+                Text("外观与强调色").font(.body)
                 Spacer()
-                ForEach(PulseTheme.allCases) { theme in
-                    Button {
-                        themeRaw = theme.rawValue
-                    } label: {
-                        Circle()
-                            .fill(theme.color)
-                            .frame(width: 26, height: 26)
-                            .overlay(Circle().stroke(
-                                themeRaw == theme.rawValue
-                                    ? Color.primary : Color.clear,
-                                lineWidth: 2))
-                            .frame(width: 36, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("强调色 \(theme.rawValue)")
-                    .accessibilityAddTraits(themeRaw == theme.rawValue
-                        ? [.isButton, .isSelected] : [.isButton])
-                }
+                Text(appearanceRaw).font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Divider()
-            Stepper("刷新间隔：每 \(Int(max(store.intervalSec, 3))) 秒",
-                    value: $store.intervalSec, in: 3...300, step: 1)
-                .onChange(of: store.intervalSec) { _ in store.restartTimer() }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-            Divider()
-            Toggle("后台巡检告警", isOn: $store.backgroundAlerts)
-                .onChange(of: store.backgroundAlerts) { on in
-                    if on { store.requestNotificationAuthorization() }
-                }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-            Divider()
-            // Surge 地址已写死，只剩 Key 需要填一次（存钥匙串）。
-            Button { editingSurgeConnection = true } label: {
-                MenuRow(title: "Surge 连接",
-                        subtitle: surgeStore.isConfigured
-                            ? "已连接，Key 已保存" : "还没填 Key，点这里填",
-                        systemImage: "antenna.radiowaves.left.and.right",
-                        tint: .blue)
-            }
-            .buttonStyle(.plain)
+            .frame(minHeight: PulseLayout.iconButtonSize)
+            .contentShape(Rectangle())
         }
         .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }
 
     private var aboutCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            InfoRow(label: "应用", value: "Nexus")
-            InfoRow(label: "版本", value: versionText)
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                Text("连接方式").font(.body)
-                Text("只用自己的连接：R2S 跑自建 Agent（地址已写死、"
-                     + "局域网/tailnet 内免 Key），Surge 走 MCP，"
-                     + "Tailscale 数据直连 R2S Agent。打开就能看，不用填地址。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button(copiedInstall ? "已复制安装命令" : "复制 Agent 安装命令") {
-                    UIPasteboard.general.string =
-                        "curl -fsSL https://raw.githubusercontent.com/gaoda212/pulse-server-probe-ios/main/agent/pulse-agent.py -o pulse-agent.py && PULSE_TOKEN=改成你的密码 python3 pulse-agent.py"
-                    copiedInstall = true
-                }
-                .buttonStyle(PulseSecondaryButtonStyle())
-                .padding(.top, 4)
-            }
-            .padding(.vertical, 10)
-        }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .plainCard()
+        InfoRow(label: "版本", value: versionText)
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
     }
 
     private var versionText: String {

@@ -122,13 +122,14 @@ struct PulsePrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// 次按钮：高 48、浅灰胶囊。成对出现时等宽（调用方 frame）。
+/// 次按钮：默认高 48、浅灰胶囊。与主按钮并排时传 height 对齐等高。
 struct PulseSecondaryButtonStyle: ButtonStyle {
+    var height: CGFloat = PulseLayout.secondaryHeight
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.bold())
-            .frame(maxWidth: .infinity, minHeight: PulseLayout.secondaryHeight)
+            .frame(maxWidth: .infinity, minHeight: height)
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
             .background(NexusPalette.inset, in: Capsule())
             .opacity(configuration.isPressed ? 0.7 : 1)
@@ -199,41 +200,6 @@ struct SectionHeader: View {
         }
         .padding(.top, 8)
         .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// 一级目录菜单行：浅色图标块 + 标题（= 目标页标题）+ 副标题 + 箭头。
-/// 放在 plainCard 容器内，行间用 Divider 分隔，不要每行一张卡。
-struct MenuRow: View {
-    let title: String
-    var subtitle: String?
-    let systemImage: String
-    var tint: Color = NexusPalette.accent
-    var trailing: String?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 32, height: 32)
-                .background(tint.opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 9))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(.primary).lineLimit(1)
-                if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            if let trailing {
-                Text(trailing).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption.bold()).foregroundStyle(.tertiary)
-        }
-        .frame(minHeight: PulseLayout.menuRowHeight)
-        .contentShape(Rectangle())
     }
 }
 

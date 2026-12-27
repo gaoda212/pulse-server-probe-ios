@@ -158,6 +158,7 @@ struct MCPCommandsView: View {
     @EnvironmentObject private var store: SurgeMCPStore
     @State private var query = ""
     @State private var filter = "全部"
+    @State private var expandedGroups: Set<String> = []
 
     private var filtered: [MCPCommand] {
         MCPCommandCatalog.all.filter { cmd in
@@ -203,20 +204,46 @@ struct MCPCommandsView: View {
                         query = ""; filter = "全部"
                     }
                 }
+                // 命令列表按组折叠，默认全收起；搜索/筛选时自动展开命中组。
                 ForEach(MCPCommandCatalog.groups, id: \.self) { group in
                     let cmds = grouped[group] ?? []
                     if !cmds.isEmpty {
-                        SectionHeader(title: group, trailing: "\(cmds.count) 个")
-                        VStack(spacing: 0) {
-                            ForEach(Array(cmds.enumerated()), id: \.element.id) { index, cmd in
-                                if index > 0 { Divider().padding(.leading, 44) }
-                                NavigationLink { MCPCommandDetailView(command: cmd) } label: {
-                                    commandRow(cmd)
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expandedGroups.contains(group) },
+                            set: { open in
+                                if open { expandedGroups.insert(group) }
+                                else { expandedGroups.remove(group) }
+                            })) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(cmds.enumerated()),
+                                        id: \.element.id) { index, cmd in
+                                    if index > 0 {
+                                        Divider().padding(.leading, 44)
+                                    }
+                                    NavigationLink {
+                                        MCPCommandDetailView(command: cmd)
+                                    } label: {
+                                        commandRow(cmd)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.top, 4)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(group).font(.headline)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text("\(cmds.count) 个")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .frame(minHeight: PulseLayout.iconButtonSize)
+                            .contentShape(Rectangle())
                         }
                         .padding(.horizontal, PulseLayout.cardPadding)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .plainCard()
                     }
                 }
@@ -228,6 +255,17 @@ struct MCPCommandsView: View {
         .pulsePage()
         .navigationTitle("MCP")
         .searchable(text: $query, prompt: "搜索命令")
+        .onChange(of: query) { _ in expandForSearch() }
+        .onChange(of: filter) { _ in expandForSearch() }
+    }
+
+    private func expandForSearch() {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty
+            && filter == "全部" {
+            expandedGroups = []
+        } else {
+            expandedGroups = Set(MCPCommandCatalog.groups)
+        }
     }
 
     private func count(for filterName: String) -> Int {
@@ -290,7 +328,7 @@ struct MCPCommandsView: View {
                  + "只读命令不会改动 Surge；写操作执行前会先确认。")
                 .font(.caption).foregroundStyle(.secondary)
             if !store.isConfigured {
-                Text("还没填 Key：去「设置 → 通用 → Surge 连接」填一次。")
+                Text("还没填 Key：去 Surge 页填一次。")
                     .font(.caption.bold()).foregroundStyle(.orange)
             }
         }
@@ -450,7 +488,7 @@ struct MCPCommandDetailView: View {
                     Text("还缺必填参数：\(missingRequired.joined(separator: "、"))")
                         .font(.caption).foregroundStyle(.orange)
                 } else if !store.isConfigured {
-                    Text("还没连接 MCP：去「设置 → 通用 → Surge 连接」填 Key。")
+                    Text("还没连接 MCP：去 Surge 页填 Key。")
                         .font(.caption).foregroundStyle(.orange)
                 }
                 Button {

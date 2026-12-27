@@ -317,12 +317,15 @@ struct SurgeMCPClient {
     }
 
     /// 拉最近请求记录。failedOnly 时只留失败的（服务端参数 + 本地再过滤一遍）。
-    func loadRequests(failedOnly: Bool = false) async {
+    /// silent 时不拨 isLoading：实时轮询不让整页按钮/状态闪烁禁用。
+    func loadRequests(failedOnly: Bool = false, silent: Bool = false) async {
         guard let client = makeClient() else { return }
         requestsGeneration += 1
         let generation = requestsGeneration
-        isLoading = true
-        defer { if generation == requestsGeneration { isLoading = false } }
+        if !silent { isLoading = true }
+        defer {
+            if !silent, generation == requestsGeneration { isLoading = false }
+        }
         do {
             let arguments: [String: Any] = failedOnly ? ["failed_only": true] : [:]
             var list = try await client.call(SurgeRequestList.self, tool: "list_requests",
@@ -333,7 +336,7 @@ struct SurgeMCPClient {
             requests = Array(list.prefix(Self.maxRequests))
             lastError = nil
         } catch {
-            guard generation == requestsGeneration else { return }
+            guard generation == requestsGeneration, !silent else { return }
             lastError = SurgeMCPStore.friendly(error)
         }
     }
