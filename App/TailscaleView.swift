@@ -158,8 +158,8 @@ enum TailscaleAPIClient {
 /// 不用用户填地址/token/API，打开页面就拉。
 enum DefaultTailscaleAgentClient {
     static let endpoints = [
-        "http://192.168.5.10:9100/tailscale",
-        "http://100.94.109.120:9100/tailscale",
+        HomeNetwork.tailscaleURLs[0],
+        HomeNetwork.tailscaleURLs[1],
     ]
 
     static func fetchStatus() async -> TailscaleStatus? {

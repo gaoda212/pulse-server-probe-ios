@@ -178,10 +178,10 @@ enum ProbeClient {
                 } catch {
                     // 预填 R2S 在外网时局域网地址不通，自动改走
                     // tailnet 地址重试，不用用户改配置。
-                    guard r.url?.host == "192.168.5.10",
+                    guard r.url?.host == HomeNetwork.r2sLANHost,
                           var comps = r.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
                     else { throw error }
-                    comps.host = "100.94.109.120"
+                    comps.host = HomeNetwork.r2sTailnetHost
                     guard let alt = comps.url else { throw error }
                     var r2 = URLRequest(url: alt)
                     r2.timeoutInterval = 12

@@ -109,7 +109,7 @@ struct ContentView: View {
     /// R2S 设备：按预填地址/名称认，改过名也认地址。
     private var r2sServer: ServerNode? {
         store.servers.first {
-            $0.host.contains("192.168.5.10") || $0.url.contains("192.168.5.10")
+            $0.host.contains(HomeNetwork.r2sLANHost) || $0.url.contains(HomeNetwork.r2sLANHost)
                 || $0.name.lowercased().contains("r2s")
         }
     }
@@ -142,9 +142,9 @@ struct ContentView: View {
     private func addR2S() {
         var r2s = ServerNode(name: "nanopi-r2s")
         r2s.siteID = store.currentSite?.id
-        r2s.host = "192.168.5.10"
+        r2s.host = HomeNetwork.r2sLANHost
         r2s.kind = .customJSON
-        r2s.url = "http://192.168.5.10:9100/metrics"
+        r2s.url = HomeNetwork.r2sMetricsURL
         r2s.group = "家庭网络"
         store.servers.insert(r2s, at: 0)
         store.requestNotificationAuthorization()

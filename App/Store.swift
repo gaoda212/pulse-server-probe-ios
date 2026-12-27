@@ -96,21 +96,20 @@ import WidgetKit
         // R2S 预填（用户要求不用填）：首次启动自动加 nanopi-r2s，
         // Agent 局域网/tailnet 来源免 token（见 agent is_private_client），
         // 不用填地址不用填 Key；只种一次，删掉后不再加回。
-        if !UserDefaults.standard.bool(forKey: "r2sSeededV1") {
-            UserDefaults.standard.set(true, forKey: "r2sSeededV1")
-            let hasR2S = servers.contains {
-                $0.host.contains("192.168.5.10") || $0.url.contains("192.168.5.10")
-                    || $0.name.lowercased().contains("r2s")
-            }
-            if !hasR2S {
-                var r2s = ServerNode(name: "nanopi-r2s")
-                r2s.siteID = fallback
-                r2s.host = "192.168.5.10"
-                r2s.kind = .customJSON
-                r2s.url = "http://192.168.5.10:9100/metrics"
-                r2s.group = "家庭网络"
-                servers.insert(r2s, at: 0)
-            }
+        // 连接信息写死：R2S 永远在，不用添加不用填。
+        let hasR2S = servers.contains {
+            $0.host.contains(HomeNetwork.r2sLANHost)
+                || $0.url.contains(HomeNetwork.r2sLANHost)
+                || $0.name.lowercased().contains("r2s")
+        }
+        if !hasR2S {
+            var r2s = ServerNode(name: "nanopi-r2s")
+            r2s.siteID = fallback
+            r2s.host = HomeNetwork.r2sLANHost
+            r2s.kind = .customJSON
+            r2s.url = HomeNetwork.r2sMetricsURL
+            r2s.group = "家庭网络"
+            servers.insert(r2s, at: 0)
         }
         if let d = UserDefaults.standard.data(forKey: "history"),
            let v = try? JSONDecoder().decode([UUID: [HistoryPoint]].self, from: d) { history = v }

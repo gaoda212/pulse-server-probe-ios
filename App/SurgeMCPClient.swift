@@ -9,7 +9,7 @@ import Combine
 
 /// Surge MCP 连接配置（不含 Key，Key 在钥匙串）。
 struct SurgeMCPConfig: Codable, Equatable {
-    static let defaultEndpoint = "https://nanopi-r2s.taild49b3.ts.net:6171/v1/mcp"
+    static let defaultEndpoint = HomeNetwork.surgeMCPEndpoint
     /// Key 在钥匙串里的 key 名。
     static let keychainKey = "surgeMCPKey"
     private static let defaultsKey = "surgeMCPConfig"
@@ -22,8 +22,9 @@ struct SurgeMCPConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint)
-            ?? SurgeMCPConfig.defaultEndpoint
+        let saved = try c.decodeIfPresent(String.self, forKey: .endpoint)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        endpoint = saved.isEmpty ? SurgeMCPConfig.defaultEndpoint : saved
     }
 
     private enum CodingKeys: String, CodingKey { case endpoint }
