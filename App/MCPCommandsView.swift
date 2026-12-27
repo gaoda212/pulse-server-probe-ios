@@ -257,11 +257,7 @@ struct MCPCommandDetailView: View {
     }
 
     var body: some View {
-        // filtered 只算一次并预分组：旧版 body 里访问约 10 次，
-        // 每次全量过滤 59 条命令，搜索打字每键一遍。
-        let filtered = self.filtered
-        let grouped = Dictionary(grouping: filtered, by: \.group)
-        return ScrollView {
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(command.title).font(.title3.bold())
