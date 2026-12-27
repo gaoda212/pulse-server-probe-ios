@@ -904,7 +904,9 @@ struct DetailView: View {
         .task(id: pointCount) {
             let server = live
             let history = store.history[server.id] ?? []
-            let generated = await Task.detached(priority: .utility) {
+            // 显式 URL?：闭包里 return nil 与 return url 并存且
+            // let 无标注时，nil 无上下文类型，推断失败编译不过。
+            let generated: URL? = await Task.detached(priority: .utility) { () -> URL? in
                 guard !history.isEmpty else { return nil }
                 // 固定文件名覆盖写：点数变化每 15 秒重生成时
                 // 不在临时目录堆一串带时间戳的旧 CSV。
@@ -1853,7 +1855,7 @@ struct DataSettingsView: View {
             // 全量历史 CSV 后台生成，进页面不在主线程同步写文件卡滑动。
             let servers = store.servers
             let history = store.history
-            allCSVURL = await Task.detached(priority: .utility) {
+            allCSVURL = await Task.detached(priority: .utility) { () -> URL? in
                 let rows = servers.map { (serverName: $0.name, points: history[$0.id] ?? []) }
                 guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
                 let url = FileManager.default.temporaryDirectory
