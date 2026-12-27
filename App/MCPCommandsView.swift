@@ -168,8 +168,11 @@ struct MCPCommandsView: View {
             .padding(.bottom, 72)
         }
         .pulsePage()
-        .navigationTitle("MCP 服务器")
+        .navigationTitle("MCP")
         .searchable(text: $query, prompt: "搜索命令")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
+        }
     }
 
     private var header: some View {

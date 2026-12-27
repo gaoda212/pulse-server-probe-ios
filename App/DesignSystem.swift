@@ -375,37 +375,32 @@ struct InfoRow: View {
 // 透镜带品牌 tint），低版本 ultraThinMaterial + 着色 + 高光
 // 描边回退，形变逻辑同一套。键盘弹出时由根视图收起。
 
-/// 家庭网络中控 Tab：总览 / Surge / 设备 / 告警。
-/// AI 板块暂时去掉（2026-12-27 用户要求）：case 与
-/// AIControlView/AIClient 代码保留，allCases 不含 .ai
-/// 即药丸与 TabView 都不出现，恢复时加回 allCases 即可。
-/// 设置不再占 Tab，入口在总览右上角。
+/// 家庭网络中控 Tab（2026-12-27 用户定）：底栏只要
+/// Surge / R2S / Tailscale / MCP 四项，每项内容放对应页——
+/// Surge 控制、R2S 设备详情、Tailscale 设备、MCP 全部命令。
+/// 总览/设备列表/告警/AI 不再占底栏；设置各 Tab 工具栏齿轮可达。
 enum PulseTab: String, CaseIterable, Identifiable {
-    case overview = "总览"
     case surge = "Surge"
-    case ai = "AI"
-    case devices = "设备"
-    case alerts = "告警"
-    static var allCases: [PulseTab] { [.overview, .surge, .devices, .alerts] }
+    case r2s = "R2S"
+    case tailscale = "Tailscale"
+    case mcp = "MCP"
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .overview: return "gauge.with.dots.needle.67percent"
         case .surge: return "bolt.shield"
-        case .ai: return "sparkles"
-        case .devices: return "server.rack"
-        case .alerts: return "bell.badge"
+        case .r2s: return "server.rack"
+        case .tailscale: return "point.3.connected.trianglepath.dotted"
+        case .mcp: return "terminal"
         }
     }
     /// 单一主色（去多色环境光）。
     var ambientColor: Color { NexusPalette.accent }
     var selectedIcon: String {
         switch self {
-        case .overview: return "gauge.with.dots.needle.67percent"
         case .surge: return "bolt.shield.fill"
-        case .ai: return "sparkles"
-        case .devices: return "server.rack"
-        case .alerts: return "bell.badge.fill"
+        case .r2s: return "server.rack.fill"
+        case .tailscale: return "point.3.connected.trianglepath.dotted"
+        case .mcp: return "terminal.fill"
         }
     }
 }

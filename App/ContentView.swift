@@ -20,208 +20,51 @@ enum PulseAppearance: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var scheme: ColorScheme? { self == .light ? .light : self == .dark ? .dark : nil }
 }
-enum ServerViewMode: String, CaseIterable, Identifiable {
-    case card = "卡片", grid = "网格", table = "表格"
-    var id: String { rawValue }
-    var icon: String { self == .card ? "rectangle.stack" : self == .grid ? "square.grid.2x2" : "tablecells" }
-}
-
-func expiryText(_ s: ServerNode) -> String? {
-    guard let days = s.daysToExpiry else { return nil }
-    if days < 0 { return "已过期 \(abs(days)) 天" }
-    if days == 0 { return "今天到期" }
-    return "\(days) 天后到期"
-}
-
-// MARK: - 指标首页派生数据（一次算完，body 内不再反复过滤/排序/扫历史）
-
-struct NetworkPoint: Identifiable {
-    let date: Date
-    let inRate: Double
-    let outRate: Double
-    var id: Date { date }
-}
-
-struct HomeModel {
-    var list: [ServerNode] = []
-    var groups: [ServerGroup] = []
-    var groupNames: [String] = []
-    var onlineCount = 0
-    var knownCount = 0
-    var avgCPU: Double?
-    var avgMemory: Double?
-    var avgDisk: Double?
-    var avgLatency: Double?
-    var alertCount = 0
-    var expiringCount = 0
-    var networkPoints: [NetworkPoint] = []
-
-    // 共享快照缓存：overview（空查询/全部分组）与 serverList（搜索/
-    // 分组筛选）各一份、按 key 并存，一轮刷新里两 Tab 先后求值互不
-    // 驱逐；同 key 且 store.dataVersion 没变就直接返回上次结果，
-    // 不再重复过滤/排序/扫历史算告警数与网络曲线。
-    // networkPoints 是近 1 小时时间窗、expiringCount 随日期变，
-    // 数据没变时最多复用 60 秒，过期重算。
-    private struct CacheKey: Hashable {
-        let storeID: ObjectIdentifier
-        let query: String
-        let groupFilter: String
-        let sort: String
-    }
-    private struct CacheEntry {
-        let version: Int
-        let computedAt: Date
-        let model: HomeModel
-    }
-    @MainActor private static var cache: [CacheKey: CacheEntry] = [:]
-
-    @MainActor
-    static func make(store: ServerStore, query: String, groupFilter: String,
-                     sort: ServerSort) -> HomeModel {
-        let now = Date()
-        let key = CacheKey(storeID: ObjectIdentifier(store), query: query,
-                           groupFilter: groupFilter, sort: sort.rawValue)
-        if let entry = cache[key], entry.version == store.dataVersion,
-           now.timeIntervalSince(entry.computedAt) < 60 {
-            return entry.model
-        }
-        var model = HomeModel()
-        let siteServers = store.siteServers
-        model.groupNames = ServerGrouping.groups(siteServers).map(\.name)
-
-        let filtered = siteServers.filter { server in
-            let group = server.group.trimmingCharacters(in: .whitespaces).isEmpty
-                ? "默认" : server.group
-            guard groupFilter == "全部" || group == groupFilter else { return false }
-            if query.isEmpty { return true }
-            if ServerSearch.matches(server, query: query) { return true }
-            let m = store.metrics[server.id]
-            return m?.os.localizedCaseInsensitiveContains(query) == true
-                || m?.cpuModel.localizedCaseInsensitiveContains(query) == true
-        }
-        model.list = sort.sorted(filtered, metrics: store.metrics)
-        model.groups = ServerGrouping.groups(model.list)
-
-        let online = siteServers.compactMap { store.metrics[$0.id] }.filter(\.online)
-        model.onlineCount = online.count
-        model.knownCount = siteServers.filter { store.metrics[$0.id] != nil }.count
-        func avg(_ key: KeyPath<Metrics, Double?>) -> Double? {
-            let values = online.compactMap { $0[keyPath: key] }
-            return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
-        }
-        model.avgCPU = avg(\.cpu)
-        model.avgMemory = avg(\.memory)
-        model.avgDisk = avg(\.disk)
-        model.avgLatency = avg(\.latencyMs)
-        // 告警数与告警页同口径（离线/阈值/流量，含本账期用量），只算本站。
-        model.alertCount = siteServers.filter { server in
-            guard let metrics = store.metrics[server.id] else { return false }
-            // 没设流量配额就不扫历史算用量，设备列表渲染不背这个成本。
-            let usageGB: Double? = server.trafficQuotaGB > 0
-                ? TrafficQuota.cycleUsage(
-                    currentTotal: metrics.trafficTotal,
-                    history: store.history[server.id] ?? [],
-                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
-                : nil
-            return !AlertEngine.messages(server: server, metrics: metrics,
-                                         trafficUsageGB: usageGB).isEmpty
-        }.count
-        model.expiringCount = siteServers.filter {
-            guard let days = $0.daysToExpiry else { return false }
-            return days >= 0 && days <= $0.expiryRemindDays
-        }.count
-        model.networkPoints = networkPoints(store: store, servers: siteServers)
-        // 搜索词防抖后逐个都会产生新 key，缓存封顶防无限涨：满 8 份
-        // 且是新 key 就整表清掉，overview/serverList 随即重算回填。
-        if cache.count >= 8, cache[key] == nil { cache.removeAll() }
-        cache[key] = CacheEntry(version: store.dataVersion, computedAt: now,
-                                model: model)
-        return model
-    }
-
-    /// 全站近 1 小时网络曲线：每台同一分钟先取平均再跨台求和（直接相加会按
-    /// 刷新频率放大）；只从历史尾部往前扫到 1 小时前为止，不扫 30 天全量；
-    /// 最后抽稀到至多 60 个点，Chart 绘制成本恒定。
-    @MainActor
-    private static func networkPoints(store: ServerStore, servers: [ServerNode]) -> [NetworkPoint] {
-        let cutoff = Date().addingTimeInterval(-3600)
-        var perMinute: [Date: [UUID: (inSum: Double, outSum: Double, count: Double)]] = [:]
-        for server in servers {
-            for point in (store.history[server.id] ?? []).reversed() {
-                if point.date < cutoff { break }
-                let minute = Date(timeIntervalSince1970:
-                    (point.date.timeIntervalSince1970 / 60).rounded(.down) * 60)
-                var bucket = perMinute[minute]?[server.id] ?? (0, 0, 0)
-                bucket.inSum += point.netIn
-                bucket.outSum += point.netOut
-                bucket.count += 1
-                perMinute[minute, default: [:]][server.id] = bucket
-            }
-        }
-        let sorted = perMinute.map { minute, byServer in
-            NetworkPoint(
-                date: minute,
-                inRate: byServer.values.reduce(0) { $0 + $1.inSum / max($1.count, 1) },
-                outRate: byServer.values.reduce(0) { $0 + $1.outSum / max($1.count, 1) })
-        }.sorted { $0.date < $1.date }
-        guard sorted.count > 60 else { return sorted }
-        let step = Double(sorted.count - 1) / 59.0
-        return (0..<60).map { sorted[Int((Double($0) * step).rounded())] }
-    }
-}
-
-/// 设置入口（齿轮）：各 Tab 工具栏共用，设置全 Tab 可达。
-/// 入口名「设置」= SettingsView 的 navigationTitle。
-/// 目的地靠环境里的 ServerStore，各 Tab 都已注入。
+/// 设置入口：底栏只有 Surge/R2S/Tailscale/MCP 四项，
+/// 设置不藏——四个 Tab 左上角都有带文字的「设置」按钮，
+/// 点进去是 SettingsView（站点/外观/刷新与后台/备份与恢复/
+/// 历史与通知权限/通知渠道/小组件/连接与 Agent 安装）。
+/// Surge、Tailscale 自己的连接设置在右上角，用文字区分。
 struct SettingsGearLink: View {
     var body: some View {
         NavigationLink { SettingsView() } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: PulseLayout.iconButtonSize,
-                       height: PulseLayout.iconButtonSize)
-                .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("设置").font(.subheadline.weight(.semibold))
+            }
+            .frame(minHeight: PulseLayout.iconButtonSize)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("设置")
     }
 }
 
-// MARK: - 根视图：家庭网络中控，底部药丸 总览 / Surge / AI / 设备 / 告警；设置各 Tab 工具栏齿轮可达
+// MARK: - 根视图：底栏 Surge / R2S / Tailscale / MCP；设置各 Tab 工具栏齿轮可达
 
 struct ContentView: View {
     @EnvironmentObject var store: ServerStore
-    @State private var editing: ServerNode?
-    @State private var adding = false
-    @State private var query = ""
-    @State private var debouncedQuery = ""
-    @State private var deleting: ServerNode?
-    @State private var groupFilter = "全部"
-    @State private var visibleLimit = 30
-    @AppStorage("serverSort") private var sortRaw = ServerSort.name.rawValue
-    @AppStorage("serverViewMode") private var viewModeRaw = ServerViewMode.card.rawValue
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
-    @State private var tab: PulseTab = .overview
+    @State private var tab: PulseTab = .surge
     @AppStorage("nexusStyleV2") private var nexusStyleApplied = false
     @State private var keyboardVisible = false
-    /// Surge 中控状态（另一块新建 SurgeMCPStore / SurgeControlView / AIControlView）：
-    /// 同一份注入 Surge 页、AI 页，总览顶部也读它的 status。
+    /// Surge 中控状态：同一份注入 Surge 页与 MCP 页，Tab 切换回来状态不丢。
     @StateObject private var surgeStore = SurgeMCPStore()
-
-    var viewMode: ServerViewMode { ServerViewMode(rawValue: viewModeRaw) ?? .card }
-    var sort: ServerSort { ServerSort(rawValue: sortRaw) ?? .name }
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { overview }
-                .environmentObject(surgeStore)
-                .tag(PulseTab.overview)
             NavigationStack { SurgeControlView(store: surgeStore) }
                 .environmentObject(store)
                 .environmentObject(surgeStore)
                 .tag(PulseTab.surge)
-            NavigationStack { serverList }.tag(PulseTab.devices)
-            NavigationStack { AlertsView() }.tag(PulseTab.alerts)
+            NavigationStack { r2sPage }
+                .tag(PulseTab.r2s)
+            NavigationStack { TailscaleView() }
+                .tag(PulseTab.tailscale)
+            NavigationStack { MCPCommandsView() }
+                .environmentObject(surgeStore)
+                .tag(PulseTab.mcp)
         }
         // 环境光注入：所有卡片点阵/辉光随当前 Tab 主题色。
         .environment(\.nexusAmbient, tab.ambientColor)
@@ -246,22 +89,6 @@ struct ContentView: View {
             for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
-        .fullScreenCover(isPresented: $adding) {
-            EditView(server: newServer(), isNew: true) {
-                store.servers.append($0)
-                store.scheduleExpiryReminders()
-                store.requestNotificationAuthorization()
-                Task { await store.refresh() }
-            }
-        }
-        .fullScreenCover(item: $editing) { server in
-            EditView(server: server, isNew: false) { value in
-                if let i = store.servers.firstIndex(where: { $0.id == value.id }) {
-                    store.servers[i] = value
-                }
-                store.scheduleExpiryReminders()
-            }
-        }
         .tint((PulseTheme(rawValue: themeRaw) ?? .nexus).color)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
@@ -277,384 +104,51 @@ struct ContentView: View {
         }
     }
 
-    func newServer() -> ServerNode {
-        var server = ServerNode(name: "新设备")
-        server.siteID = store.currentSite?.id
-        return server
-    }
+    // MARK: R2S 页（nanopi-r2s 设备详情，含它自己的告警）
 
-    // MARK: 设备列表（原服务器列表，数据展示不变）
-
-    var serverList: some View {
-        // 派生数据整页只算一次；搜索已防抖、列表分页截断，滑动只画可见行。
-        let model = HomeModel.make(store: store, query: debouncedQuery,
-                                   groupFilter: groupFilter, sort: sort)
-        return ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                sitePicker
-                    .padding(.horizontal, PulseLayout.cardPadding)
-                    .padding(.vertical, 4)
-                    .plainCard()
-                if !model.groupNames.isEmpty { groupChips(model) }
-                serverSection(model)
-                if model.list.count > visibleLimit {
-                    Button("显示更多（已显示 \(visibleLimit) / \(model.list.count) 台）") {
-                        visibleLimit += 30
-                    }
-                    .buttonStyle(PulseSecondaryButtonStyle())
-                }
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
+    /// R2S 设备：按预填地址/名称认，改过名也认地址。
+    private var r2sServer: ServerNode? {
+        store.servers.first {
+            $0.host.contains("192.168.5.10") || $0.url.contains("192.168.5.10")
+                || $0.name.lowercased().contains("r2s")
         }
-        .pulsePage()
-        .navigationTitle("设备")
-        .searchable(text: $query, prompt: "搜索设备")
-        .task(id: query) {
-            // 搜索防抖 250ms：逐字输入不再逐字全表过滤排序。
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            if !Task.isCancelled { debouncedQuery = query }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
-                    Task { await store.refresh() }
-                }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Picker("视图", selection: $viewModeRaw) {
-                        ForEach(ServerViewMode.allCases) {
-                            Label($0.rawValue, systemImage: $0.icon).tag($0.rawValue)
-                        }
-                    }
-                    Picker("排序", selection: $sortRaw) {
-                        ForEach(ServerSort.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                    }
-                } label: {
-                    Image(systemName: viewMode.icon)
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: PulseLayout.iconButtonSize,
-                               height: PulseLayout.iconButtonSize)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("视图与排序")
-                PulseIconButton(systemImage: "plus", label: "添加设备") { adding = true }
-                SettingsGearLink()
-            }
-        }
-        .confirmationDialog("删除这台设备？", isPresented: Binding(
-            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
-        ), titleVisibility: .visible) {
-            Button("删除 \(deleting?.name ?? "")", role: .destructive) {
-                if let deleting { store.deleteServer(deleting) }
-                deleting = nil
-            }
-            Button("取消", role: .cancel) { deleting = nil }
-        } message: {
-            Text("历史曲线会一起删掉，不能恢复。")
-        }
-        .refreshable { await store.refresh() }
-        .onChange(of: debouncedQuery) { _ in visibleLimit = 30 }
-        .onChange(of: groupFilter) { _ in visibleLimit = 30 }
-        .onChange(of: sortRaw) { _ in visibleLimit = 30 }
-        .onChange(of: viewModeRaw) { _ in visibleLimit = 30 }
-        .onChange(of: store.currentSiteID) { _ in visibleLimit = 30; groupFilter = "全部" }
-        .onChange(of: model.groupNames) { names in
-            // 分组被改名/删除后筛选还停在旧分组，列表会空着且芯片也选不回来。
-            if groupFilter != "全部" && !names.contains(groupFilter) { groupFilter = "全部" }
-        }
-    }
-
-    // MARK: 总览（只汇总状态）
-
-    /// Tailscale 入口副标题：有 Agent 上报就显示在线数，没有就说明能看什么。
-    var tailscaleSubtitle: String {
-        for server in store.siteServers + store.servers {
-            if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
-                return "\(status.onlineCount)/\(status.totalCount) 台在线 · 直连与 DERP 状态"
-            }
-        }
-        return "设备在线、直连与 DERP 状态"
-    }
-
-    var overview: some View {
-        let model = HomeModel.make(store: store, query: "",
-                                   groupFilter: "全部", sort: sort)
-        return ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                // 一级入口行（入口名 = 目的地页标题）：Tailscale / MCP 服务器。流量不在总览单独列。
-                VStack(spacing: 0) {
-                    NavigationLink { TailscaleView() } label: {
-                        MenuRow(title: "Tailscale",
-                                subtitle: tailscaleSubtitle,
-                                systemImage: "point.3.connected.trianglepath.dotted",
-                                tint: NexusPalette.indigo)
-                    }
-                    .buttonStyle(.plain)
-                    Divider()
-                    NavigationLink { MCPCommandsView() } label: {
-                        MenuRow(title: "MCP 服务器",
-                                subtitle: "全部 \(MCPCommandCatalog.all.count) 个命令，点选执行",
-                                systemImage: "terminal", tint: NexusPalette.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .plainCard()
-                summary(model)
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("总览")
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
-                    Task { await store.refresh() }
-                }
-            }
-            // 设置入口固定在右上角齿轮（各 Tab 同位置/同入口）。
-            ToolbarItem(placement: .topBarTrailing) {
-                SettingsGearLink()
-            }
-        }
-        .refreshable { await store.refresh() }
     }
 
     @ViewBuilder
-    func serverSection(_ model: HomeModel) -> some View {
-        if store.siteServers.isEmpty {
-            EmptyStateCard(
-                systemImage: "server.rack",
-                title: "本站还没有设备",
-                message: "只用自己的连接：自建 Agent、HTTP 探活、TCP 探活。",
-                actionTitle: "添加设备") { adding = true }
-        } else if model.list.isEmpty {
-            EmptyStateCard(
-                systemImage: "magnifyingglass",
-                title: debouncedQuery.isEmpty ? "「\(groupFilter)」分组里没有设备"
-                    : "没搜到「\(debouncedQuery)」",
-                message: "可按名称、主机、分组、地区、标签、URL、类型搜，多个词用空格分开。",
-                actionTitle: "清除筛选") { query = ""; debouncedQuery = ""; groupFilter = "全部" }
-        } else if viewMode == .grid {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(Array(model.list.prefix(visibleLimit))) { serverRow($0, compact: true) }
-            }
-        } else if viewMode == .table {
-            tableHeader
-            ForEach(Array(model.list.prefix(visibleLimit))) { tableRow($0) }
-        } else if sort == .name && groupFilter == "全部" && model.groups.count > 1 {
-            ForEach(displayedGroups(model)) { group in
-                SectionHeader(title: group.name, trailing: "\(group.servers.count) 台")
-                ForEach(group.servers) { serverRow($0) }
-            }
+    private var r2sPage: some View {
+        if let r2sServer {
+            DetailView(server: r2sServer)
         } else {
-            ForEach(Array(model.list.prefix(visibleLimit))) { serverRow($0) }
-        }
-    }
-
-    /// 分组模式下同样分页：按组顺序截断到 visibleLimit 台。
-    func displayedGroups(_ model: HomeModel) -> [ServerGroup] {
-        var remaining = visibleLimit
-        var result: [ServerGroup] = []
-        for group in model.groups where remaining > 0 {
-            let shown = Array(group.servers.prefix(remaining))
-            remaining -= shown.count
-            result.append(ServerGroup(name: group.name, servers: shown))
-        }
-        return result
-    }
-
-    func groupChips(_ model: HomeModel) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(["全部"] + model.groupNames, id: \.self) { name in
-                    PulseChip(title: name, selected: groupFilter == name) {
-                        groupFilter = name
+            ScrollView {
+                EmptyStateCard(
+                    systemImage: "server.rack",
+                    title: "还没有 nanopi-r2s",
+                    message: "点下面直接加好（地址已预填，不用填），"
+                        + "Agent 在局域网/tailnet 内免 Key。",
+                    actionTitle: "添加 nanopi-r2s") {
+                        addR2S()
                     }
-                }
+                    .padding(.horizontal, PulseLayout.page)
+                    .padding(.vertical, PulseLayout.cardSpacing)
             }
-            .padding(.horizontal, 2)
-        }
-    }
-
-    var tableHeader: some View {
-        HStack(spacing: 8) {
-            Text("设备").frame(maxWidth: .infinity, alignment: .leading)
-            Text("CPU").frame(width: 48)
-            Text("内存").frame(width: 48)
-        }
-        .font(.caption.bold()).foregroundStyle(.secondary)
-        .padding(.horizontal, PulseLayout.cardPadding)
-    }
-
-    func tableRow(_ server: ServerNode) -> some View {
-        let metrics = store.metrics[server.id]
-        return NavigationLink { DetailView(server: server) } label: {
-            HStack(spacing: 8) {
-                Circle().fill(metrics == nil ? Color.gray
-                              : metrics?.online == true ? Color.green : Color.red)
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(server.name).bold().lineLimit(1)
-                    Text([server.region, server.group].filter { !$0.isEmpty }
-                        .joined(separator: " · "))
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text(pct(metrics?.cpu)).frame(width: 48).monospacedDigit()
-                Text(pct(metrics?.memory)).frame(width: 48).monospacedDigit()
-            }
-            .font(.caption)
-            .frame(minHeight: PulseLayout.menuRowHeight)
-            .padding(.horizontal, PulseLayout.cardPadding)
-            .plainCard()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .contextMenu { serverMenu(server) }
-    }
-
-    func serverRow(_ server: ServerNode, compact: Bool = false) -> some View {
-        NavigationLink { DetailView(server: server) } label: {
-            ServerCard(server: server, metrics: store.metrics[server.id], compact: compact)
-                .equatable()
-        }
-        .buttonStyle(.plain)
-        .contextMenu { serverMenu(server) }
-    }
-
-    @ViewBuilder
-    func serverMenu(_ server: ServerNode) -> some View {
-        Button("编辑设备") { editing = server }
-        Button("复制设备") { store.duplicateServer(server) }
-        Button("删除设备", role: .destructive) { deleting = server }
-    }
-
-    /// 总览汇总：所有设备 + 站点切换 + 三环 + 状态统计（不含流量）。
-    func summary(_ model: HomeModel) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("所有设备").font(.title3.bold())
-                    Text(store.refreshing ? "刷新中…"
-                         : "\(model.onlineCount)/\(store.siteServers.count) 在线 · 每 \(Int(max(store.intervalSec, 3))) 秒刷新"
-                           + (store.lastRefreshAt.map {
-                               " · \($0.formatted(date: .omitted, time: .standard))"
-                           } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                StatusPill(online: model.onlineCount > 0).equatable()
-            }
-            sitePicker
-            HStack(spacing: 8) {
-                RingGauge(title: "CPU", value: model.avgCPU, size: 84).equatable()
-                RingGauge(title: "Memory", value: model.avgMemory, size: 84).equatable()
-                RingGauge(title: "Disk", value: model.avgDisk, size: 84).equatable()
-            }
-            Divider()
-            HStack(spacing: 8) {
-                StatTile(title: "离线",
-                         value: model.knownCount == 0 ? "—"
-                            : "\(model.knownCount - model.onlineCount) 台").equatable()
-                StatTile(title: "分组", value: "\(model.groupNames.count) 组").equatable()
-                StatTile(title: "告警", value: "\(model.alertCount) 台").equatable()
+            .pulsePage()
+            .navigationTitle("R2S")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
             }
         }
-        .padding(PulseLayout.cardPadding)
-        .plainCard()
     }
 
-    var sitePicker: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "building.2").foregroundStyle(.secondary)
-            Picker("站点", selection: Binding(
-                get: { store.currentSiteID ?? store.sites.first?.id ?? UUID() },
-                set: { store.currentSiteID = $0; store.publishSnapshot() }
-            )) {
-                ForEach(store.sites) { site in Text(site.name).tag(site.id) }
-            }
-            .pickerStyle(.menu)
-            Spacer()
-            Text("\(store.sites.count) 个站点").font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(minHeight: PulseLayout.iconButtonSize)
-    }
-
-}
-
-// MARK: - 每台服务器卡（平涂、Equatable，值没变滑动时不重绘）
-
-struct ServerCard: View, Equatable {
-    let server: ServerNode
-    let metrics: Metrics?
-    var compact = false
-
-    var subtitle: String {
-        // URL 可能夹带 ?token=…，卡片副标题只显示剥掉凭据后的地址。
-        let address = server.host.isEmpty
-            ? ConfigBackup.stripURLCredentials(server.url) : server.host
-        return [server.region, address, metrics?.os ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(NexusPalette.accent)
-                    .frame(width: 36, height: 36)
-                    .background(NexusPalette.accent.opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(server.name).font(.headline).lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                StatusPill(online: metrics?.online == true).equatable()
-            }
-            if let metrics, !metrics.online, !metrics.message.isEmpty {
-                Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.red).lineLimit(2)
-            }
-            HStack(spacing: compact ? 4 : 8) {
-                // 网格半宽卡内宽约 130pt，三环必须小一号才不溢出裁切。
-                RingGauge(title: "CPU", value: metrics?.cpu, size: compact ? 40 : 68).equatable()
-                RingGauge(title: "Memory", value: metrics?.memory, size: compact ? 40 : 68)
-                    .equatable()
-                RingGauge(title: "Disk", value: metrics?.disk, size: compact ? 40 : 68).equatable()
-            }
-            Divider()
-            HStack(spacing: 12) {
-                Spacer()
-                if let latency = metrics?.latencyMs {
-                    Text("\(Int(latency)) ms")
-                }
-                if !compact {
-                    Text("负载 \(metrics?.load1.map { String(format: "%.2f", $0) } ?? "—")")
-                }
-            }
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
-            if !compact {
-                HStack(spacing: 12) {
-                    Spacer()
-                    if let price = server.priceText { Label(price, systemImage: "creditcard") }
-                    Text("运行 \(formatUptime(metrics?.uptime))")
-                }
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
-            }
-        }
-        .padding(PulseLayout.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
-        .contentShape(Rectangle())
+    private func addR2S() {
+        var r2s = ServerNode(name: "nanopi-r2s")
+        r2s.siteID = store.currentSite?.id
+        r2s.host = "192.168.5.10"
+        r2s.kind = .customJSON
+        r2s.url = "http://192.168.5.10:9100/metrics"
+        r2s.group = "家庭网络"
+        store.servers.insert(r2s, at: 0)
+        store.requestNotificationAuthorization()
+        Task { await store.refresh() }
     }
 }
 
@@ -731,11 +225,13 @@ struct DetailView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
+            .padding(.bottom, 72)
         }
         .pulsePage()
         .navigationTitle(live.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
             ToolbarItem(placement: .topBarTrailing) {
                 PulseIconButton(systemImage: "pencil", label: "编辑设备") { editing = true }
             }
@@ -807,6 +303,16 @@ struct DetailView: View {
                 Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red).lineLimit(2)
             }
+            if let metrics {
+                let issues = AlertEngine.issues(server: live, metrics: metrics)
+                    .filter { $0.key != "traffic" }
+                if !issues.isEmpty {
+                    Label(issues.map(\.message).joined(separator: " · "),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.bold()).foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
+            }
             HStack(spacing: 8) {
                 RingGauge(title: "CPU", value: metrics?.cpu, size: 84).equatable()
                 RingGauge(title: "Memory", value: metrics?.memory, size: 84).equatable()
@@ -841,10 +347,6 @@ struct DetailView: View {
             Divider().padding(.leading, 44)
             Button { editing = true } label: {
                 MenuRow(title: "编辑设备", systemImage: "pencil", tint: .blue)
-            }.buttonStyle(.plain)
-            Divider().padding(.leading, 44)
-            Button { store.duplicateServer(live) } label: {
-                MenuRow(title: "复制设备", systemImage: "doc.on.doc", tint: .indigo)
             }.buttonStyle(.plain)
             Divider().padding(.leading, 44)
             Button(role: .destructive) { confirmingDelete = true } label: {
@@ -1084,197 +586,6 @@ struct EditView: View {
     }
 }
 
-// MARK: - 告警
-
-struct AlertsView: View {
-    @EnvironmentObject var store: ServerStore
-
-    // 当前问题 / 到期列表整页只算一次；拆成带明确类型的计算属性，
-    // 避免 body 表达式过大导致编译器 type-check 超时。
-    private var issues: [AlertIssueItem] {
-        var result: [AlertIssueItem] = []
-        for server in store.servers {
-            guard let metrics = store.metrics[server.id] else { continue }
-            let usageGB: Double? = server.trafficQuotaGB > 0
-                ? TrafficQuota.cycleUsage(
-                    currentTotal: metrics.trafficTotal,
-                    history: store.history[server.id] ?? [],
-                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
-                : nil
-            let messages: [String] = AlertEngine.messages(
-                server: server, metrics: metrics, trafficUsageGB: usageGB)
-            if !messages.isEmpty {
-                result.append(AlertIssueItem(server: server, messages: messages))
-            }
-        }
-        return result
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: PulseLayout.cardSpacing) {
-                issuesSection(items: issues)
-                thresholdSection
-                notifySection
-                footnote
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-        }
-        .pulsePage()
-        .navigationTitle("告警")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                SettingsGearLink()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func issuesSection(items: [AlertIssueItem]) -> some View {
-        SectionHeader(title: "当前问题",
-                      trailing: items.isEmpty ? nil : "\(items.count) 台")
-        if store.servers.isEmpty {
-            EmptyStateCard(systemImage: "server.rack", title: "还没有设备",
-                           message: "先去「设备」页添加设备。")
-        } else if items.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("一切正常").font(.headline)
-                Spacer()
-            }
-            .padding(PulseLayout.cardPadding)
-            .plainCard()
-        } else {
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 { Divider().padding(.leading, 48) }
-                    NavigationLink { DetailView(server: item.server) } label: { AlertIssueRow(item: item) }.buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, PulseLayout.cardPadding)
-            .plainCard()
-        }
-    }
-
-    @ViewBuilder
-    private var thresholdSection: some View {
-        SectionHeader(title: "阈值告警")
-        VStack(spacing: 0) {
-            ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
-                if index > 0 { Divider().padding(.leading, 48) }
-                NavigationLink { DetailView(server: server) } label: {
-                    AlertThresholdRow(server: server,
-                                      online: store.metrics[server.id]?.online)
-                }.buttonStyle(.plain)
-            }
-            if store.servers.isEmpty {
-                Text("还没有服务器").foregroundStyle(.secondary)
-                    .frame(minHeight: PulseLayout.menuRowHeight)
-            }
-        }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .plainCard()
-    }
-
-    /// 通知渠道入口：离线/阈值告警同步转发 Webhook / Telegram / Bark
-    /// （配置页 NotifyChannelsView 在 OpsView.swift，设置里也有同一入口）。
-    @ViewBuilder
-    private var notifySection: some View {
-        SectionHeader(title: "通知渠道")
-        VStack(spacing: 0) {
-            NavigationLink { NotifyChannelsView() } label: {
-                MenuRow(title: "通知渠道",
-                        subtitle: "告警转发 Webhook / Telegram / Bark",
-                        systemImage: "paperplane", tint: .red)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .plainCard()
-    }
-
-    private var footnote: some View {
-        Text("防抖：连续命中 \(store.alertConfirmCount) 次才发告警通知，恢复也要连续 \(store.alertConfirmCount) 次，避免抖动刷屏。在右上角「设置 → 刷新与后台」里可改次数。")
-            .font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct AlertIssueItem: Identifiable {
-    let server: ServerNode
-    let messages: [String]
-    var id: UUID { server.id }
-}
-
-private struct AlertIssueRow: View {
-    let item: AlertIssueItem
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-                .frame(width: 36, height: 36)
-                .background(Color.red.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.server.name).lineLimit(1)
-                Text(item.messages.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .frame(minHeight: PulseLayout.menuRowHeight)
-    }
-}
-
-
-private struct AlertThresholdRow: View {
-    let server: ServerNode
-    let online: Bool?
-
-    private var iconName: String {
-        guard let online else { return "questionmark.circle" }
-        return online ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-    }
-
-    private var iconColor: Color {
-        guard let online else { return .secondary }
-        return online ? .green : .red
-    }
-
-    private var thresholdText: String {
-        var parts: [String] = ["CPU>\(Int(server.cpuAlert))%",
-                               "内存>\(Int(server.memAlert))%",
-                               "磁盘>\(Int(server.diskAlert))%"]
-        if server.swapAlert > 0 { parts.append("Swap>\(Int(server.swapAlert))%") }
-        if server.loadAlert > 0 {
-            parts.append("负载>\(String(format: "%.1f", server.loadAlert))")
-        }
-        if server.latencyAlertMs > 0 { parts.append("延迟>\(server.latencyAlertMs)ms") }
-        return parts.joined(separator: " ")
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: iconName)
-                .foregroundStyle(iconColor)
-                .frame(width: 36, height: 36)
-                .background(Color.primary.opacity(0.05),
-                            in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.name).lineLimit(1)
-                Text(thresholdText)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Text(server.alertsEnabled ? "开" : "关")
-                .foregroundStyle(.secondary)
-        }
-        .frame(minHeight: PulseLayout.menuRowHeight)
-    }
-}
-
 // MARK: - 设置（一级目录 → 子页，入口名 = 子页标题，不再一页混排所有设置）
 
 struct SettingsView: View {
@@ -1338,7 +649,7 @@ struct SettingsView: View {
                     NavigationLink { WidgetSettingsView() } label: {
                         MenuRow(title: "小组件",
                                 subtitle: store.widgetServerIDs.isEmpty
-                                    ? "显示当前站点总览"
+                                    ? "显示全部设备"
                                     : "已选 \(store.widgetServerIDs.count)/8 台",
                                 systemImage: "rectangle.on.rectangle", tint: .pink)
                     }
@@ -1640,7 +951,7 @@ struct WidgetSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Text("长按桌面添加 Nexus 小组件。不选服务器时显示当前站点总览；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
+                Text("长按桌面添加 Nexus 小组件。不选服务器时显示全部设备；选了就只显示选中的（已选 \(store.widgetServerIDs.count)/8 台，可跨站点）。自签时 App 与小组件都要带 App Group（group.com.example.pulse）。")
                     .font(.footnote)
             }
             Section("显示的服务器") {
@@ -1668,7 +979,7 @@ struct WidgetSettingsView: View {
                     .onTapGesture { store.toggleWidgetServer(server) }
                 }
                 if !store.widgetServerIDs.isEmpty {
-                    Button("清除选择（回到总览）") {
+                    Button("清除选择（显示全部）") {
                         store.widgetServerIDs = []
                         store.publishSnapshot()
                     }

@@ -498,6 +498,10 @@ final class PulseTests: XCTestCase {
         XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "http://localhost:11434/v1")!))
         XCTAssertFalse(AIClient.isEndpointAllowed(URL(string: "ftp://example.com")!))
     }
+    func testBottomTabsAreSurgeR2STailscaleMCP() {
+        XCTAssertEqual(PulseTab.allCases.map(\.rawValue),
+                       ["Surge", "R2S", "Tailscale", "MCP"])
+    }
     func testCSVFormulaEscape() {
         XCTAssertEqual(HistoryCSV.escape("=cmd"), "'=cmd")
         XCTAssertEqual(HistoryCSV.escape("a,b"), "\"a,b\"")

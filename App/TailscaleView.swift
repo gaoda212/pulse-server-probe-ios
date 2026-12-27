@@ -249,19 +249,24 @@ struct TailscaleView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
+            .padding(.bottom, 72)
         }
         .pulsePage()
         .navigationTitle("Tailscale")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
                         Task { await refreshAll() }
                     }
-                    PulseIconButton(systemImage: "gearshape", label: "Tailscale API 设置") {
-                        showingSettings = true
+                    Button { showingSettings = true } label: {
+                        Text("API 设置").font(.subheadline.weight(.semibold))
+                            .frame(minHeight: PulseLayout.iconButtonSize)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Tailscale API 设置")
                 }
             }
         }

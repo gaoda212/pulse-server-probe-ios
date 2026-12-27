@@ -77,7 +77,6 @@ struct SurgeControlView: View {
                     allTestButton
                     modeCard
                     toolsRow
-                    mcpEntry
                     groupsSection
                     requestsSection
                 } else {
@@ -92,8 +91,7 @@ struct SurgeControlView: View {
         .pulsePage()
         .navigationTitle("Surge")
         .toolbar {
-            // 左边：刷新 + App「设置」齿轮；右边齿轮是「Surge 连接设置」，
-            // 两齿轮靠位置与无障碍标签区分。
+            // 左边：刷新 + 带文字的「设置」；右边是「连接设置」（Surge 自己的），文字区分不靠猜图标。
             ToolbarItemGroup(placement: .topBarLeading) {
                 PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
                     Task { await reloadAll() }
@@ -101,9 +99,12 @@ struct SurgeControlView: View {
                 SettingsGearLink()
             }
             ToolbarItem(placement: .topBarTrailing) {
-                PulseIconButton(systemImage: "gearshape", label: "Surge 连接设置") {
-                    editingConfig = true
+                Button { editingConfig = true } label: {
+                    Text("连接设置").font(.subheadline.weight(.semibold))
+                        .frame(minHeight: PulseLayout.iconButtonSize)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Surge 连接设置")
             }
         }
         .refreshable { await reloadAll() }
@@ -418,18 +419,6 @@ struct SurgeControlView: View {
             .buttonStyle(PulseSecondaryButtonStyle())
             .disabled(store.isLoading || testingAll)
         }
-    }
-
-    /// MCP 服务器单独页面入口：全部命令列出来点选执行。
-    private var mcpEntry: some View {
-        NavigationLink { MCPCommandsView() } label: {
-            MenuRow(title: "MCP 服务器",
-                    subtitle: "全部 \(MCPCommandCatalog.all.count) 个命令 · 状态/策略/请求/测试/系统",
-                    systemImage: "terminal", tint: NexusPalette.accent)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .plainCard()
     }
 
     // MARK: 策略组
