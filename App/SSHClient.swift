@@ -32,11 +32,16 @@ enum SSHKeychain {
             SecItemDelete(query as CFDictionary)
             return
         }
-        let attrs: [String: Any] = [kSecValueData as String: data]
+        // AfterFirstUnlock：后台巡检锁屏时也要读通知渠道密钥转发告警，
+        // WhenUnlocked 在锁屏后台读不到，转发会静默失败（同 KeychainHelper）。
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
         if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             SecItemAdd(add as CFDictionary, nil)
         }
     }

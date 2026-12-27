@@ -16,7 +16,8 @@ struct AIControlView: View {
     @EnvironmentObject var store: ServerStore
     @EnvironmentObject var surge: SurgeMCPStore
 
-    @State private var messages: [AIChatMessage] = AIChatHistoryStore.load()
+    @State private var messages: [AIChatMessage] = []
+    @State private var didLoadHistory = false
     @State private var input = ""
     @State private var isParsing = false
     @State private var isExecuting = false
@@ -64,6 +65,12 @@ struct AIControlView: View {
             Text("只删本机保存的聊天记录，不影响任何设备和配置。")
         }
         .task {
+            // 历史只在首次出现时解码一次：@State 初始值表达式每次
+            // 视图重建都会求值，100 条 JSON 不该跟着重绘反复解。
+            if !didLoadHistory {
+                didLoadHistory = true
+                messages = AIChatHistoryStore.load()
+            }
             // 预拉一次 Surge 状态，上下文和切节点定位都要用；
             // 没配置 Surge 就不拉，界面上有提示。
             if surge.isConfigured, surge.groups.isEmpty {
@@ -866,11 +873,8 @@ struct AISettingsView: View {
     private var endpointIsValid: Bool {
         let text = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return true } // 空 = 用默认地址
-        guard let url = URL(string: text),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              url.host != nil else { return false }
-        return true
+        guard let url = URL(string: text) else { return false }
+        return AIClient.isEndpointAllowed(url)
     }
 
     var body: some View {
@@ -908,7 +912,7 @@ struct AISettingsView: View {
                         .frame(minHeight: PulseLayout.iconButtonSize)
                     }
                     if !endpointIsValid {
-                        Label("接口地址不对，要填完整的 http / https 地址",
+                        Label("接口地址不对：公网地址要用 https（防 Key 明文外发），http 只允许本机/局域网/tailnet",
                               systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote).foregroundStyle(.orange)
                     }

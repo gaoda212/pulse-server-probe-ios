@@ -23,14 +23,20 @@ enum OpsNotifier {
         UserDefaults.standard.removeObject(forKey: key)
     }
 
-    static func send(title: String, body: String) {
+    /// 返回实际发出的渠道数（0 = 没填渠道）；只校验地址格式，
+    /// 对端是否收到以渠道为准，不假装已送达。
+    @discardableResult
+    static func send(title: String, body: String) -> Int {
+        var sent = 0
         let text = "\(title)\n\(body)"
         let hook = secret("notifyWebhook")
-        if let url = URL(string: hook), !hook.isEmpty {
+        if let url = URL(string: hook), !hook.isEmpty,
+           url.scheme == "https" || url.scheme == "http", url.host != nil {
             var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["title": title, "body": body, "text": text])
             URLSession.shared.dataTask(with: req).resume()
+            sent += 1
         }
         let token = secret("notifyTgToken"), chat = secret("notifyTgChat")
         if !token.isEmpty, !chat.isEmpty,
@@ -39,6 +45,7 @@ enum OpsNotifier {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["chat_id": chat, "text": text])
             URLSession.shared.dataTask(with: req).resume()
+            sent += 1
         }
         let bark = secret("notifyBark")
         if !bark.isEmpty {
@@ -46,10 +53,13 @@ enum OpsNotifier {
             let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
             let t = title.addingPercentEncoding(withAllowedCharacters: allowed) ?? title
             let b = body.addingPercentEncoding(withAllowedCharacters: allowed) ?? body
-            if let url = URL(string: bark.hasSuffix("/") ? bark + "\(t)/\(b)" : bark + "/\(t)/\(b)") {
+            if let url = URL(string: bark.hasSuffix("/") ? bark + "\(t)/\(b)" : bark + "/\(t)/\(b)"),
+               url.scheme == "https" || url.scheme == "http", url.host != nil {
                 URLSession.shared.dataTask(with: url).resume()
+                sent += 1
             }
         }
+        return sent
     }
 }
 
@@ -61,11 +71,12 @@ struct NotifyChannelsView: View {
     @State private var tgToken = ""
     @State private var tgChat = ""
     @State private var bark = ""
-    @State private var sent = false
+    @State private var sentText = 
     var body: some View {
         Form {
             Section("Webhook") {
-                TextField("https://… 接收 JSON {title,body}", text: $webhook)
+                // Webhook 地址常带密钥参数，用密码框不回显。
+                SecureField("https://… 接收 JSON {title,body}", text: $webhook)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             Section("Telegram") {
@@ -76,9 +87,11 @@ struct NotifyChannelsView: View {
                 SecureField("https://api.day.app/你的Key", text: $bark)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
-            Button(sent ? "已发送测试" : "发送测试通知") {
-                OpsNotifier.send(title: "Nexus 测试", body: "通知渠道已接通")
-                sent = true
+            Button(sentText.isEmpty ? "发送测试通知" : sentText) {
+                saveAll()
+                let count = OpsNotifier.send(title: "Nexus 测试", body: "通知渠道已接通")
+                sentText = count == 0 ? "还没填任何渠道"
+                    : "已发往 \(count) 个渠道，查收确认"
             }
             .frame(minHeight: PulseLayout.iconButtonSize)
             Text("离线/恢复/阈值/到期告警会同步转发到已填渠道。Token/Key 只存本机钥匙串。")
@@ -93,9 +106,15 @@ struct NotifyChannelsView: View {
             tgChat = OpsNotifier.secret("notifyTgChat")
             bark = OpsNotifier.secret("notifyBark")
         }
-        .onChange(of: webhook) { OpsNotifier.setSecret("notifyWebhook", $0) }
-        .onChange(of: tgToken) { OpsNotifier.setSecret("notifyTgToken", $0) }
-        .onChange(of: tgChat) { OpsNotifier.setSecret("notifyTgChat", $0) }
-        .onChange(of: bark) { OpsNotifier.setSecret("notifyBark", $0) }
+        // 不逐字写钥匙串（每次按键一次 SecItemUpdate，且 onAppear
+        // 回填也会触发）；离开页面/发测试时统一保存。
+        .onDisappear { saveAll() }
+    }
+
+    private func saveAll() {
+        OpsNotifier.setSecret("notifyWebhook", webhook)
+        OpsNotifier.setSecret("notifyTgToken", tgToken)
+        OpsNotifier.setSecret("notifyTgChat", tgChat)
+        OpsNotifier.setSecret("notifyBark", bark)
     }
 }

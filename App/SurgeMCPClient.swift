@@ -127,8 +127,9 @@ struct SurgeMCPClient {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
-            let snippet = String(decoding: data.prefix(200), as: UTF8.self)
-            throw SurgeMCPError.badResponse(snippet.isEmpty ? "空响应" : snippet)
+            // 不把响应原文拼进错误文案：配置类响应可能含凭据，
+            // 错误文案会进界面、也可能被 AI 页回显。
+            throw SurgeMCPError.badResponse(data.isEmpty ? "空响应" : "字段对不上")
         }
     }
 
@@ -157,8 +158,7 @@ struct SurgeMCPClient {
         do {
             envelope = try JSONDecoder().decode(RPCEnvelope.self, from: envelopeData)
         } catch {
-            let snippet = String(decoding: envelopeData.prefix(200), as: UTF8.self)
-            throw SurgeMCPError.badResponse(snippet.isEmpty ? "空响应" : snippet)
+            throw SurgeMCPError.badResponse(envelopeData.isEmpty ? "空响应" : "不是 JSON-RPC 信封")
         }
         if let rpcError = envelope.error {
             throw SurgeMCPError.rpcError(rpcError.message ?? "未知错误（code \(rpcError.code ?? 0)）")
@@ -213,6 +213,8 @@ struct SurgeMCPClient {
     @Published var testResults: [String: SurgePolicyTestResult] = [:]
     @Published var lastError: String?
     @Published var isLoading = false
+    /// 最近一次成功刷新时刻：刷新失败时界面据此标注旧状态。
+    @Published var lastUpdatedAt: Date?
     /// 是否已填 Key（没填时 UI 应引导去设置）。
     @Published var isConfigured = false
     @Published var config: SurgeMCPConfig {
@@ -280,12 +282,16 @@ struct SurgeMCPClient {
         isLoading = true
         defer { isLoading = false }
         do {
-            status = try await client.call(SurgeStatus.self, tool: "get_status")
-            groups = try await client.call(SurgePolicyGroupList.self,
-                                           tool: "list_policy_groups").groups
+            // 状态与策略组并行拉，不串行等两轮往返。
+            async let fetchedStatus = client.call(SurgeStatus.self, tool: "get_status")
+            async let fetchedGroups = client.call(SurgePolicyGroupList.self,
+                                                  tool: "list_policy_groups")
+            status = try await fetchedStatus
+            groups = try await fetchedGroups.groups
             lastError = nil
+            lastUpdatedAt = Date()
         } catch {
-            lastError = SurgeMCPStore.friendly(error)
+            if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
         }
     }
 
@@ -314,6 +320,10 @@ struct SurgeMCPClient {
     /// 给一批节点测速，结果进 testResults 并返回。失败返回空数组、错误进 lastError。
     @discardableResult
     func testPolicies(names: [String]) async -> [SurgePolicyTestResult] {
+        // 去重 + 封顶 512，与 AI 解析层同口径，名单不无界膨胀。
+        var seen = Set<String>()
+        let names = names.filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(512).map { $0 }
         guard !names.isEmpty, let client = makeClient() else { return [] }
         isLoading = true
         defer { isLoading = false }
@@ -334,7 +344,8 @@ struct SurgeMCPClient {
             lastError = nil
             return results
         } catch {
-            lastError = SurgeMCPStore.friendly(error)
+            // 用户取消测速不是故障，不弹错误横幅。
+            if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
             return []
         }
     }
@@ -372,8 +383,13 @@ struct SurgeMCPClient {
 
     // MARK: - 内部
 
+    /// 写操作串行化：连点两次切换不并发发两个写请求互相覆盖。
+    private var isWriting = false
+
     private func performWrite(tool: String, arguments: [String: Any]) async -> Bool {
-        guard let client = makeClient() else { return false }
+        guard !isWriting, let client = makeClient() else { return false }
+        isWriting = true
+        defer { isWriting = false }
         isLoading = true
         do {
             _ = try await client.call(tool: tool, arguments: arguments)

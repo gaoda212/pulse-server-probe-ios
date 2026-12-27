@@ -48,6 +48,8 @@ struct SurgeControlView: View {
     @State private var expandedGroups: Set<String> = []
     @State private var testingGroups: Set<String> = []
     @State private var testingAll = false
+    @State private var testAllTask: Task<Void, Never>?
+    @State private var groupVisibleLimit: [String: Int] = [:]
     @State private var testAllDone = 0
     @State private var testAllTotal = 0
     @State private var testAllCurrentGroup = ""
@@ -304,6 +306,9 @@ struct SurgeControlView: View {
         if let version = status.version, !version.isEmpty {
             parts.append("Surge \(version)")
         }
+        if let updated = store.lastUpdatedAt {
+            parts.append("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+        }
         return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
     }
 
@@ -319,17 +324,20 @@ struct SurgeControlView: View {
     }
 
     private var allTestButton: some View {
-        Button { testAllGroups() } label: {
+        Button {
+            if testingAll { testAllTask?.cancel() } else { testAllGroups() }
+        } label: {
             Label(testingAll
                   ? "测速中 \(testAllDone)/\(testAllTotal) 组"
                       + (testAllCurrentGroup.isEmpty
                          ? "" : " · \(testAllCurrentGroup)")
+                      + " · 点按取消"
                   : "全部测速",
                   systemImage: "speedometer")
                 .lineLimit(1)
         }
         .buttonStyle(PulsePrimaryButtonStyle())
-        .disabled(testingAll || store.isLoading || testableGroups.isEmpty)
+        .disabled((store.isLoading && !testingAll) || testableGroups.isEmpty)
         .accessibilityLabel(testingAll
             ? "全部测速进行中，已完成 \(testAllDone) 组，共 \(testAllTotal) 组"
             : "全部测速")
@@ -343,11 +351,12 @@ struct SurgeControlView: View {
         testAllDone = 0
         testAllTotal = groups.count
         testAllCurrentGroup = ""
-        Task {
+        testAllTask = Task {
             // 同一节点常出现在多个组里，本轮测过就不再重复测：
             // 结果已进 store.testResults，各组展开都能看到。
             var tested: Set<String> = []
             for group in groups {
+                if Task.isCancelled { break }
                 testAllCurrentGroup = group.name
                 let names = testableNames(group)
                     .filter { !tested.contains($0) }
@@ -361,6 +370,7 @@ struct SurgeControlView: View {
             }
             testAllCurrentGroup = ""
             testingAll = false
+            testAllTask = nil
         }
     }
 
@@ -476,8 +486,17 @@ struct SurgeControlView: View {
 
             if expanded {
                 Divider()
-                ForEach(group.options) { option in
+                // 大组选项分页渲染：整组几百个选项一次全建会卡展开/滑动。
+                let limit = groupVisibleLimit[group.name] ?? 60
+                ForEach(Array(group.options.prefix(limit))) { option in
                     optionRow(group: group, option: option)
+                }
+                if group.options.count > limit {
+                    Button("显示更多（已显示 \(limit) / \(group.options.count) 个）") {
+                        groupVisibleLimit[group.name] = limit + 60
+                    }
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize)
                 }
                 Button {
                     testGroup(group)
@@ -757,6 +776,21 @@ private struct SurgeMCPConfigEditView: View {
                     Section {
                         Label(issue, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange).font(.footnote)
+                    }
+                } else if trimmedEndpoint.lowercased().hasPrefix("http://") {
+                    Section {
+                        Label("这是明文 http 地址，Key 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange).font(.footnote)
+                    }
+                }
+                if hasSavedKey {
+                    Section {
+                        Button("清除已保存的 Key", role: .destructive) {
+                            save(trimmedEndpoint, "")
+                            dismiss()
+                        }
+                        .frame(minHeight: PulseLayout.iconButtonSize)
                     }
                 }
             }

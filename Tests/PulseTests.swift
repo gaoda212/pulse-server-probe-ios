@@ -471,4 +471,37 @@ final class PulseTests: XCTestCase {
         XCTAssertNotNil(ts?.peers[1].lastSeen)
         XCTAssertNil(TailscaleAPIClient.parseDevices(data: Data("{}".utf8)))
     }
+    func testBackupStripsURLCredentials() throws {
+        var server = ServerNode(name: "nas")
+        server.url = "http://user:pass@192.168.1.10:9100/metrics?token=abc123&x=1"
+        server.token = "secret-token"
+        let json = try ConfigBackup(servers: [server]).jsonString()
+        XCTAssertFalse(json.contains("abc123"))
+        XCTAssertFalse(json.contains("secret-token"))
+        XCTAssertFalse(json.contains("pass"))
+        XCTAssertTrue(json.contains("x=1"))
+        XCTAssertEqual(ConfigBackup.stripURLCredentials("https://example.com/metrics"),
+                       "https://example.com/metrics")
+    }
+    func testParseCapsAndClamps() {
+        let m = MetricsParser.parse(
+            data: Data(#"{"mem_used":150,"mem_total":100,"hostname":"\#(String(repeating: "a", count: 900))"}"#.utf8),
+            kind: .customJSON, host: "")
+        XCTAssertEqual(m.memory, 100)
+        XCTAssertEqual(m.hostname.count, 512)
+    }
+    func testAIEndpointPolicy() {
+        XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "https://api.openai.com/v1")!))
+        XCTAssertFalse(AIClient.isEndpointAllowed(URL(string: "http://api.example.com/v1")!))
+        XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "http://192.168.1.10:11434/v1")!))
+        XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "http://100.64.0.2:11434/v1")!))
+        XCTAssertTrue(AIClient.isEndpointAllowed(URL(string: "http://localhost:11434/v1")!))
+        XCTAssertFalse(AIClient.isEndpointAllowed(URL(string: "ftp://example.com")!))
+    }
+    func testCSVFormulaEscape() {
+        XCTAssertEqual(HistoryCSV.escape("=cmd"), "'=cmd")
+        XCTAssertEqual(HistoryCSV.escape("a,b"), "\"a,b\"")
+        XCTAssertEqual(HistoryCSV.escape("normal"), "normal")
+    }
+
 }

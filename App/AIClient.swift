@@ -244,8 +244,7 @@ struct AIClient {
                              apiKey: String) async throws -> AIAction {
         let endpoint = config.normalizedEndpoint
         guard let url = URL(string: endpoint),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+              AIClient.isEndpointAllowed(url) else {
             throw AIClientError.invalidEndpoint(endpoint)
         }
         var request = URLRequest(url: url)
@@ -283,6 +282,25 @@ struct AIClient {
             throw AIClientError.badResponse("接口没有返回内容")
         }
         return AIClient.action(fromJSONText: content)
+    }
+
+    /// Key 以 Bearer 头发送：公网地址必须 https，明文 http 只允许
+    /// 本机/局域网/tailnet（自建兼容接口），防 Key 在公网明文外发。
+    static func isEndpointAllowed(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if scheme == "https" { return true }
+        guard scheme == "http" else { return false }
+        if host == "localhost" || host.hasSuffix(".local")
+            || host.hasSuffix(".ts.net") { return true }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 {
+            if parts[0] == 10 || parts[0] == 127 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+            if parts[0] == 100 && (64...127).contains(parts[1]) { return true }
+        }
+        return host == "::1" || host.hasPrefix("fd") || host.hasPrefix("fe80")
     }
 
     private static func systemPrompt(context: String) -> String {

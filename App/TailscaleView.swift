@@ -154,6 +154,7 @@ struct TailscaleView: View {
     @State private var showingSettings = false
     /// 配置指纹（tailnet + 是否有 Key）：设置页改完回来据此决定要不要重拉 API。
     @State private var loadedConfigFingerprint = ""
+    @State private var lastAPIAttempt: Date?
 
     private var configFingerprint: String {
         "\(TailscaleAPIConfig.tailnet)|\(TailscaleAPIConfig.isConfigured)"
@@ -317,6 +318,11 @@ struct TailscaleView: View {
         // 非强制（进页面/metrics 变化）且已拉到、配置没变就不重复请求；
         // 强制（手动刷新/改完设置）总是重拉拿新数据。
         if !force && apiStatus != nil && loadedConfigFingerprint == configFingerprint { return }
+        // API 失败后非手动触发不重试：metrics 每轮变化都会走到这里，
+        // 不节流会每 30 秒打一次 api.tailscale.com。
+        if !force, apiStatus == nil, let lastAPIAttempt,
+           Date().timeIntervalSince(lastAPIAttempt) < 300 { return }
+        lastAPIAttempt = Date()
         loadingAPI = true
         defer { loadingAPI = false }
         do {

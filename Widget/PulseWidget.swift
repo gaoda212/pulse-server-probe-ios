@@ -72,8 +72,11 @@ struct PulseWidgetView: View {
                 Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Nexus" : snap.siteName) : "Nexus 选中")
                     .font(.caption.bold()).lineLimit(1)
                 Spacer()
-                Text(snap.updatedAt.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2).foregroundStyle(.secondary)
+                Text(Date().timeIntervalSince(snap.updatedAt) > 3600
+                     ? "数据可能过期" : snap.updatedAt.formatted(date: .omitted, time: .shortened))
+                    .font(.caption2)
+                    .foregroundStyle(Date().timeIntervalSince(snap.updatedAt) > 3600
+                                     ? Color.orange : Color.secondary)
                 Text("\(online)/\(total)").font(.caption.bold())
             }
             if family == .systemSmall {

@@ -89,6 +89,7 @@ import WidgetKit
         intervalSec = UserDefaults.standard.double(forKey: "interval")
         // 最快 3 秒：1 秒一轮全表刷新滑动必卡，也耗电。
         if intervalSec < 3 { intervalSec = 5 }
+        if intervalSec > 300 { intervalSec = 300 }
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
         }
@@ -207,7 +208,7 @@ import WidgetKit
         servers.removeAll { $0.siteID == site.id }
         sites.removeAll { $0.id == site.id }
         if currentSiteID == site.id { currentSiteID = sites.first?.id }
-        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        persistHistory()
         publishSnapshot()
     }
 
@@ -230,12 +231,25 @@ import WidgetKit
         defer { refreshing = false }
         let targets = background ? siteServers : servers
         var results: [UUID: Metrics] = [:]
+        // 并发封顶 8：设备多时一轮全并发会把连接池和电量一起打满，
+        // 滑动窗口逐个补位，总耗时基本不变。
         await withTaskGroup(of: (UUID, Metrics).self) { group in
-            for server in targets {
-                group.addTask { (server.id, await ProbeClient.fetch(server)) }
+            var iterator = targets.makeIterator()
+            for _ in 0..<min(8, targets.count) {
+                if let server = iterator.next() {
+                    group.addTask { (server.id, await ProbeClient.fetch(server)) }
+                }
             }
-            for await (id, metrics) in group { results[id] = metrics }
+            for await (id, metrics) in group {
+                results[id] = metrics
+                if let server = iterator.next() {
+                    group.addTask { (server.id, await ProbeClient.fetch(server)) }
+                }
+            }
         }
+        // 后台巡检被系统过期取消时，被取消的请求会以「离线」回来：
+        // 整轮作废，不发布假离线、不触发告警防抖计数。
+        if Task.isCancelled { return }
         var newMetrics = metrics
         var newHistory = history
         var historyChanged = false
@@ -283,15 +297,7 @@ import WidgetKit
         if historyChanged {
             history = newHistory.filter { liveIDs.contains($0.key) }
         }
-        if historyChanged {
-            // 整份历史 JSON 编码可能不小，放后台串行队列，别堵主线程滑动。
-            let snapshot = history
-            Self.historyQueue.async {
-                if let data = try? JSONEncoder().encode(snapshot) {
-                    UserDefaults.standard.set(data, forKey: "history")
-                }
-            }
-        }
+        if historyChanged { persistHistory() }
         lastRefreshAt = Date()
         checkExpiry()
         publishSnapshot()
@@ -375,8 +381,21 @@ import WidgetKit
         alerted = alerted.filter { !$0.hasPrefix(server.id.uuidString) }
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(server.id.uuidString)"])
-        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "history") }
+        persistHistory()
         publishSnapshot()
+    }
+
+    /// 历史落盘统一走串行队列：清空/删台的写入排在刷新快照之后，
+    /// 旧快照不会把已清掉的历史又写回来；编码也不堵主线程。
+    private func persistHistory() {
+        let snapshot = history
+        Self.historyQueue.async {
+            if snapshot.isEmpty {
+                UserDefaults.standard.removeObject(forKey: "history")
+            } else if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: "history")
+            }
+        }
     }
 
     func duplicateServer(_ server: ServerNode) {
@@ -389,7 +408,7 @@ import WidgetKit
 
     func clearHistory() {
         history = [:]
-        UserDefaults.standard.removeObject(forKey: "history")
+        persistHistory()
     }
 
     var historyPointCount: Int { history.values.reduce(0) { $0 + $1.count } }
@@ -403,6 +422,11 @@ import WidgetKit
 
     /// 合并导入备份 JSON，返回给用户看的结果文案。
     func importBackup(_ text: String) -> String {
+        // 粘贴上限 5MB：正常备份几十 KB，超大文本多半贴错了，
+        // 不让它把解码和内存拖垮。
+        guard text.utf8.count <= 5 * 1024 * 1024 else {
+            return "导入失败：内容太大了（超过 5MB），确认贴的是 Nexus 备份 JSON"
+        }
         do {
             let backup = try ConfigBackup.decode(from: text)
             guard !backup.servers.isEmpty || !backup.sites.isEmpty else {
@@ -448,28 +472,6 @@ import WidgetKit
         s.expiryRemindDays = min(max(s.expiryRemindDays, 0), 365)
         if s.sshAuthMethod != "key" { s.sshAuthMethod = "password" }
         return s
-    }
-
-    /// 历史 CSV 写到临时文件供分享面板导出；没历史返回 nil。
-    /// 传 server 只导一台，不传导全部。
-    func exportHistoryCSVFile(server: ServerNode? = nil) -> URL? {
-        let targets = server.map { [$0] } ?? servers
-        let rows = targets.map { (serverName: $0.name, points: history[$0.id] ?? []) }
-        guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
-        let stamp = ISO8601DateFormatter().string(from: Date())
-            .replacingOccurrences(of: ":", with: "-")
-        // 服务器名可能带 / : 等字符，直接拼文件名会写到不存在的目录而失败。
-        let safeName = server.map {
-            $0.name.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
-                .joined(separator: "-")
-        }
-        let name = safeName.map { "pulse-history-\($0)-\(stamp).csv" }
-            ?? "pulse-history-all-\(stamp).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        do {
-            try HistoryCSV.make(rows: rows).write(to: url, atomically: true, encoding: .utf8)
-            return url
-        } catch { return nil }
     }
 
     /// 到期前 N 天起每天提醒一次（按天去重）。

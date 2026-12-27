@@ -269,7 +269,11 @@ enum HistoryPolicy {
     /// 按时间排序，丢掉超过保留期的点，再截到上限。离线零点由调用方不写入。
     static func prune(_ points: [HistoryPoint], now: Date = Date()) -> [HistoryPoint] {
         let cutoff = now.addingTimeInterval(-maxAgeDays * 86400)
-        var kept = points.filter { $0.date >= cutoff }.sorted { $0.date < $1.date }
+        var kept = points.filter { $0.date >= cutoff }
+        // 正常写入是追加、天然有序：有序时跳过全量排序
+        // （每台至多 6000 点、每 15 秒一轮，主线程成本可省）。
+        let alreadySorted = zip(kept, kept.dropFirst()).allSatisfy { $0.date <= $1.date }
+        if !alreadySorted { kept.sort { $0.date < $1.date } }
         if kept.count > maxPoints { kept.removeFirst(kept.count - maxPoints) }
         return kept
     }
@@ -332,7 +336,7 @@ enum MetricsParser {
         }
         func ratioPercent(usedKeys: [String], totalKeys: [String]) -> Double? {
             guard let used = n(usedKeys), let total = n(totalKeys), total > 0 else { return nil }
-            return used / total * 100
+            return percent(used / total * 100)
         }
 
         let cpu = percent(n(["cpu", "cpu_percent", "cpuPercent", "cpu_usage"]))
@@ -402,11 +406,13 @@ enum MetricsParser {
                        tailscale: parseTailscale(d["tailscale"]))
     }
 
-    static func collect(_ o: Any) -> [[String: Any]] {
+    static func collect(_ o: Any, depth: Int = 0) -> [[String: Any]] {
+        // 深度封顶：异常/恶意 Agent 返回深层嵌套 JSON 时递归不爆栈。
+        guard depth < 8 else { return [] }
         if let d = o as? [String: Any] {
             for k in ["data", "servers", "nodes", "items", "result", "list"] {
                 if let v = d[k] {
-                    let r = collect(v)
+                    let r = collect(v, depth: depth + 1)
                     if !r.isEmpty { return r }
                 }
             }
@@ -419,7 +425,7 @@ enum MetricsParser {
             }
             return [merged]
         }
-        if let a = o as? [Any] { return a.flatMap { collect($0) } }
+        if let a = o as? [Any] { return a.flatMap { collect($0, depth: depth + 1) } }
         return []
     }
 
@@ -432,7 +438,10 @@ enum MetricsParser {
     }
 
     static func str(_ d: [String: Any], _ keys: [String]) -> String {
-        for k in keys { if let s = d[k] as? String { return s } }
+        // 单字段封顶 512 字：异常 Agent 给 MB 级字符串不进界面/内存常驻。
+        for k in keys {
+            if let s = d[k] as? String { return String(s.prefix(512)) }
+        }
         return ""
     }
 
@@ -459,7 +468,10 @@ enum MetricsParser {
             status.selfPeer = parseTailscalePeer(selfDict, isSelf: true)
         }
         if let peerList = d["peers"] as? [Any] {
-            status.peers = peerList.compactMap { ($0 as? [String: Any]).map { parseTailscalePeer($0, isSelf: false) } }
+            // 与 agent 侧同口径封顶 1000 台，列表渲染不无界。
+            status.peers = peerList.prefix(1000).compactMap {
+                ($0 as? [String: Any]).map { parseTailscalePeer($0, isSelf: false) }
+            }
         }
         return status.isEmpty ? nil : status
     }
@@ -470,7 +482,8 @@ enum MetricsParser {
         peer.dnsName = str(d, ["dns_name", "dnsName", "magic_dns", "fqdn"])
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
         if let list = d["ips"] as? [Any] ?? d["addresses"] as? [Any] {
-            peer.ips = list.compactMap { $0 as? String }.filter { !$0.isEmpty }
+            peer.ips = list.prefix(16).compactMap { $0 as? String }
+                .filter { !$0.isEmpty }.map { String($0.prefix(64)) }
         } else {
             let single = str(d, ["ip", "ipv4", "tailscale_ip"])
             if !single.isEmpty { peer.ips = [single] }
@@ -520,7 +533,8 @@ enum MetricsParser {
 
 // MARK: - 配置导入 / 导出
 
-/// 备份文件格式。含 Token，导出时 UI 须提醒用户妥善保管。
+/// 备份文件格式。不含 Token（只存钥匙串）；URL 里夹带的
+/// 凭据参数导出时一并剥掉，见 redactedForBackup。
 struct ConfigBackup: Codable {
     var version = 1
     var exportedAt = Date()
@@ -559,7 +573,64 @@ struct ConfigBackup: Codable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        return String(decoding: try encoder.encode(self), as: UTF8.self)
+        return String(decoding: try encoder.encode(redactedForBackup), as: UTF8.self)
+    }
+
+    /// 导出副本：Token 本就不编码，但用户可能把凭据写进 URL
+    /// （?token=… 或 user:pass@host），导出前剥掉，备份不带密钥。
+    var redactedForBackup: ConfigBackup {
+        var copy = self
+        copy.sites = sites.map { site in
+            var s = site
+            s.baseURL = Self.stripURLCredentials(s.baseURL)
+            s.token = ""
+            return s
+        }
+        copy.servers = servers.map { server in
+            var s = server
+            s.url = Self.stripURLCredentials(s.url)
+            s.token = ""
+            return s
+        }
+        return copy
+    }
+
+    static func stripURLCredentials(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return text }
+        guard var components = URLComponents(string: trimmed),
+              components.scheme != nil, components.host != nil else {
+            // 无协议写法（192.168.1.10:9100/metrics?token=…）：
+            // 手工剥 userinfo 与敏感查询参数，同样不带进备份。
+            var result = trimmed
+            if let qIndex = result.firstIndex(of: "?") {
+                let head = String(result[..<qIndex])
+                let query = String(result[result.index(after: qIndex)...])
+                let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
+                                              "password", "secret", "auth", "access_token"]
+                let kept = query.split(separator: "&").filter {
+                    !sensitive.contains(String($0.split(separator: "=").first ?? "")
+                        .lowercased())
+                }
+                result = kept.isEmpty ? head : head + "?" + kept.joined(separator: "&")
+            }
+            if let atIndex = result.firstIndex(of: "@"),
+               !result[..<atIndex].contains("/") {
+                result = String(result[result.index(after: atIndex)...])
+            }
+            return result
+        }
+        components.user = nil
+        components.password = nil
+        if let items = components.queryItems {
+            let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
+                                          "password", "secret", "auth", "access_token"]
+            components.queryItems = items.filter {
+                !sensitive.contains($0.name.lowercased())
+            }
+            if components.queryItems?.isEmpty == true { components.queryItems = nil }
+        }
+        return components.string ?? text
     }
 
     static func decode(from text: String) throws -> ConfigBackup {
@@ -704,10 +775,16 @@ enum HistoryCSV {
         + "net_in_bps,net_out_bps,traffic_in_bytes,traffic_out_bytes,latency_ms"
 
     static func escape(_ field: String) -> String {
-        if field.contains(",") || field.contains("\"") || field.contains("\n") {
-            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        // 公式注入防护：服务器名以 = + - @ 开头时 Excel 会当公式执行。
+        var value = field
+        if let first = value.first, "=+-@\t\r".contains(first) {
+            value = "'" + value
         }
-        return field
+        if value.contains(",") || value.contains("\"")
+            || value.contains("\n") || value.contains("\r") {
+            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return value
     }
 
     private static func num(_ v: Double) -> String {
@@ -905,9 +982,15 @@ enum TrafficQuota {
                            calendar: Calendar = .current) -> Double? {
         guard let currentTotal, currentTotal.isFinite else { return nil }
         let start = cycleStart(resetDay: resetDay, now: now, calendar: calendar)
-        let baseline = history.filter { $0.date <= start }
-            .max { $0.date < $1.date }
-        guard let baseline else { return nil }
+        // 历史按时间有序（HistoryPolicy.prune 保证）：二分找账期开始前
+        // 最后一个点，不再每轮渲染全扫至多 6000 点。
+        var lo = 0, hi = history.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if history[mid].date <= start { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0 else { return nil }
+        let baseline = history[lo - 1]
         let baseTotal = baseline.trafficIn + baseline.trafficOut
         if currentTotal < baseTotal { return currentTotal }
         return currentTotal - baseTotal

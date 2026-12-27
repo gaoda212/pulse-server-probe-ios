@@ -249,6 +249,8 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom) {
             if !keyboardVisible {
                 PulsePillTabBar(selection: $tab)
+                    // iPad 上不整宽拉伸，药丸保持手机口径宽度居中。
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 24)
                     .padding(.bottom, 4)
             }
@@ -753,7 +755,10 @@ struct ServerCard: View, Equatable {
     var compact = false
 
     var subtitle: String {
-        [server.region, server.host.isEmpty ? server.url : server.host, metrics?.os ?? ""]
+        // URL 可能夹带 ?token=…，卡片副标题只显示剥掉凭据后的地址。
+        let address = server.host.isEmpty
+            ? ConfigBackup.stripURLCredentials(server.url) : server.host
+        return [server.region, address, metrics?.os ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -940,13 +945,13 @@ struct DetailView: View {
             let history = store.history[server.id] ?? []
             csvURL = await Task.detached(priority: .utility) {
                 guard !history.isEmpty else { return nil }
-                let stamp = ISO8601DateFormatter().string(from: Date())
-                    .replacingOccurrences(of: ":", with: "-")
+                // 固定文件名覆盖写：点数变化每 15 秒重生成时
+                // 不在临时目录堆一串带时间戳的旧 CSV。
                 let safe = server.name
                     .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
                     .joined(separator: "-")
                 let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pulse-history-\(safe)-\(stamp).csv")
+                    .appendingPathComponent("pulse-history-\(safe).csv")
                 do {
                     try HistoryCSV.make(rows: [(serverName: server.name, points: history)])
                         .write(to: url, atomically: true, encoding: .utf8)
@@ -1192,7 +1197,13 @@ struct EditView: View {
                 } header: {
                     Text("连接方式")
                 } footer: {
-                    Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
+                    if !server.token.isEmpty,
+                       (try? ProbeURL.build(server))?.scheme == "http" {
+                        Text("当前是明文 http，Token 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
+                    }
                 }
                 Section {
                     Button(testing ? "测试中…" : "测试连接") {
@@ -1767,16 +1778,17 @@ struct BackupSettingsView: View {
     @State private var importText = ""
     @State private var importResult = ""
     @State private var copiedBackup = false
+    @State private var backupText = 
 
     var body: some View {
         Form {
             Section("导出") {
-                ShareLink(item: store.exportBackup()) {
+                ShareLink(item: backupText) {
                     Label("导出配置（分享 JSON）", systemImage: "square.and.arrow.up")
                 }
                 .frame(minHeight: PulseLayout.iconButtonSize)
                 Button {
-                    UIPasteboard.general.string = store.exportBackup()
+                    UIPasteboard.general.string = backupText
                     copiedBackup = true
                 } label: {
                     Label(copiedBackup ? "已复制到剪贴板" : "复制配置 JSON",
@@ -1799,7 +1811,10 @@ struct BackupSettingsView: View {
                     }
                 Button("合并导入") {
                     importResult = store.importBackup(importText)
-                    if importResult.hasPrefix("导入完成") { importText = "" }
+                    if importResult.hasPrefix("导入完成") {
+                        importText = ""
+                        backupText = store.exportBackup()
+                    }
                 }
                 .frame(minHeight: PulseLayout.iconButtonSize)
                 .disabled(importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1813,6 +1828,8 @@ struct BackupSettingsView: View {
         .pulsePage()
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
+        // 导出 JSON 只在进页面/导入后生成一次，不随每轮刷新重编码。
+        .onAppear { if backupText.isEmpty { backupText = store.exportBackup() } }
     }
 }
 
@@ -1864,7 +1881,22 @@ struct DataSettingsView: View {
         .pulsePage()
         .navigationTitle("历史与通知权限")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { allCSVURL = store.exportHistoryCSVFile() }
+        .task {
+            // 全量历史 CSV 后台生成，进页面不在主线程同步写文件卡滑动。
+            let servers = store.servers
+            let history = store.history
+            allCSVURL = await Task.detached(priority: .utility) {
+                let rows = servers.map { (serverName: $0.name, points: history[$0.id] ?? []) }
+                guard rows.contains(where: { !$0.points.isEmpty }) else { return nil }
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pulse-history-all.csv")
+                do {
+                    try HistoryCSV.make(rows: rows)
+                        .write(to: url, atomically: true, encoding: .utf8)
+                    return url
+                } catch { return nil }
+            }.value
+        }
         .confirmationDialog("清空全部历史曲线？", isPresented: $confirmingClearHistory,
                             titleVisibility: .visible) {
             Button("清空", role: .destructive) { store.clearHistory() }
