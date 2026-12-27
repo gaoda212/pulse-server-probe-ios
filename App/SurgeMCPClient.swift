@@ -352,9 +352,13 @@ struct SurgeMCPClient {
             let results = try await client.call(SurgePolicyTestResultList.self,
                                                 tool: "test_policies",
                                                 arguments: ["policies": names]).results
+            // 先攒本地再一次赋值：逐个赋值每个都发布一次，
+            // 测 100 个节点就是 100 次全树失效。
+            var merged = testResults
             for result in results where !result.name.isEmpty {
-                testResults[result.name] = result
+                merged[result.name] = result
             }
+            testResults = merged
             // 节点改名/换订阅后旧名字会一直留在字典里，封顶：
             // 超了只保留本轮结果，旧的整批丢掉。
             if testResults.count > Self.maxTestResults {
@@ -432,26 +436,179 @@ struct SurgeMCPClient {
             }
             await refresh()
         }
-        return SurgeMCPStore.renderResult(data)
+        // 渲染放后台：大结果 JSON 解析+翻译不卡主线程。
+        return await Task.detached(priority: .userInitiated) {
+            SurgeMCPStore.renderResult(data)
+        }.value
     }
 
-    /// 结果渲染：JSON 美化 + 敏感字段打码 + 长度封顶，配置全文也不原样外露凭据。
+    /// 结果渲染成人话（2026-12-27 用户要求）：不再甩原始
+    /// JSON 代码，字段名翻中文、布尔/枚举/字节/时长格式化，
+    /// 一行一条「名称：值」，嵌套缩进，数组报总数并逐项列。
+    /// 敏感字段照旧打码，行数封顶防大结果卡界面。
     static func renderResult(_ data: Data) -> String {
-        let cap = 60000
-        var text: String
-        if let object = try? JSONSerialization.jsonObject(with: data),
-           let pretty = try? JSONSerialization.data(
-               withJSONObject: redact(object),
-               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-            text = String(decoding: pretty, as: UTF8.self)
-        } else {
-            text = String(decoding: data, as: UTF8.self)
+        if let object = try? JSONSerialization.jsonObject(with: data) {
+            var lines: [String] = []
+            describe(redact(object), key: nil, depth: 0, into: &lines)
+            if lines.count > 400 {
+                lines = Array(lines.prefix(400))
+                lines.append("…（内容太多，只显示前 400 行）")
+            }
+            let text = lines.joined(separator: "\n")
+            return text.isEmpty ? "执行成功，没有返回内容。" : text
         }
-        text = redactText(text)
-        if text.count > cap {
-            text = String(text.prefix(cap)) + "\n…（结果太长，只显示前 \(cap) 字）"
+        var text = redactText(String(decoding: data, as: UTF8.self))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 20000 {
+            text = String(text.prefix(20000)) + "\n…（结果太长，只显示前 20000 字）"
         }
-        return text.isEmpty ? "（无返回内容，执行成功）" : text
+        return text.isEmpty ? "执行成功，没有返回内容。" : text
+    }
+
+    private static let keyNames: [String: String] = [
+        "version": "版本", "profile": "当前配置", "mode": "出站模式",
+        "uptime": "已运行", "device-name": "设备名", "deviceName": "设备名",
+        "device_name": "设备名", "features": "功能开关", "name": "名称",
+        "type": "类型", "policy": "策略", "group": "策略组",
+        "selected": "当前选择", "current": "当前", "latency": "延迟",
+        "delay": "延迟", "download": "下载", "upload": "上传",
+        "bytes": "字节数", "count": "数量", "total": "总计",
+        "success": "成功", "failed": "失败", "error": "错误",
+        "message": "说明", "host": "主机", "domain": "域名",
+        "ip": "IP 地址", "port": "端口", "protocol": "协议",
+        "rule": "规则", "action": "动作", "status": "状态",
+        "online": "在线", "time": "时间", "date": "日期",
+        "start": "开始", "end": "结束", "duration": "时长",
+        "cpu": "CPU", "memory": "内存", "disk": "磁盘",
+        "dns": "DNS", "cache": "缓存", "connection": "连接",
+        "connections": "连接数", "request": "请求", "requests": "请求数",
+        "response": "响应", "url": "链接", "path": "路径",
+        "method": "方法", "code": "状态码", "size": "大小",
+        "speed": "速度", "traffic": "流量", "interface": "接口",
+        "gateway": "网关", "subnet": "子网", "ssid": "Wi-Fi 名称",
+        "signal": "信号", "channel": "信道", "battery": "电量",
+        "temperature": "温度", "process": "进程", "enabled": "已启用",
+        "disabled": "已禁用", "result": "结果", "results": "结果",
+        "value": "值", "key": "键", "id": "编号", "index": "序号",
+        "address": "地址", "server": "服务器", "client": "客户端",
+        "source": "来源", "destination": "目标", "target": "目标",
+        "created": "创建时间", "updated": "更新时间",
+        "expires": "过期时间", "expiry": "过期时间",
+        "available": "可用", "used": "已用", "free": "空闲",
+        "percent": "百分比", "usage": "用量", "limit": "上限",
+        "average": "平均", "max": "最大", "min": "最小",
+        "sent": "已发送", "received": "已接收", "lost": "丢失",
+        "timeout": "超时", "retry": "重试", "level": "等级",
+        "log": "日志", "logs": "日志", "event": "事件",
+        "events": "事件", "module": "模块", "modules": "模块",
+        "script": "脚本", "scripts": "脚本", "note": "备注",
+        "description": "说明", "detail": "详情", "details": "详情",
+        "list": "列表", "items": "项目", "data": "数据",
+        "info": "信息", "summary": "汇总", "history": "历史",
+        "records": "记录", "record": "记录", "active": "活跃",
+        "inactive": "不活跃", "running": "运行中", "stopped": "已停止",
+    ]
+
+    private static let valueNames: [String: String] = [
+        "direct": "直连", "proxy": "代理", "rule": "规则",
+        "global": "全局", "enabled": "已启用", "disabled": "已禁用",
+        "on": "开", "off": "关", "success": "成功", "failed": "失败",
+        "ok": "正常", "error": "错误", "unknown": "未知",
+        "auto": "自动", "manual": "手动", "reject": "拒绝",
+        "allow": "允许", "online": "在线", "offline": "离线",
+        "running": "运行中", "stopped": "已停止", "true": "是",
+        "false": "否", "yes": "是", "no": "否", "none": "无",
+        "default": "默认", "custom": "自定义",
+    ]
+
+    private static func describe(_ value: Any, key: String?,
+                                 depth: Int, into lines: inout [String]) {
+        guard lines.count <= 420, depth <= 6 else { return }
+        let indent = String(repeating: "  ", count: depth)
+        let label = key.map { keyNames[$0] ?? keyNames[$0.lowercased()] ?? $0 }
+        if let dict = value as? [String: Any] {
+            if let label { lines.append("\(indent)\(label)：") }
+            if dict.isEmpty { lines.append("\(indent)（空）"); return }
+            for k in dict.keys.sorted() {
+                describe(dict[k]!, key: k,
+                         depth: label == nil ? depth : depth + 1,
+                         into: &lines)
+            }
+            return
+        }
+        if let array = value as? [Any] {
+            let head = label.map { "\(indent)\($0)（共 \(array.count) 项）：" }
+                ?? "\(indent)共 \(array.count) 项："
+            lines.append(head)
+            for item in array.prefix(50) {
+                if item is [String: Any] || item is [Any] {
+                    describe(item, key: nil, depth: depth + 1, into: &lines)
+                } else {
+                    lines.append("\(indent)  · \(scalarText(item, key: key))")
+                }
+            }
+            if array.count > 50 {
+                lines.append("\(indent)  …还有 \(array.count - 50) 项未显示")
+            }
+            return
+        }
+        let text = scalarText(value, key: key)
+        lines.append(label.map { "\(indent)\($0)：\(text)" } ?? "\(indent)\(text)")
+    }
+
+    private static func scalarText(_ value: Any, key: String?) -> String {
+        // JSONSerialization 的布尔是 NSNumber 子类，用 CF 类型区分，
+        // 否则数字 1/0 会被误读成是/否。
+        if CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(),
+           let bool = value as? Bool {
+            return bool ? "是" : "否"
+        }
+        if let number = value as? NSNumber {
+            let d = number.doubleValue
+            let k = (key ?? "").lowercased()
+            if k.contains("uptime") || k.contains("duration") {
+                return durationText(d)
+            }
+            if k.contains("byte") || k == "size" || k.contains("traffic") {
+                return bytesText(d)
+            }
+            if k.contains("latency") || k.contains("delay") || k.hasSuffix("ms") {
+                return "\(trimmed(d)) ms"
+            }
+            if k.contains("percent") || k.hasSuffix("usage") {
+                return "\(trimmed(d))%"
+            }
+            return trimmed(d)
+        }
+        if let string = value as? String {
+            return valueNames[string.lowercased()] ?? string
+        }
+        if value is NSNull { return "无" }
+        return "\(value)"
+    }
+
+    private static func trimmed(_ d: Double) -> String {
+        if d == d.rounded(), abs(d) < 1e15 { return String(Int(d)) }
+        return String(format: "%.2f", d)
+    }
+
+    private static func durationText(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds))
+        let days = total / 86400, hours = total % 86400 / 3600
+        let minutes = total % 3600 / 60
+        if days > 0 { return "\(days) 天 \(hours) 小时" }
+        if hours > 0 { return "\(hours) 小时 \(minutes) 分钟" }
+        if minutes > 0 { return "\(minutes) 分钟" }
+        return "\(total) 秒"
+    }
+
+    private static func bytesText(_ bytes: Double) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var value = abs(bytes), unit = 0
+        while value >= 1024, unit < units.count - 1 {
+            value /= 1024; unit += 1
+        }
+        return "\(trimmed(value)) \(units[unit])"
     }
 
     private static let sensitiveKeys = ["password", "passwd", "psk", "secret",

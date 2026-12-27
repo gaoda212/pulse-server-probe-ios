@@ -57,6 +57,8 @@ struct SurgeControlView: View {
     @State private var pendingMode: SurgeOutboundMode?
     @State private var pendingSelection: PendingPolicySelection?
     @State private var confirmingFlushDNS = false
+    @State private var lazyInfo: [String: String] = [:]
+    @State private var lazyLoading: Set<String> = []
 
     init(store: SurgeMCPStore) {
         self.store = store
@@ -79,6 +81,7 @@ struct SurgeControlView: View {
                     toolsRow
                     groupsSection
                     requestsSection
+                    lazyInfoSection
                 } else {
                     unconfiguredCard
                 }
@@ -266,25 +269,26 @@ struct SurgeControlView: View {
                 StatTile(title: "已运行",
                          value: store.status?.uptimeText ?? "—").equatable()
             }
-            if !enabledFeatures.isEmpty {
+            if let features = store.status?.features, !features.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("已开启功能").font(.caption).foregroundStyle(.secondary)
-                    Text(enabledFeatures.joined(separator: " · "))
-                        .font(.subheadline).lineLimit(3)
+                    Text("功能开关").font(.caption).foregroundStyle(.secondary)
+                    ForEach(features.keys.sorted(), id: \.self) { name in
+                        HStack {
+                            Text(name).font(.subheadline)
+                            Spacer()
+                            Text(features[name] == true ? "已开启" : "已关闭")
+                                .font(.caption.bold())
+                                .foregroundStyle(features[name] == true
+                                    ? Color.green : Color.secondary)
+                        }
+                    }
                 }
             }
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .heroGlass()
-    }
-
-    private var enabledFeatures: [String] {
-        (store.status?.features ?? [:])
-            .filter { $0.value }
-            .map(\.key)
-            .sorted()
     }
 
     private var statusTitle: String {
@@ -587,7 +591,73 @@ struct SurgeControlView: View {
         if let latency = result.latencyMs {
             return "\(Int(latency.rounded())) ms"
         }
-        return result.isReachable ? "已测通" : "不通"
+        if result.isReachable { return "已测通" }
+        if let message = result.message, !message.isEmpty {
+            return "不通 · \(message)"
+        }
+        return "不通"
+    }
+
+    // MARK: 更多信息（折叠懒加载：展开才拉，不拖慢刷新）
+
+    @ViewBuilder
+    private var lazyInfoSection: some View {
+        SectionHeader(title: "更多信息", trailing: "点开才读取")
+        lazyInfoCard(title: "网络摘要", tool: "get_network_summary",
+                     subtitle: "接口、路由器、IPv4/IPv6、DNS 与警告")
+        lazyInfoCard(title: "外部资源", tool: "list_external_resources",
+                     subtitle: "规则集与脚本的更新状态")
+        lazyInfoCard(title: "临时规则", tool: "list_temporary_rules",
+                     subtitle: "运行时临时添加的规则")
+        lazyInfoCard(title: "脚本", tool: "list_scripts",
+                     subtitle: "已加载的脚本清单")
+        lazyInfoCard(title: "安全封禁", tool: "list_security_bans",
+                     subtitle: "被安全策略封禁的来源")
+    }
+
+    private func lazyInfoCard(title: String, tool: String,
+                              subtitle: String) -> some View {
+        DisclosureGroup {
+            if let text = lazyInfo[tool] {
+                Text(text)
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            } else if lazyLoading.contains(tool) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在读取…").font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        } label: {
+            Text(title).font(.body)
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+        .simultaneousGesture(TapGesture().onEnded {
+            loadLazyInfo(tool)
+        })
+    }
+
+    private func loadLazyInfo(_ tool: String) {
+        guard lazyInfo[tool] == nil, !lazyLoading.contains(tool) else { return }
+        lazyLoading.insert(tool)
+        Task {
+            defer { lazyLoading.remove(tool) }
+            do {
+                lazyInfo[tool] = try await store.executeTool(
+                    name: tool, arguments: [:], isWrite: false)
+            } catch {
+                lazyInfo[tool] = "读取失败："
+                    + ((error as? SurgeMCPError)?.errorDescription
+                       ?? FriendlyError.message(for: error))
+            }
+        }
     }
 
     // MARK: 最近请求
@@ -619,14 +689,14 @@ struct SurgeControlView: View {
                 .plainCard()
         } else {
             VStack(spacing: 0) {
-                ForEach(Array(store.requests.prefix(50).enumerated()),
+                ForEach(Array(store.requests.prefix(30).enumerated()),
                         id: \.offset) { index, request in
                     if index > 0 { Divider() }
                     requestRow(request)
                 }
-                if store.requests.count > 50 {
+                if store.requests.count > 30 {
                     Divider()
-                    Text("只显示最近 50 条（共 \(store.requests.count) 条）")
+                    Text("只显示最近 30 条（共 \(store.requests.count) 条）")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize)
                 }

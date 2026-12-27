@@ -20,11 +20,11 @@ enum PulseAppearance: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var scheme: ColorScheme? { self == .light ? .light : self == .dark ? .dark : nil }
 }
-/// 设置入口：底栏只有 Surge/R2S/Tailscale/MCP 四项，
-/// 设置不藏——四个 Tab 左上角都有带文字的「设置」按钮，
+/// 设置入口：只放 Surge 页左上角一个（带文字的「设置」），
+/// 不在每个界面重复出现（2026-12-27 用户反馈）。
 /// 点进去是 SettingsView（站点/外观/刷新与后台/备份与恢复/
 /// 历史与通知权限/通知渠道/小组件/连接与 Agent 安装）。
-/// Surge、Tailscale 自己的连接设置在右上角，用文字区分。
+/// Surge、Tailscale 自己的连接设置在各自右上角，用文字区分。
 struct SettingsGearLink: View {
     var body: some View {
         NavigationLink { SettingsView() } label: {
@@ -40,17 +40,18 @@ struct SettingsGearLink: View {
     }
 }
 
-// MARK: - 根视图：底栏 Surge / R2S / Tailscale / MCP；设置各 Tab 工具栏齿轮可达
+// MARK: - 根视图：底栏 Surge / R2S / Tailscale / MCP；设置只在 Surge 页左上角
 
 struct ContentView: View {
-    @EnvironmentObject var store: ServerStore
+    // 根视图不观察 Store（普通 let 传入）：任一数据发布不再
+    // 让根视图+四页+药丸整树重算，各页自己观察自己的 Store。
+    let store: ServerStore
+    let surgeStore: SurgeMCPStore
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .surge
     @AppStorage("nexusStyleV2") private var nexusStyleApplied = false
     @State private var keyboardVisible = false
-    /// Surge 中控状态：同一份注入 Surge 页与 MCP 页，Tab 切换回来状态不丢。
-    @StateObject private var surgeStore = SurgeMCPStore()
 
     var body: some View {
         TabView(selection: $tab) {
@@ -58,7 +59,8 @@ struct ContentView: View {
                 .environmentObject(store)
                 .environmentObject(surgeStore)
                 .tag(PulseTab.surge)
-            NavigationStack { r2sPage }
+            NavigationStack { R2SPageView() }
+                .environmentObject(store)
                 .tag(PulseTab.r2s)
             NavigationStack { TailscaleView() }
                 .tag(PulseTab.tailscale)
@@ -66,8 +68,6 @@ struct ContentView: View {
                 .environmentObject(surgeStore)
                 .tag(PulseTab.mcp)
         }
-        // 环境光注入：所有卡片点阵/辉光随当前 Tab 主题色。
-        .environment(\.nexusAmbient, tab.ambientColor)
         // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
@@ -104,7 +104,12 @@ struct ContentView: View {
         }
     }
 
-    // MARK: R2S 页（nanopi-r2s 设备详情，含它自己的告警）
+}
+
+/// R2S 页（nanopi-r2s 设备详情，含它自己的告警）。
+/// 独立视图自己观察 ServerStore，数据变化只重算这一页。
+struct R2SPageView: View {
+    @EnvironmentObject var store: ServerStore
 
     /// R2S 设备：按预填地址/名称认，改过名也认地址。
     private var r2sServer: ServerNode? {
@@ -114,8 +119,7 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private var r2sPage: some View {
+    @ViewBuilder var body: some View {
         if let r2sServer {
             DetailView(server: r2sServer)
         } else {
@@ -133,9 +137,6 @@ struct ContentView: View {
             }
             .pulsePage()
             .navigationTitle("R2S")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
-            }
         }
     }
 
@@ -176,7 +177,8 @@ struct DetailView: View {
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 header
-                actions(pointCount: pointCount)
+                coreMetrics
+                tailscaleSummary
                 rangePicker
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
@@ -222,6 +224,7 @@ struct DetailView: View {
                     Text("橙负载 · 粉 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard
+                actions(pointCount: pointCount)
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
@@ -231,7 +234,6 @@ struct DetailView: View {
         .navigationTitle(live.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
             ToolbarItem(placement: .topBarTrailing) {
                 PulseIconButton(systemImage: "pencil", label: "编辑设备") { editing = true }
             }
@@ -258,7 +260,7 @@ struct DetailView: View {
         }
         // CSV 随历史点数变化在后台重生成：只在进页面生成一次的话，
         // 停留期间的新数据导不出去；同步写文件又会卡滑动。
-        .task(id: pointCount) {
+        .task(id: pointCount / 20) {
             let server = live
             let history = store.history[server.id] ?? []
             // 显式 URL?：闭包里 return nil 与 return url 并存且
@@ -328,6 +330,77 @@ struct DetailView: View {
         }
         .padding(PulseLayout.cardPadding)
         .heroGlass()
+    }
+
+    /// 核心指标一级网格：温度/负载/用量/连接/进程/Docker/速率，
+    /// 不再埋在系统信息卡底部。累计流量与到期按用户要求不展示。
+    @ViewBuilder
+    var coreMetrics: some View {
+        let m = metrics
+        VStack(alignment: .leading, spacing: 10) {
+            Text("核心指标").font(.headline)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                      spacing: 8) {
+                metricTile("CPU 温度", m?.cpuTemp.map {
+                    String(format: "%.0f°C", $0) } ?? "—")
+                metricTile("负载 1/5/15 分钟", [m?.load1, m?.load5, m?.load15]
+                    .map { $0.map { String(format: "%.2f", $0) } ?? "—" }
+                    .joined(separator: " / "))
+                metricTile("内存用量", usageText(m?.memUsed, m?.memTotal))
+                metricTile("磁盘用量", usageText(m?.diskUsed, m?.diskTotal))
+                metricTile("Swap", pct(m?.swap) + " · "
+                    + usageText(m?.swapUsed, m?.swapTotal))
+                metricTile("连接数", m?.connections.map { "\(Int($0))" } ?? "—")
+                metricTile("进程数", m?.processCount.map { "\(Int($0))" } ?? "—")
+                metricTile("Docker 容器",
+                           m?.dockerContainers.map { "\(Int($0)) 个" } ?? "—")
+                metricTile("下行速率", m?.netIn.map { bytes($0) + "/s" } ?? "—")
+                metricTile("上行速率", m?.netOut.map { bytes($0) + "/s" } ?? "—")
+                if let gpuPercent = m?.gpuPercent {
+                    metricTile("GPU 占用", pct(gpuPercent))
+                }
+            }
+        }
+        .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+    }
+
+    private func metricTile(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.subheadline.bold()).lineLimit(1)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(NexusPalette.inset,
+                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+    }
+
+    private func usageText(_ used: Double?, _ total: Double?) -> String {
+        guard let used, let total, total > 0 else { return "—" }
+        return "\(bytes(used)) / \(bytes(total))"
+    }
+
+    /// Tailscale 一行摘要，详情在 Tailscale 页，不在本页复制列表。
+    @ViewBuilder
+    var tailscaleSummary: some View {
+        if let ts = metrics?.tailscale, !ts.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .foregroundStyle(NexusPalette.accent)
+                Text("Tailscale 在线 \(ts.onlineCount)/\(ts.totalCount) 台"
+                     + " · 直连 \(ts.directCount) · 中继 \(ts.relayedCount)"
+                     + (ts.exitNodeCount > 0
+                        ? " · 出口节点 \(ts.exitNodeCount)" : ""))
+                    .font(.subheadline).lineLimit(2)
+                Spacer()
+            }
+            .padding(PulseLayout.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
+        }
     }
 
     func actions(pointCount: Int) -> some View {
@@ -444,11 +517,6 @@ struct DetailView: View {
                 InfoRow(label: "Docker 容器", value: "\(Int(docker)) 个")
             }
             if !live.region.isEmpty { InfoRow(label: "地区", value: live.region) }
-            if let price = live.priceText {
-                InfoRow(label: "价格", value: price + (live.monthlyCost.map {
-                    " · 月均 \(live.currency) \(String(format: "%.2f", $0))"
-                } ?? ""))
-            }
             InfoRow(label: "运行时间", value: formatUptime(m?.uptime))
             InfoRow(label: "Swap", value: pct(m?.swap))
             InfoRow(label: "进程数", value: m?.processCount.map { "\(Int($0))" } ?? "—")

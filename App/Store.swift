@@ -36,10 +36,10 @@ import WidgetKit
             if Self.historyChanged(from: oldValue, to: history) { dataVersion &+= 1 }
         }
     }
-    /// 必须 @Published：总览读它显示「刷新中/上次刷新」，不发布的话
-    /// 值没变的那轮界面永远停在旧文案。
-    @Published private(set) var refreshing = false
-    @Published private(set) var lastRefreshAt: Date?
+    /// 不 @Published：每轮刷新改两次，发布就等于每轮多两次
+    /// 全树失效；界面靠 metrics 本身更新，不靠这两个字段。
+    private(set) var refreshing = false
+    private(set) var lastRefreshAt: Date?
     @Published var intervalSec = 30.0 { didSet { UserDefaults.standard.set(intervalSec, forKey: "interval") } }
     @Published var backgroundAlerts = true {
         didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "bgAlerts") }
@@ -114,9 +114,9 @@ import WidgetKit
         if let d = UserDefaults.standard.data(forKey: "history"),
            let v = try? JSONDecoder().decode([UUID: [HistoryPoint]].self, from: d) { history = v }
         intervalSec = UserDefaults.standard.double(forKey: "interval")
-        // 最快 3 秒：1 秒一轮全表刷新滑动必卡，也耗电。
-        // NaN 的比较全为 false，必须单独挡，否则 Timer 拿到 NaN 间隔。
-        if !intervalSec.isFinite || intervalSec < 3 { intervalSec = 5 }
+        // 默认 15 秒（与历史采样对齐）：5 秒一轮全树重绘是
+        // 界面不流畅主因。NaN 比较全为 false，单独挡。
+        if !intervalSec.isFinite || intervalSec < 3 { intervalSec = 15 }
         if intervalSec > 300 { intervalSec = 300 }
         if UserDefaults.standard.object(forKey: "bgAlerts") != nil {
             backgroundAlerts = UserDefaults.standard.bool(forKey: "bgAlerts")
@@ -321,7 +321,16 @@ import WidgetKit
         // 每轮无条件赋值会让五 Tab 全部重绘，滑动必卡。
         for (id, value) in filteredMetrics {
             if let old = metrics[id] {
-                var probe = value; probe.updatedAt = old.updatedAt
+                // 易变字段不参与去重比对：延迟/运行时长每轮必变，
+                // 不排除则去重永远不命中、每轮全树重绘。
+                var probe = value
+                probe.updatedAt = old.updatedAt
+                probe.latencyMs = old.latencyMs
+                probe.uptime = old.uptime
+                if var ts = probe.tailscale, let oldTs = old.tailscale {
+                    ts.peers = oldTs.peers
+                    probe.tailscale = ts
+                }
                 if probe == old { filteredMetrics[id] = old }
             }
         }

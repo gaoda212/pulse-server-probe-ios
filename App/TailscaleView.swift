@@ -255,7 +255,6 @@ struct TailscaleView: View {
         .navigationTitle("Tailscale")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {

@@ -102,7 +102,6 @@ private struct NexusCardModifier: ViewModifier {
                         in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
             .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
                 .stroke(NexusPalette.stroke, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.04), radius: 8, y: 2)
     }
 }
 
@@ -354,26 +353,15 @@ struct InfoRow: View {
     }
 }
 
-// MARK: - 悬浮液态玻璃药丸底栏 + 可拖拽液态透镜指示器
+// MARK: - 悬浮药丸底栏 + 纯色胶囊滑块
 //
-// 标准（参考 Twitter/Threads 的 Liquid Glass 药丸）：
-// 悬浮胶囊栏半透明磨砂透内容色 + 高光描边；选中指示器是
-// 一块可拖拽的液态透镜——拖动时横向拉长、
-// 前缘探出后缘拖尾、高度微胀但收在栏内、透镜下的图标被放大
-// 折射（非均匀缩放）；松手弹性吸附（低阻尼弹簧带过冲）；
-// 两端边缘挤压（橡皮筋 + 透镜压扁）；跨 Tab 轻触感。
-// 第二参考（点阵凝胶 + 环境光）：透镜内是细小圆点矩阵，
-// 中心亮、向边缘渐隐，带蓝紫辉光，像一块有厚度的发光凝胶；
-// 环境光颜色随透镜连续位置在各 Tab 主题色间迁移（拖动途中
-// 也平滑变色），辉光收在栏内跟随透镜中心，选中图标/文字
-// 同色，导航与背景成为一个光学系统。性能：点阵用单个 Canvas
-// 一次绘制（约 60 个点）、辉光用径向渐变，无 blur/shadow 新增，
-// 只随拖动重绘，静止零开销。
-// iPhone 15 Pro Max 430×932pt 基准：左右边距 24 → 栏宽 382、
-// 高 54（栏内 44 + 内边距 5），五项每项约 75×44，图标 19pt + 小字 10pt。
-// iOS 26 原生 glassEffect interactive（栏体与透镜都是真玻璃，
-// 透镜带品牌 tint），低版本 ultraThinMaterial + 着色 + 高光
-// 描边回退，形变逻辑同一套。键盘弹出时由根视图收起。
+// 栏体 iOS 26 原生 glassEffect（非 interactive，不做触摸
+// 形变），低版本 ultraThinMaterial 回退；滑块是纯色胶囊，
+// 可拖动、松手弹性吸附。无辉光/点阵/折射——那些是旧版
+// 滑块看着错位、拖动掉帧的来源，已全部删除。
+// iPhone 15 Pro Max 430pt 宽：左右边距 16 → 栏宽 398、
+// 高 54，四项每项约 95×44，图标 19pt + 小字 10pt。
+// 键盘弹出时由根视图收起。
 
 /// 家庭网络中控 Tab（2026-12-27 用户定）：底栏只要
 /// Surge / R2S / Tailscale / MCP 四项，每项内容放对应页——
@@ -408,29 +396,33 @@ enum PulseTab: String, CaseIterable, Identifiable {
 struct PulsePillTabBar: View {
     @Binding var selection: PulseTab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 滑块重写（2026-12-27 真机反馈滑块卡在两项之间）：
-    /// 透镜位置只由 GestureState 驱动——手势结束/被系统
-    /// 取消时系统自动复位为 nil，透镜必然回到选中项，
-    /// 不再靠 @State + 定时器清位（旧版清位/取消竞态会
-    /// 把透镜留在半路）。无预测甩位、无拉长拖尾状态机。
+    /// 滑块定版（2026-12-27 多轮真机反馈后推倒重写）：
+    /// 旧版错位/卡顿的来源全删——1.7 项宽的辉光椭圆（视觉
+    /// 中心被拉偏、看着像卡在两项之间）、透镜 glassEffect
+    /// interactive 触摸形变、图标折射缩放+双层交叉淡化
+    /// （拖动每帧重绘 16 个图标/文字）、整栏 animation。
+    /// 现在只有一块纯色胶囊滑块：宽=一项、左边缘=
+    /// 位置×步距，与第 i 项左边缘严格重合，不做中心换算，
+    /// 数学上不可能错位。位置只由 GestureState 驱动，
+    /// 手势结束/被系统取消自动复位回选中项。
     private struct DragState: Equatable {
         var position: CGFloat?
         var cancelled = false
     }
     @GestureState private var drag = DragState()
+    @State private var haptic = UISelectionFeedbackGenerator()
     private let spacing: CGFloat = 2
     private let itemHeight: CGFloat = 44
     private var tabs: [PulseTab] { PulseTab.allCases }
     private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
-    private var isPressing: Bool { drag.position != nil }
     private var effectivePosition: CGFloat {
         drag.position ?? CGFloat(selectedIndex)
     }
-    private var ambientColor: Color { NexusPalette.accent }
+    private var highlightedIndex: Int { nearestIndex(effectivePosition) }
     private var snapAnimation: Animation {
         reduceMotion
             ? .easeOut(duration: 0.15)
-            : .spring(response: 0.34, dampingFraction: 0.82)
+            : .spring(response: 0.32, dampingFraction: 0.86)
     }
 
     var body: some View {
@@ -439,127 +431,62 @@ struct PulsePillTabBar: View {
             let innerWidth = max(0, geo.size.width - 10)
             let itemWidth = max(0, (innerWidth - spacing * (count - 1)) / count)
             let step = itemWidth + spacing
-            HStack(spacing: spacing) {
-                ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
-                    item(tab, index: index, width: itemWidth)
+            ZStack(alignment: .leading) {
+                // 滑块：左边缘对齐，offset 钳在栏内。
+                Capsule()
+                    .fill(NexusPalette.accent.opacity(0.16))
+                    .overlay(Capsule().stroke(
+                        NexusPalette.accent.opacity(0.35), lineWidth: 1))
+                    .frame(width: itemWidth, height: itemHeight)
+                    .offset(x: min(max(effectivePosition * step, 0),
+                                   max(innerWidth - itemWidth, 0)))
+                    // 动画只挂滑块本身：拖动中直接跟手（无动画），
+                    // 松手/取消/点按时弹性落到选中项；页面切换
+                    // 不带动画，不拖累 TabView 转场。
+                    .animation(drag.position == nil ? snapAnimation : nil,
+                               value: effectivePosition)
+                HStack(spacing: spacing) {
+                    ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
+                        item(tab, index: index, width: itemWidth)
+                    }
                 }
             }
-            .frame(width: innerWidth, height: itemHeight)
-            .background(alignment: .leading) {
-                // 关键修复：frame 必须 alignment:.leading。
-                // 旧版默认居中，ZStack 宽=辉光宽（1.7 项），
-                // 被居中平移 (innerWidth-辉光宽)/2，透镜
-                // 恒偏右卡在两项之间——这就是真机滑块错位。
-                ZStack(alignment: .leading) {
-                    ambientGlow(itemWidth: itemWidth, step: step,
-                                totalWidth: innerWidth)
-                    lens(itemWidth: itemWidth, step: step,
-                         totalWidth: innerWidth)
-                }
-                .frame(width: innerWidth, height: itemHeight,
-                       alignment: .leading)
-                .clipShape(Capsule())
-            }
+            .frame(width: innerWidth, height: itemHeight, alignment: .leading)
             .padding(5)
             .contentShape(Capsule())
             .gesture(dragGesture(step: step, itemWidth: itemWidth))
         }
         .frame(height: itemHeight + 10)
         .modifier(PulsePillGlass())
-        .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
-        // 松手/取消：drag.position 复位 nil 与 selection
-        // 变化都触发吸附动画，透镜弹性落到选中项正中。
-        .animation(snapAnimation, value: selection)
-        .animation(snapAnimation, value: drag.position == nil)
-        .onChange(of: drag.position.map { nearestIndex($0) }) { idx in
-            if idx != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        .onChange(of: highlightedIndex) { _ in
+            if drag.position != nil { haptic.selectionChanged() }
         }
-    }
-
-    private func ambientGlow(itemWidth: CGFloat, step: CGFloat,
-                             totalWidth: CGFloat) -> some View {
-        let glowWidth = itemWidth * 1.7
-        let rawCenterX = effectivePosition * step + itemWidth / 2
-        let centerX = min(max(rawCenterX, glowWidth / 2),
-                          max(totalWidth - glowWidth / 2, glowWidth / 2))
-        return Ellipse()
-            .fill(RadialGradient(
-                colors: [ambientColor.opacity(isPressing ? 0.14 : 0.10),
-                         ambientColor.opacity(0.03),
-                         .clear],
-                center: .center, startRadius: 0,
-                endRadius: glowWidth / 2))
-            .frame(width: glowWidth, height: itemHeight)
-            .offset(x: centerX - glowWidth / 2, y: 0)
-            .allowsHitTesting(false)
-    }
-
-    /// 透镜：静止一项宽，按下微胀；中心恒对齐
-    /// effectivePosition 项中心（钳在栏内）。
-    private func lens(itemWidth: CGFloat, step: CGFloat,
-                      totalWidth: CGFloat) -> some View {
-        let pos = effectivePosition
-        let width = itemWidth * (isPressing && !reduceMotion ? 1.05 : 1)
-        let height = itemHeight * (isPressing && !reduceMotion ? 1 : 0.92)
-        let rawCenterX = pos * step + itemWidth / 2
-        let centerX = min(max(rawCenterX, width / 2),
-                          max(totalWidth - width / 2, width / 2))
-        return Capsule()
-            .fill(Color.clear)
-            .frame(width: width, height: height)
-            .modifier(NexusLensGlass(active: isPressing, tint: ambientColor))
-            .offset(x: centerX - width / 2, y: 0)
-            .allowsHitTesting(false)
+        .onAppear { haptic.prepare() }
     }
 
     private func item(_ tab: PulseTab, index: Int, width: CGFloat) -> some View {
-        // 折射强度：透镜中心正对为 1，半径放宽到 1.25 项，
-        // 邻项也被透镜边缘扫到、轻微放大，像隔着液体看。
-        let distance = abs(effectivePosition - CGFloat(index))
-        let intensity = max(0, 1 - distance / 1.25)
-        let focus = intensity * intensity
-        // opacity 要 Double，intensity 是 CGFloat，先明确转换避免歧义。
-        let crossfade: Double = Double(min(intensity * 1.4, 1))
-        let selected = selection == tab
+        let highlighted = highlightedIndex == index
         return VStack(spacing: 2) {
-            ZStack {
-                Image(systemName: tab.icon)
-                    .foregroundStyle(Color.secondary)
-                    .opacity(1 - crossfade)
-                Image(systemName: tab.selectedIcon)
-                    .foregroundStyle(ambientColor)
-                    .opacity(crossfade)
-            }
-            .font(.system(size: 19, weight: .semibold))
-            .frame(height: 22)
-            // 非均匀放大 = 折射扭曲感：横向拉得比纵向多。
-            .scaleEffect(x: reduceMotion ? 1 : 1 + 0.10 * focus,
-                         y: reduceMotion ? 1 : 1 + 0.14 * focus)
-            ZStack {
-                Text(tab.rawValue)
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(Color.secondary)
-                    .opacity(1 - crossfade)
-                Text(tab.rawValue)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ambientColor)
-                    .opacity(crossfade)
-            }
-            .lineLimit(1)
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.04 * focus)
+            Image(systemName: highlighted ? tab.selectedIcon : tab.icon)
+                .font(.system(size: 19, weight: .semibold))
+                .frame(height: 22)
+            Text(tab.rawValue)
+                .font(.system(size: 10,
+                              weight: highlighted ? .semibold : .regular))
+                .lineLimit(1)
         }
+        .foregroundStyle(highlighted ? NexusPalette.accent : Color.secondary)
         .frame(width: width, height: itemHeight)
         .contentShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tab.rawValue)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityAction {
-            withAnimation(snapAnimation) { selection = tab }
-        }
+        .accessibilityAddTraits(selection == tab
+            ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction { selection = tab }
     }
 
-    /// 手指 x → 透镜连续位置；两端橡皮筋阻尼，透镜探出后
-    /// 由 squeeze 压扁，不冲出栏体太多。
+    /// 手指 x → 滑块连续位置（x 含 5pt 内边距）；
+    /// 两端橡皮筋阻尼，滑块不冲出栏体。
     private func position(forX x: CGFloat, step: CGFloat,
                           itemWidth: CGFloat) -> CGFloat {
         let raw = (x - 5 - itemWidth / 2) / step
@@ -576,7 +503,7 @@ struct PulsePillTabBar: View {
         DragGesture(minimumDistance: 0)
             .updating($drag) { value, state, _ in
                 if state.cancelled { return }
-                // 竖向滑出药丸取消：透镜回选中项，松手不切换。
+                // 竖向滑出药丸取消：滑块回选中项，松手不切换。
                 if abs(value.translation.height) > 44,
                    abs(value.translation.height)
                        > abs(value.translation.width) * 1.5 {
@@ -594,61 +521,20 @@ struct PulsePillTabBar: View {
                     return
                 }
                 // 落点以手指实际位置为准，预测只修正 ±0.5 项。
+                // 不用 withAnimation 切 selection：页面瞬时切换，
+                // 滑块靠自身 animation 滑动，不卡转场。
                 let finger = position(forX: value.location.x,
                                       step: step, itemWidth: itemWidth)
                 let predicted = position(forX: value.predictedEndLocation.x,
                                          step: step, itemWidth: itemWidth)
                 let target = nearestIndex(
                     finger + min(max(predicted - finger, -0.5), 0.5))
-                if tabs[target] != selection {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                }
-                withAnimation(snapAnimation) { selection = tabs[target] }
+                selection = tabs[target]
             }
     }
 
     private func nearestIndex(_ pos: CGFloat) -> Int {
         min(max(Int(pos.rounded()), 0), tabs.count - 1)
-    }
-}
-
-/// 透镜玻璃：iOS 26 真玻璃带环境光 tint + interactive 形变；
-/// 低版本材质 + 靛蓝青着色 + 顶部高光描边，尽量接近。
-private struct NexusLensGlass: ViewModifier {
-    let active: Bool
-    /// 环境光 tint：随透镜位置迁移的主题色。
-    var tint: Color = NexusPalette.indigo
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            content
-                .glassEffect(.regular
-                    .tint(tint.opacity(active ? 0.18 : 0.12))
-                    .interactive(), in: .capsule)
-                .overlay(highlight)
-        } else {
-            material(content)
-        }
-        #else
-        material(content)
-        #endif
-    }
-
-    private func material(_ content: Content) -> some View {
-        content
-            .background {
-                ZStack {
-                    Capsule().fill(.ultraThinMaterial)
-                    Capsule().fill(tint.opacity(active ? 0.18 : 0.12))
-                }
-            }
-            .overlay(highlight)
-    }
-
-    /// 顶部高光 + 品牌渐变描边：液体边缘的反光。
-    private var highlight: some View {
-        Capsule().stroke(NexusPalette.accent.opacity(0.25), lineWidth: 1)
     }
 }
 
@@ -660,8 +546,7 @@ private struct PulsePillGlass: ViewModifier {
         if #available(iOS 26, *) {
             content
                 .glassEffect(.regular
-                    .tint(Color.primary.opacity(0.04))
-                    .interactive(), in: .capsule)
+                    .tint(Color.primary.opacity(0.04)), in: .capsule)
                 .overlay(highlight)
         } else {
             material(content)

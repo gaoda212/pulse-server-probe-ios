@@ -128,7 +128,11 @@ struct MCPCommandsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // filtered 只算一次并预分组：旧版 body 里访问约 10 次，
+        // 每次全量过滤 59 条命令，搜索打字每键一遍。
+        let filtered = self.filtered
+        let grouped = Dictionary(grouping: filtered, by: \.group)
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 header
                 HStack(spacing: 8) {
@@ -146,7 +150,7 @@ struct MCPCommandsView: View {
                     }
                 }
                 ForEach(MCPCommandCatalog.groups, id: \.self) { group in
-                    let cmds = filtered.filter { $0.group == group }
+                    let cmds = grouped[group] ?? []
                     if !cmds.isEmpty {
                         SectionHeader(title: group, trailing: "\(cmds.count) 个")
                         VStack(spacing: 0) {
@@ -170,9 +174,6 @@ struct MCPCommandsView: View {
         .pulsePage()
         .navigationTitle("MCP")
         .searchable(text: $query, prompt: "搜索命令")
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) { SettingsGearLink() }
-        }
     }
 
     private var header: some View {
@@ -212,7 +213,7 @@ struct MCPCommandsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(cmd.title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 Text(cmd.name)
-                    .font(.system(.caption2, design: .monospaced))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -256,7 +257,11 @@ struct MCPCommandDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // filtered 只算一次并预分组：旧版 body 里访问约 10 次，
+        // 每次全量过滤 59 条命令，搜索打字每键一遍。
+        let filtered = self.filtered
+        let grouped = Dictionary(grouping: filtered, by: \.group)
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(command.title).font(.title3.bold())
@@ -333,7 +338,7 @@ struct MCPCommandDetailView: View {
                             .frame(minHeight: PulseLayout.iconButtonSize)
                         }
                         Text(result)
-                            .font(.system(.caption2, design: .monospaced))
+                            .font(.subheadline)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
