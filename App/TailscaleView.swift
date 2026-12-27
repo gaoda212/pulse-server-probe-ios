@@ -52,7 +52,7 @@ enum TailscaleAPIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "还没配置 Tailscale API，点右上角齿轮填 tailnet 和 API Key。"
+            return "还没配置 Tailscale API，去「设置」页填 tailnet 和 API Key。"
         case .unauthorized:
             return "API Key 不对或已过期（401），去 Tailscale 后台重新生成一个再填。"
         case .tailnetNotFound:
@@ -190,7 +190,6 @@ struct TailscaleView: View {
     @State private var loadingDefault = false
     @State private var apiError: String?
     @State private var loadingAPI = false
-    @State private var showingSettings = false
     /// 配置指纹（tailnet + 是否有 Key）：设置页改完回来据此决定要不要重拉 API。
     @State private var loadedConfigFingerprint = ""
     @State private var lastAPIAttempt: Date?
@@ -201,8 +200,6 @@ struct TailscaleView: View {
 
     /// Agent 来源：本站设备优先，其次全部设备，任一带 tailscale 的即可。
     private var agentSource: (serverName: String, status: TailscaleStatus)? {
-        // 不拼 siteServers + servers 新数组（body 每次求值都分配），
-        // 两段顺序扫，语义不变。
         for server in store.siteServers {
             if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
                 return (server.name, status)
@@ -222,17 +219,11 @@ struct TailscaleView: View {
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 if let status, !status.isEmpty {
-                    summary(status, sourceText: agent.map { "Agent · \($0.serverName) 上报" }
-                        ?? (defaultStatus != nil
-                            ? "Agent · nanopi-r2s 上报（默认）"
-                            : "Tailscale API"))
-                    SectionHeader(title: "设备", trailing: "\(status.totalCount) 台")
-                    ForEach(sortedPeers(status)) { peer in
-                        TailscalePeerRow(peer: peer).equatable()
-                    }
+                    overview(status, sourceText: agent.map { "\($0.serverName) 上报" }
+                        ?? (defaultStatus != nil ? "nanopi-r2s 上报" : "Tailscale API"))
+                    peerSections(status)
                     if status.source == "api" {
-                        Text("API 来源没有直连地址和流量数据，延迟为到最近 DERP 区域的参考值；"
-                             + "想看直连/DERP 与每台流量，让一台设备的 Agent 上报 tailscale 字段。")
+                        Text("当前为 API 备选数据：没有直连地址与流量，延迟为到最近 DERP 区域的参考值。")
                             .font(.caption).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -254,60 +245,37 @@ struct TailscaleView: View {
         .pulsePage()
         .navigationTitle("Tailscale")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
-                        Task { await refreshAll() }
-                    }
-                    Button { showingSettings = true } label: {
-                        Text("API 设置").font(.subheadline.weight(.semibold))
-                            .frame(minHeight: PulseLayout.iconButtonSize)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Tailscale API 设置")
-                }
-            }
-        }
         .refreshable { await refreshAll() }
         .task {
             await loadDefaultIfNeeded()
             await loadAPIIfNeeded()
         }
         .onChange(of: store.metrics) { _ in
-            // Agent 数据到了就不用 API；Agent 一直没有且已配置 API 时补拉一次。
             Task { await loadAPIIfNeeded() }
         }
-        .fullScreenCover(isPresented: $showingSettings, onDismiss: {
-            Task { await loadAPIIfNeeded(force: true) }
-        }) {
-            TailscaleSettingsView()
+        .onAppear {
+            // API 设置已统一放到「设置」页；改完切回来时按指纹补拉。
+            if !loadedConfigFingerprint.isEmpty,
+               loadedConfigFingerprint != configFingerprint {
+                Task { await loadAPIIfNeeded(force: true) }
+            }
         }
     }
 
-    /// 本机置顶，其次在线优先、活跃优先，最后按名称。
-    private func sortedPeers(_ status: TailscaleStatus) -> [TailscalePeer] {
-        // agent 若把本机也放进 peers，按 id 去重（保留 self 那份），
-        // 否则 ForEach id 重复会串行。
-        var seen = Set<String>()
-        let unique = status.allPeers.filter { seen.insert($0.id).inserted }
-        return unique.sorted { a, b in
-            if a.isSelf != b.isSelf { return a.isSelf }
-            if a.online != b.online { return a.online }
-            if a.active != b.active { return a.active }
-            return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
-        }
-    }
+    // MARK: 总览
 
-    private func summary(_ status: TailscaleStatus, sourceText: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
+    private func overview(_ status: TailscaleStatus, sourceText: String) -> some View {
+        let offline = max(status.totalCount - status.onlineCount, 0)
+        let ratio = status.totalCount > 0
+            ? Double(status.onlineCount) / Double(status.totalCount) : 0
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("tailnet 设备").font(.title3.bold())
+                    Text("tailnet").font(.title3.bold())
                     Text("数据来源：\(sourceText)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 StatusPill(online: status.onlineCount > 0).equatable()
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -317,20 +285,60 @@ struct TailscaleView: View {
                 Text("/ \(status.totalCount) 台在线")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                if loadingAPI {
-                    ProgressView()
-                }
+                if loadingDefault || loadingAPI { ProgressView() }
             }
+            ProgressView(value: ratio)
+                .tint(NexusPalette.accent)
             HStack(spacing: 8) {
                 StatTile(title: "直连", value: "\(status.directCount) 台").equatable()
                 StatTile(title: "DERP 中继", value: "\(status.relayedCount) 台").equatable()
-                StatTile(title: "离线",
-                         value: "\(status.totalCount - status.onlineCount) 台").equatable()
+                StatTile(title: "离线", value: "\(offline) 台").equatable()
                 StatTile(title: "出口节点", value: "\(status.exitNodeCount) 台").equatable()
             }
         }
         .padding(PulseLayout.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .heroGlass()
+    }
+
+    // MARK: 设备分组（本机 / 在线 / 离线）
+
+    @ViewBuilder
+    private func peerSections(_ status: TailscaleStatus) -> some View {
+        let peers = sortedPeers(status)
+        let selfPeers = peers.filter(\.isSelf)
+        let onlinePeers = peers.filter { !$0.isSelf && $0.online }
+        let offlinePeers = peers.filter { !$0.isSelf && !$0.online }
+        if !selfPeers.isEmpty {
+            SectionHeader(title: "本机", trailing: "\(selfPeers.count) 台")
+            ForEach(selfPeers) { peer in
+                TailscalePeerRow(peer: peer).equatable()
+            }
+        }
+        if !onlinePeers.isEmpty {
+            SectionHeader(title: "在线设备", trailing: "\(onlinePeers.count) 台")
+            ForEach(onlinePeers) { peer in
+                TailscalePeerRow(peer: peer).equatable()
+            }
+        }
+        if !offlinePeers.isEmpty {
+            SectionHeader(title: "离线设备", trailing: "\(offlinePeers.count) 台")
+            ForEach(offlinePeers) { peer in
+                TailscalePeerRow(peer: peer).equatable()
+            }
+        }
+    }
+
+    /// 本机置顶，其次在线优先、活跃优先，最后按名称。
+    private func sortedPeers(_ status: TailscaleStatus) -> [TailscalePeer] {
+        var seen = Set<String>()
+        let unique = status.allPeers.filter { seen.insert($0.id).inserted }
+        return unique.sorted { a, b in
+            if a.isSelf != b.isSelf { return a.isSelf }
+            if a.online != b.online { return a.online }
+            if a.active != b.active { return a.active }
+            return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+        }
     }
 
     private var emptyState: some View {
@@ -361,8 +369,6 @@ struct TailscaleView: View {
         await loadAPIIfNeeded(force: true)
     }
 
-    /// 默认源拉取：已添加设备 Agent 有数据就不拉；拉到后保留，
-    /// 手动刷新才强制更新（Agent 侧 15 秒缓存，频繁拉没意义）。
     @MainActor
     private func loadDefaultIfNeeded(force: Bool = false) async {
         guard agentSource == nil, !loadingDefault else { return }
@@ -374,17 +380,11 @@ struct TailscaleView: View {
         }
     }
 
-    /// 只有 Agent 没数据且配置了 API 时才拉备选源；
-    /// force 时（手动刷新/改完设置）配置变了或还没拉到才重拉，避免重复请求。
     @MainActor
     private func loadAPIIfNeeded(force: Bool = false) async {
         guard agentSource == nil, defaultStatus == nil,
               TailscaleAPIConfig.isConfigured, !loadingAPI else { return }
-        // 非强制（进页面/metrics 变化）且已拉到、配置没变就不重复请求；
-        // 强制（手动刷新/改完设置）总是重拉拿新数据。
         if !force && apiStatus != nil && loadedConfigFingerprint == configFingerprint { return }
-        // API 失败后非手动触发不重试：metrics 每轮变化都会走到这里，
-        // 不节流会每 30 秒打一次 api.tailscale.com。
         if !force, apiStatus == nil, let lastAPIAttempt,
            Date().timeIntervalSince(lastAPIAttempt) < 300 { return }
         lastAPIAttempt = Date()
@@ -413,69 +413,106 @@ struct TailscalePeerRow: View, Equatable {
         return f
     }()
 
+    private var osIcon: String {
+        let os = peer.os.lowercased()
+        if os.contains("ios") || os.contains("iphone") || os.contains("ipad") {
+            return "iphone"
+        }
+        if os.contains("mac") || os.contains("darwin") { return "laptopcomputer" }
+        if os.contains("android") { return "smartphone" }
+        if os.contains("windows") { return "desktopcomputer" }
+        if os.contains("linux") { return "server.rack" }
+        if os.contains("tv") { return "appletv" }
+        return "desktopcomputer"
+    }
+
+    private var connectionColor: Color {
+        if peer.isSelf { return NexusPalette.accent }
+        if !peer.online { return .red }
+        if peer.isDirect { return .green }
+        if peer.isRelayed { return .orange }
+        return .secondary
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Circle().fill(peer.online ? Color.green : Color.red)
-                    .frame(width: 9, height: 9)
-                Text(peer.displayName).font(.headline).lineLimit(1)
-                if peer.isSelf { badge("本机", color: NexusPalette.cyan) }
-                if peer.exitNode { badge("出口节点", color: .orange) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: osIcon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(peer.online ? NexusPalette.accent : Color.secondary)
+                    .frame(width: 38, height: 38)
+                    .background((peer.online ? NexusPalette.accent : Color.secondary).opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 11))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(peer.displayName).font(.headline).lineLimit(1)
+                        if peer.exitNode { badge("出口节点", color: .orange) }
+                    }
+                    Text(subtitle)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
                 Spacer(minLength: 8)
-                Text(peer.connectionText)
-                    .font(.caption.bold())
-                    .foregroundStyle(peer.isDirect ? Color.green
-                                     : peer.isRelayed ? Color.orange
-                                     : peer.online ? Color.secondary : Color.red)
-                    .lineLimit(1)
-            }
-            if !peer.dnsName.isEmpty && peer.dnsName != peer.displayName {
-                Text(peer.dnsName)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            HStack(spacing: 12) {
-                if !peer.ips.isEmpty {
-                    Label(peer.ips.joined(separator: " · "), systemImage: "number")
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(peer.connectionText)
+                        .font(.caption.bold()).foregroundStyle(connectionColor)
                         .lineLimit(1)
-                }
-                if !peer.os.isEmpty {
-                    Label(peer.os, systemImage: "desktopcomputer").lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if let latency = peer.latencyMs, peer.online {
-                    Text("\(Int(latency.rounded())) ms")
-                        .bold()
-                        .foregroundStyle(latency < 50 ? Color.green
-                                         : latency < 150 ? Color.orange : Color.red)
+                    if let latency = peer.latencyMs, peer.online, !peer.isSelf {
+                        Text("\(Int(latency.rounded())) ms")
+                            .font(.caption.bold()).monospacedDigit()
+                            .foregroundStyle(latency < 50 ? Color.green
+                                             : latency < 150 ? Color.orange : Color.red)
+                    }
                 }
             }
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            HStack(spacing: 12) {
-                if peer.rxBytes != nil || peer.txBytes != nil {
-                    Label(bytes(peer.rxBytes), systemImage: "arrow.down")
-                    Label(bytes(peer.txBytes), systemImage: "arrow.up")
+            if hasDetail {
+                Divider()
+                HStack(spacing: 14) {
+                    if peer.rxBytes != nil || peer.txBytes != nil {
+                        Label(bytes(peer.rxBytes), systemImage: "arrow.down")
+                        Label(bytes(peer.txBytes), systemImage: "arrow.up")
+                    }
+                    if !peer.curAddr.isEmpty {
+                        Label(peer.curAddr, systemImage: "link").lineLimit(1)
+                    } else if peer.relay.isEmpty && !peer.preferredDERP.isEmpty && peer.online {
+                        Label("DERP \(peer.preferredDERP)",
+                              systemImage: "antenna.radiowaves.left.and.right")
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if !peer.online, let lastSeen = peer.lastSeen {
+                        Text("最后在线 \(Self.relativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))")
+                            .lineLimit(1)
+                    } else if peer.active && !peer.isSelf {
+                        Text("活跃连接").foregroundStyle(.green)
+                    }
                 }
-                if !peer.curAddr.isEmpty {
-                    Label(peer.curAddr, systemImage: "link").lineLimit(1)
-                } else if peer.relay.isEmpty && !peer.preferredDERP.isEmpty && peer.online {
-                    Label("DERP 区域 \(peer.preferredDERP)", systemImage: "antenna.radiowaves.left.and.right")
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if !peer.online, let lastSeen = peer.lastSeen {
-                    Text("最后在线 \(Self.relativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))")
-                        .lineLimit(1)
-                } else if peer.active && !peer.isSelf {
-                    Text("活跃连接").foregroundStyle(.green)
-                }
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
+        .opacity(peer.online || peer.isSelf ? 1 : 0.72)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(peer.displayName)，\(peer.online ? "在线" : "离线")，\(peer.connectionText)")
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if !peer.ips.isEmpty { parts.append(peer.ips.joined(separator: " · ")) }
+        if !peer.os.isEmpty { parts.append(peer.os) }
+        if parts.isEmpty, !peer.dnsName.isEmpty, peer.dnsName != peer.displayName {
+            parts.append(peer.dnsName)
+        }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    private var hasDetail: Bool {
+        peer.rxBytes != nil || peer.txBytes != nil || !peer.curAddr.isEmpty
+            || (!peer.relay.isEmpty)
+            || (peer.relay.isEmpty && !peer.preferredDERP.isEmpty && peer.online)
+            || (!peer.online && peer.lastSeen != nil)
+            || (peer.active && !peer.isSelf)
     }
 
     private func badge(_ title: String, color: Color) -> some View {

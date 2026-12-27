@@ -8,7 +8,7 @@ import SwiftUI
 //
 // 对接：SurgeMCPStore / SurgeStatus / SurgePolicyGroup / SurgePolicyOption /
 // SurgeRequest / SurgeOutboundMode 见 SurgeModels.swift 与 SurgeMCPClient.swift。
-// 连接设置走 store.config.endpoint + store.setEndpoint / store.setKey
+// 连接设置在「设置」页统一管理，走 store.config.endpoint + store.setEndpoint / store.setKey
 // （Key 进钥匙串 "surgeMCPKey"，本页不读明文、不回显）。
 //
 // 样式遵守 DesignSystem：英雄状态卡 heroGlass、成排列表 plainCard、
@@ -93,23 +93,6 @@ struct SurgeControlView: View {
         }
         .pulsePage()
         .navigationTitle("Surge")
-        .toolbar {
-            // 左边：刷新 + 带文字的「设置」；右边是「连接设置」（Surge 自己的），文字区分不靠猜图标。
-            ToolbarItemGroup(placement: .topBarLeading) {
-                PulseIconButton(systemImage: "arrow.clockwise", label: "刷新") {
-                    Task { await reloadAll() }
-                }
-                SettingsGearLink()
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { editingConfig = true } label: {
-                    Text("连接设置").font(.subheadline.weight(.semibold))
-                        .frame(minHeight: PulseLayout.iconButtonSize)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Surge 连接设置")
-            }
-        }
         .refreshable { await reloadAll() }
         .task {
             guard !didInitialLoad else { return }
@@ -204,7 +187,7 @@ struct SurgeControlView: View {
                 Text("连不上 Surge").font(.subheadline.bold())
                 Text(message).font(.caption).foregroundStyle(.secondary)
                 Text("先确认 Surge 正在运行、手机和它在同一个网络里，"
-                     + "再检查右上角设置里的地址和 Key。")
+                     + "再去「设置」页检查 Surge 连接设置。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
@@ -406,23 +389,13 @@ struct SurgeControlView: View {
     // MARK: 工具行
 
     private var toolsRow: some View {
-        HStack(spacing: PulseLayout.cardSpacing) {
-            Button {
-                Task { await reloadAll() }
-            } label: {
-                Label(store.isLoading ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(PulseSecondaryButtonStyle())
-            .disabled(store.isLoading || testingAll)
-
-            Button {
-                confirmingFlushDNS = true
-            } label: {
-                Label("清 DNS 缓存", systemImage: "trash")
-            }
-            .buttonStyle(PulseSecondaryButtonStyle())
-            .disabled(store.isLoading || testingAll)
+        Button {
+            confirmingFlushDNS = true
+        } label: {
+            Label("清 DNS 缓存", systemImage: "trash")
         }
+        .buttonStyle(PulseSecondaryButtonStyle())
+        .disabled(store.isLoading || testingAll)
     }
 
     // MARK: 策略组

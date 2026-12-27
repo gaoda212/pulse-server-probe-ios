@@ -20,27 +20,7 @@ enum PulseAppearance: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var scheme: ColorScheme? { self == .light ? .light : self == .dark ? .dark : nil }
 }
-/// 设置入口：只放 Surge 页左上角一个（带文字的「设置」），
-/// 不在每个界面重复出现（2026-12-27 用户反馈）。
-/// 点进去是 SettingsView（站点/外观/刷新与后台/备份与恢复/
-/// 历史与通知权限/通知渠道/小组件/连接与 Agent 安装）。
-/// Surge、Tailscale 自己的连接设置在各自右上角，用文字区分。
-struct SettingsGearLink: View {
-    var body: some View {
-        NavigationLink { SettingsView() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("设置").font(.subheadline.weight(.semibold))
-            }
-            .frame(minHeight: PulseLayout.iconButtonSize)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel("设置")
-    }
-}
-
-// MARK: - 根视图：底栏 Surge / R2S / Tailscale / MCP；设置只在 Surge 页左上角
+// MARK: - 根视图：底栏 Surge / R2S / Tailscale / MCP / 设置（设置单列一页）
 
 struct ContentView: View {
     // 根视图不观察 Store（普通 let 传入）：任一数据发布不再
@@ -67,6 +47,10 @@ struct ContentView: View {
             NavigationStack { MCPCommandsView() }
                 .environmentObject(surgeStore)
                 .tag(PulseTab.mcp)
+            NavigationStack { SettingsView() }
+                .environmentObject(store)
+                .environmentObject(surgeStore)
+                .tag(PulseTab.settings)
         }
         // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
         .toolbar(.hidden, for: .tabBar)
@@ -157,13 +141,10 @@ struct R2SPageView: View {
 
 struct DetailView: View {
     @EnvironmentObject var store: ServerStore
-    @State private var csvURL: URL?
     @State private var range: HistoryRange = .h1
     @State private var aggregation: ChartAggregation = .raw
     @State private var editing = false
     @State private var cachedHistory: [HistoryPoint] = []
-    @State private var confirmingDelete = false
-    @Environment(\.dismiss) private var dismiss
     let server: ServerNode
 
     var metrics: Metrics? { store.metrics[server.id] }
@@ -178,7 +159,6 @@ struct DetailView: View {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 header
                 coreMetrics
-                tailscaleSummary
                 rangePicker
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
@@ -224,7 +204,6 @@ struct DetailView: View {
                     Text("橙负载 · 粉 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard
-                actions(pointCount: pointCount)
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
@@ -257,32 +236,6 @@ struct DetailView: View {
             // detached 不随 .task 取消：范围/聚合已切换时旧结果
             // 不能盖掉新结果。
             if !Task.isCancelled { cachedHistory = aggregated }
-        }
-        // CSV 随历史点数变化在后台重生成：只在进页面生成一次的话，
-        // 停留期间的新数据导不出去；同步写文件又会卡滑动。
-        .task(id: pointCount / 20) {
-            let server = live
-            let history = store.history[server.id] ?? []
-            // 显式 URL?：闭包里 return nil 与 return url 并存且
-            // let 无标注时，nil 无上下文类型，推断失败编译不过。
-            let generated: URL? = await Task.detached(priority: .utility) { () -> URL? in
-                guard !history.isEmpty else { return nil }
-                // 固定文件名覆盖写：点数变化每 15 秒重生成时
-                // 不在临时目录堆一串带时间戳的旧 CSV。
-                let safe = server.name
-                    .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
-                    .joined(separator: "-")
-                // 带 id 后缀：同名设备不互相覆盖对方的导出文件。
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(
-                        "pulse-history-\(safe)-\(server.id.uuidString.prefix(8)).csv")
-                do {
-                    try HistoryCSV.make(rows: [(serverName: server.name, points: history)])
-                        .write(to: url, atomically: true, encoding: .utf8)
-                    return url
-                } catch { return nil }
-            }.value
-            if !Task.isCancelled { csvURL = generated }
         }
     }
 
@@ -381,60 +334,6 @@ struct DetailView: View {
     private func usageText(_ used: Double?, _ total: Double?) -> String {
         guard let used, let total, total > 0 else { return "—" }
         return "\(bytes(used)) / \(bytes(total))"
-    }
-
-    /// Tailscale 一行摘要，详情在 Tailscale 页，不在本页复制列表。
-    @ViewBuilder
-    var tailscaleSummary: some View {
-        if let ts = metrics?.tailscale, !ts.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .foregroundStyle(NexusPalette.accent)
-                Text("Tailscale 在线 \(ts.onlineCount)/\(ts.totalCount) 台"
-                     + " · 直连 \(ts.directCount) · 中继 \(ts.relayedCount)"
-                     + (ts.exitNodeCount > 0
-                        ? " · 出口节点 \(ts.exitNodeCount)" : ""))
-                    .font(.subheadline).lineLimit(2)
-                Spacer()
-            }
-            .padding(PulseLayout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .plainCard()
-        }
-    }
-
-    func actions(pointCount: Int) -> some View {
-        VStack(spacing: 0) {
-            if let csvURL {
-                ShareLink(item: csvURL) {
-                    MenuRow(title: "导出历史 CSV",
-                            subtitle: "\(pointCount) 个点 · 保留 30 天",
-                            systemImage: "chart.xyaxis.line", tint: .teal,
-                            trailing: "导出 CSV")
-                }
-                .buttonStyle(.plain)
-            } else {
-                MenuRow(title: "导出历史 CSV", subtitle: "暂无历史，刷新两次后生成",
-                        systemImage: "chart.xyaxis.line", tint: .teal)
-            }
-            Divider().padding(.leading, 44)
-            Button { editing = true } label: {
-                MenuRow(title: "编辑设备", systemImage: "pencil", tint: .blue)
-            }.buttonStyle(.plain)
-            Divider().padding(.leading, 44)
-            Button(role: .destructive) { confirmingDelete = true } label: {
-                MenuRow(title: "删除设备", systemImage: "trash", tint: .red)
-            }.buttonStyle(.plain)
-        }
-        .confirmationDialog("删除这台设备？", isPresented: $confirmingDelete,
-                            titleVisibility: .visible) {
-            Button("删除 \(live.name)", role: .destructive) {
-                store.deleteServer(live); dismiss()
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .plainCard()
     }
 
     var rangePicker: some View {
@@ -658,12 +557,37 @@ struct EditView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var store: ServerStore
+    @EnvironmentObject var surgeStore: SurgeMCPStore
+    @State private var editingSurgeConnection = false
+    @State private var editingTailscaleAPI = false
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
+                SectionHeader(title: "连接")
+                VStack(spacing: 0) {
+                    Button { editingSurgeConnection = true } label: {
+                        MenuRow(title: "Surge 连接设置",
+                                subtitle: surgeStore.isConfigured ? "已连接" : "还没填 Key",
+                                systemImage: "antenna.radiowaves.left.and.right",
+                                tint: .blue)
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 44)
+                    Button { editingTailscaleAPI = true } label: {
+                        MenuRow(title: "Tailscale API 设置",
+                                subtitle: TailscaleAPIConfig.isConfigured
+                                    ? "已配置（备选数据源）" : "未配置（默认直连 R2S）",
+                                systemImage: "point.3.connected.trianglepath.dotted",
+                                tint: .cyan)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .plainCard()
+
                 SectionHeader(title: "通用")
                 VStack(spacing: 0) {
                     NavigationLink { SitesSettingsView() } label: {
@@ -740,10 +664,27 @@ struct SettingsView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
+            .padding(.bottom, 72)
         }
         .pulsePage()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $editingSurgeConnection) {
+            SurgeMCPConfigEditView(
+                endpoint: surgeStore.config.endpoint,
+                hasSavedKey: surgeStore.isConfigured
+            ) { endpoint, newKey in
+                surgeStore.setEndpoint(endpoint)
+                if let newKey {
+                    surgeStore.setKey(newKey)
+                } else {
+                    Task { await surgeStore.refresh() }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $editingTailscaleAPI) {
+            TailscaleSettingsView()
+        }
     }
 }
 

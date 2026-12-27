@@ -360,18 +360,17 @@ struct InfoRow: View {
 // 可拖动、松手弹性吸附。无辉光/点阵/折射——那些是旧版
 // 滑块看着错位、拖动掉帧的来源，已全部删除。
 // iPhone 15 Pro Max 430pt 宽：左右边距 16 → 栏宽 398、
-// 高 54，四项每项约 95×44，图标 19pt + 小字 10pt。
+// 高 54，五项每项约 76×44，图标 19pt + 小字 10pt。
 // 键盘弹出时由根视图收起。
 
-/// 家庭网络中控 Tab（2026-12-27 用户定）：底栏只要
-/// Surge / R2S / Tailscale / MCP 四项，每项内容放对应页——
-/// Surge 控制、R2S 设备详情、Tailscale 设备、MCP 全部命令。
-/// 总览/设备列表/告警/AI 不再占底栏；设置各 Tab 工具栏齿轮可达。
+/// 家庭网络中控 Tab：Surge / R2S / Tailscale / MCP / 设置。
+/// 设置单列一页，不再在各页顶部重复出现。
 enum PulseTab: String, CaseIterable, Identifiable {
     case surge = "Surge"
     case r2s = "R2S"
     case tailscale = "Tailscale"
     case mcp = "MCP"
+    case settings = "设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -379,6 +378,7 @@ enum PulseTab: String, CaseIterable, Identifiable {
         case .r2s: return "server.rack"
         case .tailscale: return "point.3.connected.trianglepath.dotted"
         case .mcp: return "terminal"
+        case .settings: return "gearshape"
         }
     }
     /// 单一主色（去多色环境光）。
@@ -389,6 +389,7 @@ enum PulseTab: String, CaseIterable, Identifiable {
         case .r2s: return "server.rack.fill"
         case .tailscale: return "point.3.connected.trianglepath.dotted"
         case .mcp: return "terminal.fill"
+        case .settings: return "gearshape.fill"
         }
     }
 }
