@@ -375,7 +375,10 @@ struct InfoRow: View {
 // 透镜带品牌 tint），低版本 ultraThinMaterial + 着色 + 高光
 // 描边回退，形变逻辑同一套。键盘弹出时由根视图收起。
 
-/// 家庭网络中控五 Tab：总览 / Surge / AI / 设备 / 告警。
+/// 家庭网络中控 Tab：总览 / Surge / 设备 / 告警。
+/// AI 板块暂时去掉（2026-12-27 用户要求）：case 与
+/// AIControlView/AIClient 代码保留，allCases 不含 .ai
+/// 即药丸与 TabView 都不出现，恢复时加回 allCases 即可。
 /// 设置不再占 Tab，入口在总览右上角。
 enum PulseTab: String, CaseIterable, Identifiable {
     case overview = "总览"
@@ -383,6 +386,7 @@ enum PulseTab: String, CaseIterable, Identifiable {
     case ai = "AI"
     case devices = "设备"
     case alerts = "告警"
+    static var allCases: [PulseTab] { [.overview, .surge, .devices, .alerts] }
     var id: String { rawValue }
     var icon: String {
         switch self {

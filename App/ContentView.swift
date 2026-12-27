@@ -227,20 +227,6 @@ struct ContentView: View {
                 .environmentObject(store)
                 .environmentObject(surgeStore)
                 .tag(PulseTab.surge)
-            NavigationStack {
-                AIControlView()
-                    // AI 页 trailing 已有清空 + AI 接口设置两个图标，
-                    // 设置齿轮放 leading 不挤（不改 AIControlView 本身，
-                    // toolbar 与其内部 toolbar 按 placement 合并）。
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            SettingsGearLink()
-                        }
-                    }
-            }
-            .environmentObject(store)
-            .environmentObject(surgeStore)
-            .tag(PulseTab.ai)
             NavigationStack { serverList }.tag(PulseTab.devices)
             NavigationStack { AlertsView() }.tag(PulseTab.alerts)
         }
@@ -648,7 +634,6 @@ struct ContentView: View {
             .accessibilityLabel(surgeStatus.isEmpty ? "Surge 未连接，去连接" : "Surge \(surgeStatus)")
             HStack(spacing: 8) {
                 quickAction(title: "Surge", icon: "bolt.shield.fill") { tab = .surge }
-                quickAction(title: "AI", icon: "sparkles") { tab = .ai }
                 quickAction(title: "设备", icon: "server.rack") { tab = .devices }
                 quickAction(title: "告警", icon: "bell.badge.fill") { tab = .alerts }
             }
