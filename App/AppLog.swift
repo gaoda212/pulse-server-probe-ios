@@ -117,23 +117,29 @@ enum AppLog {
     /// tryLock：异常若发生在持锁写日志的线程上，硬等锁会
     /// 死锁到看门狗杀进程、日志也丢；抢不到就无锁直写一份。
     private static func installExceptionHandler() {
-        NSSetUncaughtExceptionHandler { exception in
-            let frames = exception.callStackSymbols.prefix(8)
-                .joined(separator: " | ")
-            let line = "[\(formatter.string(from: Date()))] [异常] "
-                + "\(exception.name.rawValue) "
-                + "\(exception.reason ?? "") \(frames)\n"
-            let clean = SurgeMCPStore.redactText(line)
-            if lock.try() {
-                appendLocked(clean)
-                lock.unlock()
-            } else if let data = clean.data(using: .utf8),
-                      let handle = try? FileHandle(
-                        forWritingTo: documentsURL) {
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-                try? handle.close()
-            }
+        // NSSetUncaughtExceptionHandler 要 C 函数指针，闭包捕获
+        // 上下文过不了编译（0.12.46 run #123 红于此）；传顶层
+        // 函数，函数内经 AppLog 静态状态访问日志单例。
+        NSSetUncaughtExceptionHandler(appLogUncaughtExceptionHandler)
+    }
+
+    /// 异常落盘（顶层 C 函数回调进来）：同步写、tryLock 防死锁。
+    static func handleUncaughtException(_ exception: NSException) {
+        let frames = exception.callStackSymbols.prefix(8)
+            .joined(separator: " | ")
+        let line = "[\(formatter.string(from: Date()))] [异常] "
+            + "\(exception.name.rawValue) "
+            + "\(exception.reason ?? "") \(frames)\n"
+        let clean = SurgeMCPStore.redactText(line)
+        if lock.try() {
+            appendLocked(clean)
+            lock.unlock()
+        } else if let data = clean.data(using: .utf8),
+                  let handle = try? FileHandle(
+                    forWritingTo: documentsURL) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
         }
     }
 
@@ -166,4 +172,10 @@ enum AppLog {
             to: url, atomically: true, encoding: .utf8)
         return url
     }
+}
+
+/// 顶层函数：不捕获任何上下文，可转 C 函数指针。
+/// NSSetUncaughtExceptionHandler 专用，勿改成闭包。
+private func appLogUncaughtExceptionHandler(_ exception: NSException) {
+    AppLog.handleUncaughtException(exception)
 }

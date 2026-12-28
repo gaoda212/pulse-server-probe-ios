@@ -224,13 +224,12 @@ struct MCPCommandsView: View {
                 if query.isEmpty && filter == "全部" {
                     quickSection
                 }
-                HStack(spacing: 8) {
+                Picker("命令筛选", selection: $filter) {
                     ForEach(["全部", "只读", "写操作", "危险"], id: \.self) { name in
-                        PulseChip(title: "\(name) \(count(for: name))",
-                                  selected: filter == name) { filter = name }
+                        Text("\(name) \(count(for: name))").tag(name)
                     }
-                    Spacer()
                 }
+                .pickerStyle(.segmented)
                 if filtered.isEmpty {
                     EmptyStateCard(systemImage: "magnifyingglass",
                                    title: "没搜到命令",
@@ -253,7 +252,7 @@ struct MCPCommandsView: View {
                                 ForEach(Array(cmds.enumerated()),
                                         id: \.element.id) { index, cmd in
                                     if index > 0 {
-                                        Divider().padding(.leading, 50)
+                                        Divider().padding(.leading, 36)
                                     }
                                     NavigationLink {
                                         MCPCommandDetailView(command: cmd)
@@ -266,12 +265,11 @@ struct MCPCommandsView: View {
                             .padding(.top, 4)
                         } label: {
                             HStack(spacing: 8) {
-                                Text(group).font(.headline)
+                                Text(group).font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.primary)
                                 Spacer()
                                 Text("\(cmds.count) 个")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .monospacedDigit()
+                                    .font(.system(size: 12)).foregroundStyle(.secondary)
                             }
                             .frame(minHeight: PulseLayout.iconButtonSize)
                             .contentShape(Rectangle())
@@ -283,12 +281,10 @@ struct MCPCommandsView: View {
                     }
                 }
             }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.tabBarClearance)
+            .padding(PulseLayout.page)
         }
         .pulsePage()
-        .navigationTitle("MCP")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.refresh() }
         .searchable(text: $query, prompt: "搜索命令")
@@ -317,28 +313,26 @@ struct MCPCommandsView: View {
     /// 常用命令：一级直达，不用在 59 条里翻。
     private var quickSection: some View {
         let cmds = MCPCommandCatalog.quick
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: PulseLayout.cardInnerSpacing) {
             SectionHeader(title: "常用命令")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: 8) {
+                      spacing: 12) {
                 ForEach(cmds) { cmd in
                     NavigationLink { MCPCommandDetailView(command: cmd) } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "eye")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(theme.accent)
-                            Text(cmd.title).font(.subheadline.bold())
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color.blue)
+                            Text(cmd.title).font(.system(size: 15))
                                 .foregroundStyle(.primary).lineLimit(1)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: PulseLayout.primaryHeight)
+                        .padding(.horizontal, PulseLayout.cardPadding)
+                        .padding(.vertical, 12)
                         .background(NexusPalette.card,
                                     in: RoundedRectangle(
-                                        cornerRadius: PulseLayout.insetRadius))
-                        .overlay(RoundedRectangle(
-                            cornerRadius: PulseLayout.insetRadius)
-                            .stroke(NexusPalette.stroke, lineWidth: 1))
+                                        cornerRadius: PulseLayout.cardRadius,
+                                        style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -373,15 +367,15 @@ struct MCPCommandsView: View {
     }
 
     private func commandRow(_ cmd: MCPCommand) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             IconBadge(systemImage: cmd.destructive ? "exclamationmark.triangle"
                       : cmd.readOnly ? "eye" : "pencil.line",
                       color: cmd.destructive ? NexusPalette.statusRed
                           : cmd.readOnly ? Color.secondary : nil)
             VStack(alignment: .leading, spacing: 2) {
-                Text(cmd.title).font(.body).foregroundStyle(.primary).lineLimit(1)
+                Text(cmd.title).font(.system(size: 17)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
                 Text(cmd.name)
-                    .font(.subheadline)
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -389,7 +383,7 @@ struct MCPCommandsView: View {
                       color: cmd.destructive ? NexusPalette.statusRed
                           : cmd.readOnly ? Color.secondary : nil)
             Image(systemName: "chevron.right")
-                .font(.caption.bold()).foregroundStyle(.tertiary)
+                .font(.system(size: 12)).foregroundStyle(.tertiary)
         }
         .frame(minHeight: PulseLayout.menuRowHeight)
         .contentShape(Rectangle())
@@ -506,9 +500,7 @@ struct MCPCommandDetailView: View {
                     .plainCard()
                 }
             }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.tabBarClearance)
+            .padding(PulseLayout.page)
         }
         .pulsePage()
         .navigationTitle(command.title)

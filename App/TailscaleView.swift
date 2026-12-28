@@ -77,12 +77,10 @@ struct TailscaleView: View {
                     emptyState
                 }
             }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.tabBarClearance)
+            .padding(PulseLayout.page)
         }
         .pulsePage()
-        .navigationTitle("Tailscale")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await refreshAll() }
         .task { await loadDefaultIfNeeded() }
@@ -103,27 +101,20 @@ struct TailscaleView: View {
         }
         let total = status.totalCount
         let offline = max(total - online, 0)
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("tailnet").font(.system(size: 28, weight: .bold))
-                    Text("数据来源：\(sourceText)")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                StatusPill(online: online > 0).equatable()
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(online)")
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                Text("/ \(total) 台在线")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Spacer()
-                if loadingDefault { ProgressView() }
-            }
+        return VStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
+            BrandHeader(
+                title: "tailnet",
+                statusText: online > 0 ? "运行中" : "未连接",
+                statusColor: online > 0
+                    ? NexusPalette.statusGreen : NexusPalette.statusRed,
+                subtitle: "数据来源：\(sourceText)",
+                trailing: "\(online)/\(total) 台在线")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 12) {
+                StatCard(icon: "checkmark.circle.fill",
+                         iconColor: .green, title: "在线",
+                         value: "\(online)", unit: "台",
+                         subtitle: "共 \(total) 台")
                 StatCard(icon: "bolt.horizontal.circle.fill",
                          iconColor: .green, title: "直连",
                          value: "\(direct)", unit: "台")
@@ -136,14 +127,23 @@ struct TailscaleView: View {
                 StatCard(icon: "globe",
                          iconColor: .teal, title: "出口节点",
                          value: "\(exitNodes)", unit: "台")
+                StatCard(icon: "server.rack",
+                         iconColor: .blue, title: "总设备",
+                         value: "\(total)", unit: "台")
             }
-            RankingBar(label: "在线占比",
-                       valueText: "\(online)/\(total)",
-                       ratio: total > 0
-                           ? Double(online) / Double(total) : 0)
-                .padding(.horizontal, PulseLayout.cardPadding)
-                .padding(.vertical, 12)
-                .plainCard()
+            PanelCard(spacing: 12) {
+                HStack {
+                    Text("在线占比")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text("直连 \(direct) · 中继 \(relayed)")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                RankingBar(label: "在线设备",
+                           valueText: "\(online)/\(total)",
+                           ratio: total > 0
+                               ? Double(online) / Double(total) : 0)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -163,17 +163,17 @@ struct TailscaleView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(offlinePeers.enumerated()),
                             id: \.element.id) { index, peer in
-                        if index > 0 { Divider().padding(.leading, 50) }
+                        if index > 0 { Divider().padding(.leading, 36) }
                         TailscalePeerRow(peer: peer)
                     }
                 }
                 .padding(.top, 4)
             } label: {
                 HStack(spacing: 8) {
-                    Text("离线设备").font(.headline).foregroundStyle(.primary)
+                    Text("离线设备").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
                     Spacer()
                     Text("\(offlinePeers.count) 台")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 .frame(minHeight: PulseLayout.iconButtonSize)
                 .contentShape(Rectangle())
@@ -193,7 +193,7 @@ struct TailscaleView: View {
             SectionHeader(title: title, trailing: "\(peers.count) 台")
             VStack(spacing: 0) {
                 ForEach(Array(peers.enumerated()), id: \.element.id) { index, peer in
-                    if index > 0 { Divider().padding(.leading, 50) }
+                    if index > 0 { Divider().padding(.leading, 36) }
                     TailscalePeerRow(peer: peer)
                 }
             }
@@ -289,26 +289,26 @@ struct TailscalePeerRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
                 IconBadge(systemImage: osIcon,
                           color: peer.online ? nil : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(peer.displayName).font(.headline).lineLimit(1)
+                        Text(peer.displayName).font(.system(size: 17)).lineLimit(1).minimumScaleFactor(0.8)
                         if peer.exitNode { BadgePill(title: "出口节点", color: NexusPalette.statusOrange) }
                     }
                     Text(subtitle)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 3) {
+                VStack(alignment: .trailing, spacing: 2) {
                     Text(peer.connectionText)
-                        .font(.caption.bold()).foregroundStyle(connectionColor)
+                        .font(.system(size: 13)).foregroundStyle(connectionColor)
                         .lineLimit(1)
                     if let latency = peer.latencyMs, peer.online, !peer.isSelf {
                         Text("\(safeInt(latency)) ms")
-                            .font(.caption.bold()).monospacedDigit()
+                            .font(.system(size: 13))
                             .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
                                              : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)
                     }
@@ -332,10 +332,10 @@ struct TailscalePeerRow: View {
                         Text("活跃连接").foregroundStyle(NexusPalette.statusGreen)
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                .font(.system(size: 12)).foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(peer.online || peer.isSelf ? 1 : 0.72)
         .accessibilityElement(children: .combine)

@@ -91,13 +91,10 @@ struct SurgeControlView: View {
                     unconfiguredCard
                 }
             }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            // 底部呼吸间距，原生底栏由系统安全区避让。
-            .padding(.bottom, PulseLayout.tabBarClearance)
+            .padding(PulseLayout.page)
         }
         .pulsePage()
-        .navigationTitle("Surge")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reloadAll() }
         .task {
@@ -185,29 +182,20 @@ struct SurgeControlView: View {
     // MARK: 错误横幅（大白话 + 重试；未配置时只显示引导卡，不叠横幅）
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(NexusPalette.statusOrange)
-                .font(.system(size: 17, weight: .semibold))
-            VStack(alignment: .leading, spacing: 4) {
-                Text("连不上 Surge").font(.subheadline.bold())
-                Text(message).font(.caption).foregroundStyle(.secondary)
+        // Panel Pro 错误口径：13 systemRed 纯文本。
+        VStack(alignment: .leading, spacing: 4) {
+            Text("连接错误：\(message)")
+                .font(.system(size: 13))
+                .foregroundStyle(NexusPalette.statusRed)
+            HStack(spacing: 8) {
                 Text("先确认 Surge 正在运行、手机和它在同一个网络里。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                Button("重试") { Task { await reloadAll() } }
+                    .font(.system(size: 13, weight: .semibold))
+                    .disabled(store.isLoading)
             }
-            Spacer(minLength: 8)
-            Button("重试") { Task { await reloadAll() } }
-                .font(.subheadline.bold())
-                .frame(minWidth: PulseLayout.iconButtonSize,
-                       minHeight: PulseLayout.iconButtonSize)
-                .disabled(store.isLoading)
         }
-        .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NexusPalette.statusOrange.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-        .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-            .stroke(NexusPalette.statusOrange.opacity(0.35), lineWidth: 1))
     }
 
     // MARK: 未配置引导
@@ -225,7 +213,7 @@ struct SurgeControlView: View {
     // MARK: 顶部状态卡（本页唯一玻璃功能层）
 
     private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
             BrandHeader(
                 title: statusTitle,
                 statusText: store.status != nil ? "运行中"
@@ -239,7 +227,7 @@ struct SurgeControlView: View {
                 trailingSubtitle: store.status?.profile)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 12) {
-                StatCard(icon: "arrow.triangle.branch", iconColor: .blue,
+                StatCard(icon: "point.3.connected.trianglepath.dotted", iconColor: .blue,
                          title: "出站模式", value: currentMode.title)
                 StatCard(icon: "doc.text.fill", iconColor: .teal,
                          title: "配置",
@@ -335,7 +323,7 @@ struct SurgeControlView: View {
     // MARK: 出站模式
 
     private var modeCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PulseLayout.cardInnerSpacing) {
             SectionHeader(title: "出站模式")
             Picker("出站模式", selection: Binding(
                 get: { currentMode },
@@ -353,7 +341,7 @@ struct SurgeControlView: View {
             .frame(minHeight: PulseLayout.iconButtonSize)
             .disabled(store.isLoading || store.status == nil)
             Text(currentMode.explanation)
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.system(size: 13)).foregroundStyle(.secondary)
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -424,14 +412,16 @@ struct SurgeControlView: View {
         }
         if store.groups.isEmpty {
             Text(store.isLoading ? "正在读取策略组…" : "没有读到策略组，下拉刷新试试。")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
                 .padding(.horizontal, PulseLayout.cardPadding)
                 .plainCard()
         } else if visible.isEmpty {
             Text("没搜到「\(groupQuery)」相关的策略组。")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: PulseLayout.menuRowHeight)
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
                 .padding(.horizontal, PulseLayout.cardPadding)
                 .plainCard()
         } else {
@@ -455,24 +445,26 @@ struct SurgeControlView: View {
             } label: {
                 HStack(spacing: 12) {
                     IconBadge(systemImage: "arrow.triangle.branch")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(group.name).font(.body).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.name).font(.system(size: 17)).lineLimit(1).minimumScaleFactor(0.8)
                         Text(groupSubtitle(group))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.system(size: 13)).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 8)
                     if let selected = group.selected,
                        let result = store.testResults[selected],
                        let latency = result.latencyMs {
                         Text("\(safeInt(latency)) ms")
-                            .font(.caption.bold())
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
                                              : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)
-                            .monospacedDigit()
                     }
-                    BadgePill(title: display(group.selected))
+                    Text(display(group.selected))
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.bold()).foregroundStyle(.tertiary)
+                        .font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
                 .frame(minHeight: PulseLayout.menuRowHeight)
                 .contentShape(Rectangle())
@@ -542,31 +534,28 @@ struct SurgeControlView: View {
             HStack(spacing: 12) {
                 Image(systemName: option.isGroup
                       ? "folder" : (isSelected ? "checkmark.circle.fill" : "circle"))
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isSelected ? theme.accent : Color.secondary)
+                    .font(.system(size: 18))
+                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.name)
-                        .font(isSelected ? .body.bold() : .body)
-                        .lineLimit(1)
+                        .font(.system(size: 17))
+                        .lineLimit(1).minimumScaleFactor(0.7)
                     if let detail = option.typeDescription, !detail.isEmpty {
                         Text(detail)
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
                 if let result {
                     Text(resultText(result))
-                        .font(.caption.bold())
+                        .font(.system(size: 13))
                         .foregroundStyle(result.isReachable ? NexusPalette.statusGreen : NexusPalette.statusRed)
-                        .monospacedDigit()
                 }
-                if isSelected {
-                    Text("当前").font(.caption.bold()).foregroundStyle(theme.accent)
-                } else if !option.enabled {
-                    Text("已停用").font(.caption).foregroundStyle(.secondary)
+                if !option.enabled {
+                    Text("已停用").font(.system(size: 13)).foregroundStyle(.secondary)
                 } else if option.isGroup {
-                    Text("策略组").font(.caption).foregroundStyle(.secondary)
+                    Text("策略组").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: PulseLayout.iconButtonSize)
@@ -596,31 +585,14 @@ struct SurgeControlView: View {
     private var detailsSection: some View {
         SectionHeader(title: "状态详情", subtitle: "更多命令在 MCP 页")
         if let features = store.status?.features, !features.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("功能开关").font(.body)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104),
-                                              alignment: .leading)],
-                          alignment: .leading, spacing: 8) {
-                    ForEach(features.keys.sorted(), id: \.self) { name in
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(features[name] == true
-                                      ? NexusPalette.statusGreen : Color.secondary)
-                                .frame(width: 7, height: 7)
-                            Text(name).font(.caption).lineLimit(1)
-                            Text(features[name] == true ? "开" : "关")
-                                .font(.caption.bold())
-                                .foregroundStyle(features[name] == true
-                                    ? NexusPalette.statusGreen : Color.secondary)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(NexusPalette.inset, in: Capsule())
-                    }
+            // Panel Pro 能力卡：标题15 semibold + 原生 Toggle 行。
+            PanelCard(spacing: 8) {
+                Text("能力").font(.system(size: 15, weight: .semibold))
+                ForEach(features.keys.sorted(), id: \.self) { name in
+                    Toggle(name, isOn: .constant(features[name] == true))
+                        .disabled(true)
                 }
             }
-            .padding(PulseLayout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .plainCard()
         }
         Button {
             editingConfig = true
@@ -635,24 +607,17 @@ struct SurgeControlView: View {
     private var requestsSection: some View {
         DisclosureGroup(isExpanded: $requestsExpanded) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    PulseChip(title: "仅失败", selected: failedOnly) {
-                        setFailedOnly(true)
-                    }
-                    PulseChip(title: "全部", selected: !failedOnly) {
-                        setFailedOnly(false)
-                    }
-                    Spacer()
-                    HStack(spacing: 4) {
-                        Circle().fill(NexusPalette.statusGreen).frame(width: 7, height: 7)
-                        Text("实时").font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel("每 3 秒自动刷新")
+                Picker("请求筛选", selection: Binding(
+                    get: { failedOnly },
+                    set: { setFailedOnly($0) })) {
+                    Text("仅失败").tag(true)
+                    Text("全部").tag(false)
                 }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("请求筛选，每 3 秒自动刷新")
                 if store.requests.isEmpty {
                     Text(emptyRequestsText)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity,
                                minHeight: PulseLayout.menuRowHeight)
@@ -667,7 +632,7 @@ struct SurgeControlView: View {
                         if store.requests.count > 30 {
                             Divider()
                             Text("只显示最近 30 条（共 \(store.requests.count) 条）")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity,
                                        minHeight: PulseLayout.iconButtonSize)
                         }
@@ -677,12 +642,11 @@ struct SurgeControlView: View {
             .padding(.top, 8)
         } label: {
             HStack(spacing: 8) {
-                Text("最近请求").font(.headline)
+                Text("最近请求").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if !store.requests.isEmpty {
                     Text("\(store.requests.count) 条")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: PulseLayout.iconButtonSize)
@@ -727,34 +691,41 @@ struct SurgeControlView: View {
     private func requestRow(_ request: SurgeRequest) -> some View {
         let rejected = isRejected(request)
         let failed = request.failed && !rejected
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: rejected
-                  ? "hand.raised.fill"
-                  : (failed ? "xmark.circle.fill" : "checkmark.circle.fill"))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(rejected ? NexusPalette.statusOrange
-                                 : (failed ? NexusPalette.statusRed : NexusPalette.statusGreen))
-                .frame(width: 24)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                // remoteHost 可能是整条 URL：夹带凭据剥掉再显示。
+        // Panel Pro RequestRow：主机16、失败/拦截图标12、
+        // 副行13 secondary、流量12 下蓝上绿、规则12 tertiary。
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if failed {
+                    Image(systemName: "xmark.octagon.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NexusPalette.statusRed)
+                } else if rejected {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NexusPalette.statusOrange)
+                }
                 Text(request.remoteHost.isEmpty ? "（未知域名）"
                      : URLCredentials.stripURLCredentials(request.remoteHost))
-                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                    .foregroundStyle(failed ? NexusPalette.statusRed : Color.primary)
-                    .lineLimit(1)
+                    .font(.system(size: 16))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
                 Text(requestDetail(request, rejected: rejected, failed: failed))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("↓\(bytes(Double(request.inBytes)))")
+                    .font(.system(size: 12)).foregroundStyle(Color.blue)
+                Text("↑\(bytes(Double(request.outBytes)))")
+                    .font(.system(size: 12)).foregroundStyle(Color.green)
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("↓ \(bytes(Double(request.inBytes)))")
-                Text("↑ \(bytes(Double(request.outBytes)))")
+            if let rule = request.rule, !rule.isEmpty {
+                Text(rule).font(.system(size: 12))
+                    .foregroundStyle(.tertiary).lineLimit(1)
             }
-            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
         }
-        .padding(.vertical, 8)
-        .frame(minHeight: PulseLayout.menuRowHeight)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 

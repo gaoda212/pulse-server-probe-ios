@@ -31,17 +31,10 @@ enum NexusPalette {
         dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.08),
         light: UIColor(red: 0, green: 0, blue: 0, alpha: 0.06))
 
-    /// 状态色：浅色深一档压白卡（小字对比度 ≥4.5），深色亮一档。
-    /// 系统绿/橙在白卡上只有约 2.2:1，小字看不清，不能直接用。
-    static let statusGreen = dynamic(
-        dark: UIColor(red: 0.188, green: 0.820, blue: 0.345, alpha: 1),
-        light: UIColor(red: 0.043, green: 0.478, blue: 0.333, alpha: 1))
-    static let statusOrange = dynamic(
-        dark: UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1),
-        light: UIColor(red: 0.737, green: 0.322, blue: 0.031, alpha: 1))
-    static let statusRed = dynamic(
-        dark: UIColor(red: 1, green: 0.271, blue: 0.227, alpha: 1),
-        light: UIColor(red: 0.784, green: 0.118, blue: 0.118, alpha: 1))
+    /// 状态色：系统原色，同 Panel Pro（systemGreen/Orange/Red）。
+    static let statusGreen = Color.green
+    static let statusOrange = Color.orange
+    static let statusRed = Color.red
 
     static func dynamic(dark: UIColor, light: UIColor) -> Color {
         Color(uiColor: UIColor { traits in
@@ -135,12 +128,20 @@ extension EnvironmentValues {
     }
 }
 
+/// 设计令牌逐项照抄 Panel Pro lib/ui.ts：
+/// pagePadding16 pageSpacing16 cardRadius16 cardPadding14
+/// cardSpacing10 valueFont22 unitFont13 captionFont12 titleFont15。
 enum PulseLayout {
     static let page: CGFloat = 16
     static let cardSpacing: CGFloat = 16
+    static let cardInnerSpacing: CGFloat = 10
     static let cardPadding: CGFloat = 14
     static let cardRadius: CGFloat = 16
     static let insetRadius: CGFloat = 12
+    static let valueFont: CGFloat = 22
+    static let unitFont: CGFloat = 13
+    static let captionFont: CGFloat = 12
+    static let titleFont: CGFloat = 15
     static let primaryHeight: CGFloat = 52
     static let secondaryHeight: CGFloat = 48
     static let iconButtonSize: CGFloat = 44
@@ -193,10 +194,11 @@ struct PulsePrimaryButtonStyle: ButtonStyle {
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: PulseLayout.primaryHeight)
             .foregroundStyle(Color.white)
-            .background(theme.fill.opacity(isEnabled ? 1 : 0.35), in: Capsule())
+            .background(theme.fill.opacity(isEnabled ? 1 : 0.35),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -209,9 +211,10 @@ struct PulseSecondaryButtonStyle: ButtonStyle {
             .font(.subheadline.bold())
             .frame(maxWidth: .infinity, minHeight: height)
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
-            .background(NexusPalette.inset, in: Capsule())
+            .background(NexusPalette.inset,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -273,13 +276,13 @@ struct SectionHeader: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 15, weight: .semibold))
                 if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(subtitle).font(.system(size: PulseLayout.captionFont)).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             if let trailing {
                 Text(trailing)
-                    .font(.caption.monospacedDigit())
+                    .font(.system(size: PulseLayout.captionFont))
                     .foregroundStyle(.secondary)
             }
         }
@@ -296,12 +299,11 @@ struct IconBadge: View {
     var color: Color?
     private var resolved: Color { color ?? theme.accent }
     var body: some View {
+        // Panel Pro 行首无徽章底：裸图标。
         Image(systemName: systemImage)
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: 17))
             .foregroundStyle(resolved)
-            .frame(width: 38, height: 38)
-            .background(resolved.opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 11))
+            .frame(width: 24)
     }
 }
 
@@ -314,11 +316,9 @@ struct BadgePill: View {
     private var resolved: Color { color ?? theme.accent }
     var body: some View {
         Text(title)
-            .font(.caption2.bold())
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(resolved)
             .lineLimit(1)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(resolved.opacity(0.12), in: Capsule())
     }
 }
 
@@ -329,17 +329,18 @@ struct FactItem: View {
     let value: String
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.subheadline.bold()).lineLimit(1)
-                .minimumScaleFactor(0.7).monospacedDigit()
+            Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// 空状态卡：浅色图标 + 标题 + 说明 + 可选主按钮。
+/// 空状态卡：Panel Pro「开始使用」卡形态——左对齐标题15
+/// semibold + 说明13 secondary + plus.circle.fill 18 蓝 +
+/// 动作15 semibold 蓝，无大图标无居中。
 struct EmptyStateCard: View {
-    @Environment(\.nexusTheme) private var theme
     let systemImage: String
     let title: String
     let message: String
@@ -347,42 +348,44 @@ struct EmptyStateCard: View {
     var action: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(theme.accent)
-                .frame(width: 64, height: 64)
-                .background(theme.accent.opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 18))
-            Text(title).font(.headline)
+        VStack(alignment: .leading, spacing: PulseLayout.cardInnerSpacing) {
+            Text(title).font(.system(size: PulseLayout.titleFont, weight: .semibold))
             Text(message)
-                .font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                .font(.system(size: 13)).foregroundStyle(.secondary)
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(PulsePrimaryButtonStyle())
-                    .padding(.top, 4)
+                Button(action: action) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Color.blue)
+                        Text(actionTitle)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.blue)
+                    }
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(PulseLayout.cardPadding)
         .plainCard()
     }
 }
 
-/// 状态胶囊：在线绿 / 离线红，发光点。
+/// 状态指示：点 8 + 文字 13 同色无底，同 Panel Pro 品牌头。
 struct StatusPill: View, Equatable {
     let online: Bool
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Circle().fill(online ? NexusPalette.statusGreen : NexusPalette.statusRed)
-                .frame(width: 7, height: 7)
+                .frame(width: 8, height: 8)
             Text(online ? "在线" : "离线")
+                .font(.system(size: 13))
+                .foregroundStyle(online ? NexusPalette.statusGreen : NexusPalette.statusRed)
         }
-        .font(.caption2.bold())
-        .foregroundStyle(online ? NexusPalette.statusGreen : NexusPalette.statusRed)
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background((online ? NexusPalette.statusGreen : NexusPalette.statusRed).opacity(0.14), in: Capsule())
     }
 }
 
@@ -426,13 +429,16 @@ struct InfoRow: View {
     let label: String
     let value: String
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(label).foregroundStyle(.secondary)
-            Spacer(minLength: 16)
-            Text(value).multilineTextAlignment(.trailing)
+        // Panel Pro InfoRow：标签13 secondary / 值13 右对齐。
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).font(.system(size: 13)).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value).font(.system(size: 13))
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2).minimumScaleFactor(0.7)
         }
-        .font(.subheadline)
-        .frame(minHeight: 44)
+        .padding(.vertical, 2)
+        .frame(minHeight: 36)
     }
 }
 
@@ -512,7 +518,7 @@ struct StatCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 14))
                     .foregroundStyle(iconColor)
                 Text(title)
                     .font(.system(size: 14))
@@ -522,8 +528,7 @@ struct StatCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
                     .font(.system(size: 22, weight: .bold))
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                    .monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.7)
                 if let unit {
                     Text(unit)
                         .font(.system(size: 13, weight: .medium))
@@ -556,14 +561,29 @@ struct StatCard: View {
     }
 }
 
-/// 排行条：标签+数值一行，下方 10pt 比例条（轨道浅灰、
-/// 填充强调色实色，不用渐变，保持去 AI 味口径）。
+/// 排行条：照抄 Panel Pro GradientBar——标签14/值13
+/// secondary、条高10 圆角5、轨道 rgba(128,128,128,0.22)、
+/// 填充双色渐变（5 组色板按 index 轮换）、ratio 钳 0.02–1。
 struct RankingBar: View {
-    @Environment(\.nexusTheme) private var theme
     let label: String
     let valueText: String
     let ratio: Double
+    var index: Int = 0
+    /// Panel Pro TrafficView BAR_COLORS 原值。
+    static let barColors: [(Color, Color)] = [
+        (Color(red: 0x5E / 255, green: 0x5C / 255, blue: 0xE6 / 255),
+         Color(red: 0x64 / 255, green: 0xD2 / 255, blue: 0xFF / 255)),
+        (Color(red: 0x0A / 255, green: 0x84 / 255, blue: 0xFF / 255),
+         Color(red: 0x64 / 255, green: 0xD2 / 255, blue: 0xFF / 255)),
+        (Color(red: 0x30 / 255, green: 0xD1 / 255, blue: 0x58 / 255),
+         Color(red: 0x64 / 255, green: 0xD2 / 255, blue: 0xFF / 255)),
+        (Color(red: 0xFF / 255, green: 0x9F / 255, blue: 0x0A / 255),
+         Color(red: 0xFF / 255, green: 0xD6 / 255, blue: 0x0A / 255)),
+        (Color(red: 0xBF / 255, green: 0x5A / 255, blue: 0xF2 / 255),
+         Color(red: 0xFF / 255, green: 0x37 / 255, blue: 0x5F / 255)),
+    ]
     var body: some View {
+        let colors = Self.barColors[abs(index) % Self.barColors.count]
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(label).font(.system(size: 14))
@@ -571,14 +591,16 @@ struct RankingBar: View {
                 Spacer(minLength: 8)
                 Text(valueText)
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary).monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(NexusPalette.inset)
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(theme.accent)
+                        .fill(LinearGradient(
+                            colors: [colors.0, colors.1],
+                            startPoint: .leading, endPoint: .trailing))
                         // ratio 来自网络数据：NaN 时 min/max 钳不住，
                         // NaN 宽度进布局会崩，先判有限再钳。
                         .frame(width: max(10, geo.size.width
@@ -589,6 +611,20 @@ struct RankingBar: View {
             .frame(height: 10)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// PanelCard：照抄 Panel Pro PanelCard——VStack leading
+/// spacing10 padding14 frame 全宽左对齐 + cardBackground。
+struct PanelCard<Content: View>: View {
+    var spacing: CGFloat = PulseLayout.cardInnerSpacing
+    var padding: CGFloat = PulseLayout.cardPadding
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) { content() }
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
     }
 }
 

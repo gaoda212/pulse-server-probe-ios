@@ -150,7 +150,7 @@ struct R2SPageView: View {
                     .padding(.vertical, PulseLayout.cardSpacing)
             }
             .pulsePage()
-            .navigationTitle("R2S")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
@@ -208,66 +208,95 @@ struct DetailView: View {
                     trailingSubtitle: metrics.map {
                         "更新于 \($0.updatedAt.formatted(date: .omitted, time: .shortened))"
                     })
-                header
+                if let saveError = store.saveError {
+                    Text(saveError).font(.system(size: 13))
+                        .foregroundStyle(NexusPalette.statusRed).lineLimit(2)
+                }
+                if let metrics, !metrics.online, !metrics.message.isEmpty {
+                    Text(metrics.message).font(.system(size: 13))
+                        .foregroundStyle(NexusPalette.statusRed).lineLimit(2)
+                }
                 coreMetrics
-                SectionHeader(title: "历史趋势", subtitle: "保留 30 天，范围越大自动聚合")
+                SectionHeader(title: "历史趋势", trailing: "保留 30 天")
                 rangePicker
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date), y: .value("CPU", point.cpu))
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(by: .value("序列", "CPU"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                         LineMark(x: .value("时间", point.date), y: .value("内存", point.memory))
-                            .foregroundStyle(theme.chartSecondary)
+                            .foregroundStyle(by: .value("序列", "内存"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                         LineMark(x: .value("时间", point.date), y: .value("磁盘", point.disk))
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(by: .value("序列", "磁盘"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                     }
+                    .chartForegroundStyleScale([
+                        "CPU": Color.blue, "内存": Color.green,
+                        "磁盘": Color.purple])
+                    .chartLegend(position: .bottom, spacing: 6)
                     .chartYScale(domain: 0...100)
-                    .frame(height: 180)
+                    .frame(height: 168)
                     .transaction { $0.animation = nil }
-                    Text("强调色 CPU · 灰调内存 · 灰色磁盘")
-                        .font(.caption2).foregroundStyle(.secondary)
                     if let cpuSummaryText {
                         Text(cpuSummaryText)
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
                 chartCard("延迟 ms", history: history) { points in
                     Chart(points) { point in
-                        LineMark(x: .value("时间", point.date),
-                                 y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(theme.accent)
                         AreaMark(x: .value("时间", point.date),
                                  y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(theme.accent.opacity(0.12))
+                            .foregroundStyle(LinearGradient(
+                                colors: [Color(red: 88 / 255, green: 86 / 255,
+                                               blue: 214 / 255).opacity(0.35),
+                                         Color(red: 88 / 255, green: 86 / 255,
+                                               blue: 214 / 255).opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom))
+                            .interpolationMethod(.monotone)
+                        LineMark(x: .value("时间", point.date),
+                                 y: .value("延迟", point.latencyMs))
+                            .foregroundStyle(Color(red: 88 / 255,
+                                                   green: 86 / 255,
+                                                   blue: 214 / 255))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                     }
-                    .frame(height: 120)
+                    .frame(height: 150)
                     .transaction { $0.animation = nil }
                     if let latencySummaryText {
                         Text(latencySummaryText)
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
                 chartCard("负载 / Swap %", history: history) { points in
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("负载", point.load1))
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(by: .value("序列", "负载"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                         LineMark(x: .value("时间", point.date),
                                  y: .value("Swap", point.swap))
-                            .foregroundStyle(theme.chartSecondary)
+                            .foregroundStyle(by: .value("序列", "Swap"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.monotone)
                     }
-                    .frame(height: 120)
+                    .chartForegroundStyleScale([
+                        "负载": Color.blue, "Swap": Color.green])
+                    .chartLegend(position: .bottom, spacing: 6)
+                    .frame(height: 150)
                     .transaction { $0.animation = nil }
-                    Text("强调色负载 · 灰调 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard
             }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.tabBarClearance)
+            .padding(PulseLayout.page)
         }
         .pulsePage()
-        .navigationTitle(live.name)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -307,58 +336,29 @@ struct DetailView: View {
         }
     }
 
-    var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    // URL 可能夹 ?token=…，详情头同卡片口径剥凭据再显示。
-                    Text([live.region,
-                          live.host.isEmpty
-                              ? URLCredentials.stripURLCredentials(live.url)
-                              : live.host]
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                StatusPill(online: metrics?.online == true).equatable()
-            }
-            if let saveError = store.saveError {
-                Label(saveError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption.bold()).foregroundStyle(NexusPalette.statusRed)
-                    .lineLimit(2)
-            }
-            if let metrics, !metrics.online, !metrics.message.isEmpty {
-                Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(NexusPalette.statusRed).lineLimit(2)
-            }
-            HStack(spacing: 8) {
-                RingGauge(title: "CPU", value: metrics?.cpu, size: 84)
-                RingGauge(title: "Memory", value: metrics?.memory, size: 84)
-                RingGauge(title: "Disk", value: metrics?.disk, size: 84)
-            }
-            Divider()
-            HStack(spacing: 16) {
-                FactItem(title: "延迟",
-                         value: metrics?.latencyMs.map { "\(safeInt($0)) ms" } ?? "—")
-                FactItem(title: "已运行", value: formatUptime(metrics?.uptime))
-                FactItem(title: "更新",
-                         value: metrics?.updatedAt.formatted(
-                            date: .omitted, time: .shortened) ?? "—")
-            }
-        }
-        .padding(PulseLayout.cardPadding)
-        .plainCard()
-    }
-
     /// 核心指标一级网格：温度/负载/用量/连接/进程/Docker/速率，
     /// 不再埋在系统信息卡底部。累计流量按用户要求不展示。
     @ViewBuilder
     var coreMetrics: some View {
         let m = metrics
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "核心指标")
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: 12) {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                  spacing: 12) {
+                StatCard(icon: "cpu.fill", iconColor: .purple,
+                         title: "CPU 占用", value: pct(m?.cpu),
+                         subtitle: m?.cpuModel)
+                StatCard(icon: "memorychip.fill", iconColor: .purple,
+                         title: "内存占用", value: pct(m?.memory),
+                         subtitle: usageText(m?.memUsed, m?.memTotal))
+                StatCard(icon: "internaldrive.fill", iconColor: .teal,
+                         title: "磁盘占用", value: pct(m?.disk),
+                         subtitle: usageText(m?.diskUsed, m?.diskTotal))
+                StatCard(icon: "clock.fill", iconColor: .green,
+                         title: "已运行",
+                         value: formatUptime(m?.uptime))
+                StatCard(icon: "bolt.horizontal.circle.fill",
+                         iconColor: .blue, title: "延迟",
+                         value: m?.latencyMs.map { "\(safeInt($0))" } ?? "—",
+                         unit: m?.latencyMs == nil ? nil : "ms")
                 StatCard(icon: "thermometer.medium", iconColor: .orange,
                          title: "CPU 温度",
                          value: m?.cpuTemp.map {
@@ -411,7 +411,6 @@ struct DetailView: View {
                              title: "GPU 占用", value: pct(gpuPercent),
                              subtitle: m?.gpu)
                 }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -422,7 +421,7 @@ struct DetailView: View {
     }
 
     var rangePicker: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Picker("时间范围", selection: $range) {
                 ForEach(HistoryRange.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -432,19 +431,17 @@ struct DetailView: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding(PulseLayout.cardPadding)
-        .plainCard()
     }
 
     @ViewBuilder
     func chartCard<Content: View>(_ title: String, history: [HistoryPoint],
                                   @ViewBuilder content: @escaping ([HistoryPoint]) -> Content)
         -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PulseLayout.cardInnerSpacing) {
             Text(title).font(.system(size: 15, weight: .semibold))
             if history.count < 2 {
                 Text("刷新两次后显示曲线")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 72)
             } else {
                 content(history)
@@ -460,7 +457,7 @@ struct DetailView: View {
     var infoCard: some View {
         let m = metrics
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "服务器信息").padding(.bottom, 4)
+            SectionHeader(title: "服务器信息").padding(.bottom, 2)
             InfoRow(label: "状态", value: m?.online == true ? "在线" : "离线")
             InfoRow(label: "系统", value: (m?.os.isEmpty == false ? m?.os : nil) ?? "—")
             if let m, !m.hostname.isEmpty { InfoRow(label: "主机名", value: m.hostname) }
@@ -599,7 +596,6 @@ struct EditView: View {
 // MARK: - 设置（通用只留外观/强调色并折叠；关于只留版本号）
 
 struct SettingsView: View {
-    @State private var appearanceExpanded = false
     @State private var showingLog = false
     /// 导出文件只在出现/关日志页时生成：body 里直接调
     /// exportURL() 会每轮渲染都读整份日志写临时文件。
@@ -607,138 +603,67 @@ struct SettingsView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
+    // 原生 List 分组，同 Panel Pro SettingsView：
+    // Section header + footer 13，行原生。
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
-                BrandHeader(title: "设置",
-                            subtitle: "外观、强调色与运行日志")
-                SectionHeader(title: "通用")
-                generalCard
-                SectionHeader(title: "运行日志", subtitle: "闪退/连不上时导出发我定位")
-                logCard
-                SectionHeader(title: "关于")
-                aboutCard
-            }
-            .padding(.horizontal, PulseLayout.page)
-            .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.tabBarClearance)
-        }
-        .pulsePage()
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var generalCard: some View {
-        DisclosureGroup(isExpanded: $appearanceExpanded) {
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("外观").font(.body)
-                    Picker("外观", selection: $appearanceRaw) {
-                        ForEach(PulseAppearance.allCases) {
-                            Text($0.rawValue).tag($0.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .padding(.vertical, 10)
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("强调色").font(.body)
-                    // 7 色点 ×44 命中区一行放不下（卡内约 366pt），
-                    // 标签单独一行、色点 7 列网格均分，不溢出不重叠。
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7),
-                              spacing: 4) {
-                        ForEach(PulseTheme.allCases) { theme in
-                            Button {
-                                themeRaw = theme.rawValue
-                            } label: {
-                                Circle()
-                                    .fill(theme.swatch)
-                                    .frame(width: 26, height: 26)
-                                    .overlay {
-                                        if themeRaw == theme.rawValue {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11,
-                                                              weight: .bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                    }
-                                    .overlay(Circle().stroke(
-                                        themeRaw == theme.rawValue
-                                            ? Color.primary : Color.clear,
-                                        lineWidth: 2))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("强调色 \(theme.rawValue)")
-                            .accessibilityAddTraits(themeRaw == theme.rawValue
-                                ? [.isButton, .isSelected] : [.isButton])
-                        }
+        List {
+            Section {
+                Picker("外观", selection: $appearanceRaw) {
+                    ForEach(PulseAppearance.allCases) {
+                        Text($0.rawValue).tag($0.rawValue)
                     }
                 }
-            }
-            .padding(.top, 4)
-        } label: {
-            HStack(spacing: 8) {
-                Text("外观与强调色").font(.body)
-                Spacer()
-                Text("\(appearanceRaw) · \(themeRaw)").font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(minHeight: PulseLayout.iconButtonSize)
-            .contentShape(Rectangle())
-        }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
-    }
-
-    private var logCard: some View {
-        VStack(spacing: 0) {
-            Button {
-                showingLog = true
-            } label: {
-                HStack(spacing: 8) {
-                    Text("查看运行日志").font(.body)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.bold()).foregroundStyle(.secondary)
+                Picker("强调色", selection: $themeRaw) {
+                    ForEach(PulseTheme.allCases) { theme in
+                        HStack(spacing: 8) {
+                            Circle().fill(theme.swatch)
+                                .frame(width: 14, height: 14)
+                            Text(theme.rawValue)
+                        }
+                        .tag(theme.rawValue)
+                    }
                 }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                .contentShape(Rectangle())
+            } header: {
+                Text("通用")
             }
-            .buttonStyle(.plain)
-            Divider()
-            ShareLink(item: logExportURL ?? AppLog.exportURL()) {
+            Section {
+                Button {
+                    showingLog = true
+                } label: {
+                    HStack {
+                        Text("查看运行日志").foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                ShareLink(item: logExportURL ?? AppLog.exportURL()) {
+                    Text("导出日志")
+                }
+            } header: {
+                Text("运行日志")
+            } footer: {
+                Text("闪退/连不上时导出发我定位。日志也镜像在「文件」App 的 Nexus运行日志.txt。")
+                    .font(.system(size: 13))
+            }
+            Section {
                 HStack(spacing: 8) {
-                    Text("导出日志").font(.body)
-                    Spacer()
-                    Image(systemName: "square.and.arrow.up")
+                    Text("版本").font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(versionText).font(.system(size: 13))
                 }
-                .frame(minHeight: PulseLayout.iconButtonSize)
-                .contentShape(Rectangle())
+            } header: {
+                Text("关于")
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
+        .navigationTitle("设置")
         .onAppear { logExportURL = AppLog.exportURL() }
         .fullScreenCover(isPresented: $showingLog,
                          onDismiss: { logExportURL = AppLog.exportURL() }) {
             LogView()
         }
-    }
-
-    private var aboutCard: some View {
-        InfoRow(label: "版本", value: versionText)
-            .padding(.horizontal, PulseLayout.cardPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .plainCard()
     }
 
     private var versionText: String {
