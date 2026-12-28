@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip -o /tmp/xcodegen.zip && unzip -q /tmp/xcodegen.zip -d /tmp && sudo cp /tmp/xcodegen/bin/xcodegen /usr/local/bin/xcodegen && xcodegen --version
       - name: Generate project
@@ -27,13 +27,13 @@ jobs:
           mkdir -p Payload && cp -R ~/Library/Developer/Xcode/DerivedData/Pulse-*/Build/Products/Release-iphoneos/Nexus.app Payload/ 2>/dev/null || find . -name Nexus.app -path "*Release-iphoneos*" -exec cp -R {} Payload/ \;
           zip -r Nexus.ipa Payload
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: Nexus-unsigned-ipa
           path: Nexus.ipa
       - name: Publish GitHub Release with unsigned IPA
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: Nexus.ipa
           fail_on_unmatched_files: true
