@@ -14,6 +14,8 @@ import Foundation
     /// 前台刷新间隔固定 15 秒（与历史采样对齐），无设置入口。
     static let refreshInterval: TimeInterval = 15
     private var refreshPending = false
+    private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
+    private var historyLoaded = false
     /// 保存失败提示（Keychain 写不进时不覆盖旧配置，见 save）。
     @Published var saveError: String?
     /// 上次保存时各设备的 token（内存值）。保存时据此同步 Keychain：
@@ -34,9 +36,7 @@ import Foundation
         // 旧共享容器，清理代码本身是死代码，已删。旧容器数据
         // 成孤儿，删 App 时由系统清。
         KeychainHelper.delete(key: "tailscaleAPIKey")
-        // 旧版备份原样复制过旧 JSON，可能含明文 token：启动即脱敏。
-        StoredDataBackup.scrubExisting(forKey: "servers")
-        StoredDataBackup.scrubExisting(forKey: "history")
+        // 旧版备份脱敏要整份 JSON 解析，放后台做，不堵启动首帧。
         // 逐元素容错解码：单个坏元素只丢它，整组失败/丢弃时
         // 先备份原始字节，不被种子/新保存覆盖冲掉。
         if let d = UserDefaults.standard.data(forKey: "servers") {
@@ -63,24 +63,9 @@ import Foundation
             r2s.url = HomeNetwork.r2sMetricsURL
             servers.insert(r2s, at: 0)
         }
-        if let d = UserDefaults.standard.data(forKey: "history") {
-            if let v = try? JSONDecoder().decode(
-                [UUID: [LossyDecodable<HistoryPoint>]].self, from: d) {
-                var dropped = false
-                history = v.mapValues { points in
-                    let kept = points.compactMap(\.value)
-                    if kept.count != points.count { dropped = true }
-                    return kept
-                }
-                if dropped { StoredDataBackup.preserve(d, forKey: "history") }
-            } else {
-                StoredDataBackup.preserve(d, forKey: "history")
-            }
-        }
-        let liveIDs = Set(servers.map(\.id))
-        history = HistoryPolicy.pruneGlobal(
-            history.filter { liveIDs.contains($0.key) }
-                .mapValues { HistoryPolicy.prune($0) })
+        // 历史整份解码（至多 20000 点）放后台：旧版在 init 主线程
+        // 同步解码，启动首帧/看门狗都被堵，是闪退与启动卡的嫌疑。
+        // 加载完成前 persistHistory 不落盘，避免新点覆盖旧历史。
         lastSavedServerTokens = Dictionary<UUID, String>(
             uniqueKeysWithValues: servers.map { ($0.id, $0.token) })
         // 旧 JSON 明文 token 已在解码时迁移进 Keychain；逐个回读验证都对得上，
@@ -91,6 +76,49 @@ import Foundation
         }
         if tokensMigrated { save() }
         restartTimer()
+        loadHistoryInBackground()
+    }
+
+    private func loadHistoryInBackground() {
+        let liveIDs = Set(servers.map(\.id))
+        Task.detached(priority: .utility) {
+            StoredDataBackup.scrubExisting(forKey: "servers")
+            StoredDataBackup.scrubExisting(forKey: "history")
+            var loaded: [UUID: [HistoryPoint]] = [:]
+            if let d = UserDefaults.standard.data(forKey: "history") {
+                if let v = try? JSONDecoder().decode(
+                    [UUID: [LossyDecodable<HistoryPoint>]].self, from: d) {
+                    var dropped = false
+                    loaded = v.mapValues { points in
+                        let kept = points.compactMap(\.value)
+                        if kept.count != points.count { dropped = true }
+                        return kept
+                    }
+                    if dropped { StoredDataBackup.preserve(d, forKey: "history") }
+                } else {
+                    StoredDataBackup.preserve(d, forKey: "history")
+                }
+            }
+            let pruned = HistoryPolicy.pruneGlobal(
+                loaded.filter { liveIDs.contains($0.key) }
+                    .mapValues { HistoryPolicy.prune($0) })
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                // 合并加载期间新采的点，按日期去重，不丢不重。
+                var merged = pruned
+                for (id, points) in self.history {
+                    var seen = Set((merged[id] ?? []).map(\.date))
+                    var combined = merged[id] ?? []
+                    for point in points where seen.insert(point.date).inserted {
+                        combined.append(point)
+                    }
+                    merged[id] = HistoryPolicy.prune(combined)
+                }
+                self.history = HistoryPolicy.pruneGlobal(merged)
+                self.historyLoaded = true
+                self.persistHistory()
+            }
+        }
     }
 
     /// 回到前台时数据已过期就立刻刷，不等下一个定时周期。
@@ -149,11 +177,10 @@ import Foundation
     /// 下拉刷新/编辑保存后不会拿到旧数据装作刷完了。
     func refresh() async {
         if refreshing {
+            // 等待者挂起等通知：旧版 50ms 自旋轮询在主线程
+            // 每秒醒 20 次，刷新越慢滑动越卡。
             refreshPending = true
-            while refreshing {
-                if Task.isCancelled { return }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
+            await withCheckedContinuation { refreshWaiters.append($0) }
             return
         }
         refreshing = true
@@ -162,6 +189,9 @@ import Foundation
             await performRefresh()
         } while refreshPending && !Task.isCancelled
         refreshing = false
+        let waiters = refreshWaiters
+        refreshWaiters = []
+        waiters.forEach { $0.resume() }
     }
 
     private func performRefresh() async {
@@ -274,6 +304,7 @@ import Foundation
     /// 历史落盘统一走串行队列：清空/删台的写入排在刷新快照之后，
     /// 旧快照不会把已清掉的历史又写回来；编码也不堵主线程。
     private func persistHistory() {
+        guard historyLoaded else { return }
         let snapshot = history
         Self.historyQueue.async {
             if snapshot.isEmpty {

@@ -68,44 +68,42 @@ enum PulseTheme: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// 文字/图标/线条色：浅色用深档压白卡，深色用亮档压炭灰卡。
-    var accent: Color {
-        switch self {
-        case .nexus: return Self.dynamic(0x1B5BD8, 0x7FB0FF)
-        case .emerald: return Self.dynamic(0x0B7A55, 0x4ADE9E)
-        case .ocean: return Self.dynamic(0x00709E, 0x4CC3E6)
-        case .violet: return Self.dynamic(0x6D4AC8, 0xB79CFF)
-        case .sunset: return Self.dynamic(0xBC5208, 0xFFAB6B)
-        case .rose: return Self.dynamic(0xBE2A61, 0xFF8FB3)
-        case .graphite: return Self.dynamic(0x3F4756, 0xC3CAD6)
-        }
-    }
+    /// 静态缓存：旧版每次访问都新建动态 UIColor，body 每轮
+    /// 几十处访问就是几十次分配+trait 解析，滚动掉帧。
+    var accent: Color { Self.accents[self] ?? Self.accents[.nexus]! }
+    private static let accents: [PulseTheme: Color] = [
+        .nexus: dynamic(0x1B5BD8, 0x7FB0FF),
+        .emerald: dynamic(0x0B7A55, 0x4ADE9E),
+        .ocean: dynamic(0x00709E, 0x4CC3E6),
+        .violet: dynamic(0x6D4AC8, 0xB79CFF),
+        .sunset: dynamic(0xBC5208, 0xFFAB6B),
+        .rose: dynamic(0xBE2A61, 0xFF8FB3),
+        .graphite: dynamic(0x3F4756, 0xC3CAD6),
+    ]
 
     /// 填充色：主按钮/选中芯片，配白字。深浅模式同色，
     /// 不随 accent 变亮，白字对比度不掉。
-    var fill: Color {
-        switch self {
-        case .nexus: return Self.rgb(0x1F63DC)
-        case .emerald: return Self.rgb(0x0B7A55)
-        case .ocean: return Self.rgb(0x00709E)
-        case .violet: return Self.rgb(0x6D4AC8)
-        case .sunset: return Self.rgb(0xBC5208)
-        case .rose: return Self.rgb(0xBE2A61)
-        case .graphite: return Self.rgb(0x454E5E)
-        }
-    }
+    var fill: Color { Self.fills[self] ?? Self.fills[.nexus]! }
+    private static let fills: [PulseTheme: Color] = [
+        .nexus: rgb(0x1F63DC), .emerald: rgb(0x0B7A55),
+        .ocean: rgb(0x00709E), .violet: rgb(0x6D4AC8),
+        .sunset: rgb(0xBC5208), .rose: rgb(0xBE2A61),
+        .graphite: rgb(0x454E5E),
+    ]
 
     /// 图表第二序列：同色相灰调，与 accent 一组不打架。
     var chartSecondary: Color {
-        switch self {
-        case .nexus: return Self.dynamic(0x7A8CA8, 0x93A5C0)
-        case .emerald: return Self.dynamic(0x7FA08F, 0x9DB8A9)
-        case .ocean: return Self.dynamic(0x7FA3B0, 0x9DBBC6)
-        case .violet: return Self.dynamic(0x9A8FB8, 0xB3A8CC)
-        case .sunset: return Self.dynamic(0xB08D7A, 0xC4A892)
-        case .rose: return Self.dynamic(0xB08A99, 0xC4A3B1)
-        case .graphite: return Self.dynamic(0x8A93A3, 0xA6AEBD)
-        }
+        Self.chartSecondaries[self] ?? Self.chartSecondaries[.nexus]!
     }
+    private static let chartSecondaries: [PulseTheme: Color] = [
+        .nexus: dynamic(0x7A8CA8, 0x93A5C0),
+        .emerald: dynamic(0x7FA08F, 0x9DB8A9),
+        .ocean: dynamic(0x7FA3B0, 0x9DBBC6),
+        .violet: dynamic(0x9A8FB8, 0xB3A8CC),
+        .sunset: dynamic(0xB08D7A, 0xC4A892),
+        .rose: dynamic(0xB08A99, 0xC4A3B1),
+        .graphite: dynamic(0x8A93A3, 0xA6AEBD),
+    ]
 
     /// 设置页色点：用填充色，所见即按钮色。
     var swatch: Color { fill }
@@ -458,8 +456,8 @@ struct InfoRow: View {
 
 // MARK: - 悬浮药丸底栏 + 纯色胶囊滑块
 //
-// 栏体 iOS 26 原生 glassEffect（非 interactive，不做触摸
-// 形变），低版本 ultraThinMaterial 回退；滑块是纯色胶囊，
+// 栏体不透明卡面平涂（毛玻璃背景模糊是真机掉帧来源，已撤）；
+// 滑块是纯色胶囊，
 // 可拖动、松手弹性吸附。无辉光/点阵/折射——那些是旧版
 // 滑块看着错位、拖动掉帧的来源，已全部删除。
 // iPhone 15 Pro Max 430pt 宽：左右边距 16 → 栏宽 398、
@@ -641,36 +639,15 @@ struct PulsePillTabBar: View {
     }
 }
 
-/// 药丸栏体：半透明磨砂透内容色 + 高光描边。
+/// 药丸栏体：不透明卡面 + 描边 + 轻阴影。
+/// 旧版 ultraThinMaterial/glassEffect 悬在滚动内容上，每帧都要
+/// 对身后内容做背景模糊，真机滑动卡顿的直接来源；不透明
+/// 平涂与卡片同口径，滑块对齐数学不变。
 private struct PulsePillGlass: ViewModifier {
-    @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            content
-                .glassEffect(.regular
-                    .tint(Color.primary.opacity(0.04)), in: .capsule)
-                .overlay(highlight)
-        } else {
-            material(content)
-        }
-        #else
-        material(content)
-        #endif
-    }
-
-    private func material(_ content: Content) -> some View {
         content
-            .background {
-                ZStack {
-                    Capsule().fill(.ultraThinMaterial)
-                    Capsule().fill(Color.primary.opacity(0.04))
-                }
-            }
-            .overlay(highlight)
-    }
-
-    private var highlight: some View {
-        Capsule().stroke(NexusPalette.stroke, lineWidth: 1)
+            .background(NexusPalette.card, in: Capsule())
+            .overlay(Capsule().stroke(NexusPalette.stroke, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
     }
 }

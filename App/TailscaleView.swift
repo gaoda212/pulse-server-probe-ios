@@ -17,7 +17,7 @@ enum DefaultTailscaleAgentClient {
         HomeNetwork.tailscaleURLs[1],
     ]
 
-    static func fetchStatus() async -> TailscaleStatus? {
+    nonisolated static func fetchStatus() async -> TailscaleStatus? {
         for endpoint in endpoints {
             guard let url = URL(string: endpoint) else { continue }
             var request = URLRequest(url: url)

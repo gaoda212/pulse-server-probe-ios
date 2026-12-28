@@ -23,27 +23,26 @@ struct ContentView: View {
     @State private var keyboardVisible = false
 
     var body: some View {
-        TabView(selection: $tab) {
-            NavigationStack { SurgeControlView(store: surgeStore) }
-                .environmentObject(store)
-                .environmentObject(surgeStore)
-                .tag(PulseTab.surge)
-            NavigationStack { R2SPageView() }
-                .environmentObject(store)
-                .tag(PulseTab.r2s)
-            NavigationStack { TailscaleView() }
-                .environmentObject(store)
-                .tag(PulseTab.tailscale)
-            NavigationStack { MCPCommandsView() }
-                .environmentObject(surgeStore)
-                .tag(PulseTab.mcp)
-            NavigationStack { SettingsView() }
-                .environmentObject(store)
-                .environmentObject(surgeStore)
-                .tag(PulseTab.settings)
+        // 只渲染当前页：TabView 五页常驻时，任一 Store 发布都会
+        // 让离屏页（图表/策略组/MCP 列表）跟着整树重算，真机
+        // 滑动卡顿与内存常驻的主因。状态都在 Store 里，切页不丢数据；
+        // 最近请求 3 秒轮询也随 Surge 页消失自动取消。
+        Group {
+            switch tab {
+            case .surge:
+                NavigationStack { SurgeControlView(store: surgeStore) }
+            case .r2s:
+                NavigationStack { R2SPageView() }
+            case .tailscale:
+                NavigationStack { TailscaleView() }
+            case .mcp:
+                NavigationStack { MCPCommandsView() }
+            case .settings:
+                NavigationStack { SettingsView() }
+            }
         }
-        // 系统底栏隐藏，改悬浮液态玻璃药丸（同 Orbit 口径）。
-        .toolbar(.hidden, for: .tabBar)
+        .environmentObject(store)
+        .environmentObject(surgeStore)
         .safeAreaInset(edge: .bottom) {
             if !keyboardVisible {
                 PulsePillTabBar(selection: $tab)
@@ -160,6 +159,7 @@ struct DetailView: View {
                     }
                     .chartYScale(domain: 0...100)
                     .frame(height: 180)
+                    .transaction { $0.animation = nil }
                     Text("强调色 CPU · 灰调内存 · 灰色磁盘")
                         .font(.caption2).foregroundStyle(.secondary)
                     if let cpuSummaryText {
@@ -177,6 +177,7 @@ struct DetailView: View {
                             .foregroundStyle(theme.accent.opacity(0.12))
                     }
                     .frame(height: 120)
+                    .transaction { $0.animation = nil }
                     if let latencySummaryText {
                         Text(latencySummaryText)
                             .font(.caption2).foregroundStyle(.secondary)
@@ -192,6 +193,7 @@ struct DetailView: View {
                             .foregroundStyle(theme.chartSecondary)
                     }
                     .frame(height: 120)
+                    .transaction { $0.animation = nil }
                     Text("强调色负载 · 灰调 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard

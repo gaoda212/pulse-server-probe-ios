@@ -193,7 +193,9 @@ enum ProbeClient {
     /// HTTP 探活只看状态码，body 读到 64KB 就断开不再下载。
     static let httpPingLimit = 64 * 1024
 
-    static func fetch(_ s: ServerNode) async -> Metrics {
+    /// nonisolated：Store 是 @MainActor，任务组子任务默认继承主线程，
+    /// JSON 解析会堵滑动；标 nonisolated 后在后台执行。
+    nonisolated static func fetch(_ s: ServerNode) async -> Metrics {
         let start = Date()
         // 公网明文 http 不发送 Token：拦截在发请求前，文案说清改法。
         // 私网/tailnet http 与 https 照常（Agent 私网免 token、

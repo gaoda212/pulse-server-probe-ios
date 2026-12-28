@@ -98,7 +98,8 @@ struct SurgeMCPClient {
 
     /// 调用一个 MCP 工具，返回 result.content[0].text 解析出的 JSON 数据。
     /// text 不是 JSON 时，把原文包成 JSON 字符串数据返回，调用方按需处理。
-    func call(tool: String, arguments: [String: Any] = [:]) async throws -> Data {
+    /// nonisolated：策略组/请求响应解码不在主线程做。
+    nonisolated func call(tool: String, arguments: [String: Any] = [:]) async throws -> Data {
         guard !key.isEmpty else { throw SurgeMCPError.notConfigured }
         guard let url = URL(string: URLCredentials.stripURLCredentials(config.endpoint)),
               let scheme = url.scheme, scheme == "https" || scheme == "http" else {
@@ -139,7 +140,7 @@ struct SurgeMCPClient {
     }
 
     /// 调用工具并把内层 JSON 解码成模型。
-    func call<T: Decodable>(_ type: T.Type, tool: String,
+    nonisolated func call<T: Decodable>(_ type: T.Type, tool: String,
                             arguments: [String: Any] = [:]) async throws -> T {
         let data = try await call(tool: tool, arguments: arguments)
         guard JSONGuard.isSafe(data) else {
@@ -238,6 +239,9 @@ struct SurgeMCPClient {
 @MainActor final class SurgeMCPStore: ObservableObject {
     @Published var status: SurgeStatus?
     @Published var groups: [SurgePolicyGroup] = []
+    /// 可测速组数随 groups 一起算好发布：界面 body 每轮
+    /// 逐组过滤全部选项（大组上千项）是白扫。
+    @Published var testableGroupCount = 0
     @Published var requests: [SurgeRequest] = []
     /// 最近一次测速结果，按节点名索引。
     @Published var testResults: [String: SurgePolicyTestResult] = [:]
@@ -300,6 +304,7 @@ struct SurgeMCPClient {
         } else {
             status = nil
             groups = []
+            testableGroupCount = 0
             requests = []
             lastError = SurgeMCPError.notConfigured.errorDescription
         }
@@ -375,7 +380,12 @@ struct SurgeMCPClient {
             probe.uptime = status?.uptime
             let statusChanged = probe != status
             if statusChanged { status = newStatus }
-            if newGroups != groups { groups = newGroups }
+            if newGroups != groups {
+                groups = newGroups
+                testableGroupCount = newGroups.filter {
+                    $0.options.contains { !$0.isGroup && $0.enabled }
+                }.count
+            }
             if lastError != nil { lastError = nil }
             if statusChanged || lastUpdatedAt == nil
                 || Date().timeIntervalSince(lastUpdatedAt!) >= 60 {

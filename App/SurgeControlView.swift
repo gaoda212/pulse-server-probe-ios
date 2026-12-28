@@ -74,7 +74,7 @@ struct SurgeControlView: View {
         // testableGroups 要逐组过滤选项，旧版 body 里各算 2–3 遍，
         // 请求列表 3 秒轮询发布时整页跟着白扫。
         let visible = visibleGroups
-        let testableCount = testableGroups.count
+        let testableCount = store.testableGroupCount
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 if let error = store.lastError, !error.isEmpty, store.isConfigured {
