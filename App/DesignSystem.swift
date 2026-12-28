@@ -15,17 +15,17 @@ import UIKit
 
 enum NexusPalette {
     /// 页面底：浅色浅灰画布，深色中性近黑。
+    /// 页面底：系统底（浅白/深黑），同 Surge Panel Pro。
     static let pageBackground = dynamic(
-        dark: UIColor(red: 0.055, green: 0.059, blue: 0.067, alpha: 1),
-        light: UIColor(red: 0.949, green: 0.953, blue: 0.961, alpha: 1))
-    /// 卡面：浅色纯白，深色抬升一档的中性灰。
-    static let card = dynamic(
-        dark: UIColor(red: 0.110, green: 0.118, blue: 0.133, alpha: 1),
+        dark: .black,
         light: .white)
-    /// 卡内嵌块（统计块/输入框底/次按钮）。
-    static let inset = dynamic(
-        dark: UIColor(red: 0.157, green: 0.165, blue: 0.180, alpha: 1),
-        light: UIColor(red: 0.929, green: 0.937, blue: 0.949, alpha: 1))
+    /// 卡面：半透明灰 rgba(128,128,128,0.14)，深浅模式同值，
+    /// 无描边无阴影，16pt 连续圆角（1:1 还原 SPP PanelCard）。
+    static let card = Color(red: 128 / 255, green: 128 / 255,
+                            blue: 128 / 255, opacity: 0.14)
+    /// 卡内嵌块/轨道：半透明灰深一档 0.22。
+    static let inset = Color(red: 128 / 255, green: 128 / 255,
+                             blue: 128 / 255, opacity: 0.22)
     /// 弱边框：只分层，不描彩边。
     static let stroke = dynamic(
         dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.08),
@@ -179,10 +179,7 @@ private struct NexusCardModifier: ViewModifier {
                         in: RoundedRectangle(
                             cornerRadius: PulseLayout.cardRadius,
                             style: .continuous))
-            .overlay(RoundedRectangle(
-                        cornerRadius: PulseLayout.cardRadius,
-                        style: .continuous)
-                .stroke(NexusPalette.stroke, lineWidth: 1))
+
     }
 }
 
@@ -785,8 +782,8 @@ struct PulsePillTabBar: View {
 private struct PulsePillGlass: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .background(NexusPalette.card, in: Capsule())
-            .overlay(Capsule().stroke(NexusPalette.stroke, lineWidth: 1))
+            .background(NexusPalette.pageBackground, in: Capsule())
+            .overlay(Capsule().stroke(NexusPalette.inset, lineWidth: 1))
             .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
     }
 }

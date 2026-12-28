@@ -393,7 +393,7 @@ struct DetailView: View {
                                   @ViewBuilder content: @escaping ([HistoryPoint]) -> Content)
         -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
+            Text(title).font(.system(size: 15, weight: .semibold))
             if history.count < 2 {
                 Text("刷新两次后显示曲线")
                     .font(.caption).foregroundStyle(.secondary)
