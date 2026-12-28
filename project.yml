@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.12.43"
-    CURRENT_PROJECT_VERSION: "58"
+    MARKETING_VERSION: "0.12.44"
+    CURRENT_PROJECT_VERSION: "59"
 targets:
   Pulse:
     type: application

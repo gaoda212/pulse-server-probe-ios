@@ -1,6 +1,5 @@
 import SwiftUI
 import Charts
-import UIKit
 
 /// 本地外观：深浅色，设置页「通用」可换。强调色 PulseTheme 在 DesignSystem。
 enum PulseAppearance: String, CaseIterable, Identifiable {
@@ -12,7 +11,7 @@ enum PulseAppearance: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     // 根视图不观察 Store（普通 let 传入）：任一数据发布不再
-    // 让根视图+四页+药丸整树重算，各页自己观察自己的 Store。
+    // 让根视图+五页整树重算，各页自己观察自己的 Store。
     let store: ServerStore
     let surgeStore: SurgeMCPStore
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
@@ -20,49 +19,23 @@ struct ContentView: View {
     @State private var tab: PulseTab = .surge
     private var theme: PulseTheme { PulseTheme(rawValue: themeRaw) ?? .nexus }
 
-    @State private var keyboardVisible = false
-
     var body: some View {
-        // 只渲染当前页：TabView 五页常驻时，任一 Store 发布都会
-        // 让离屏页（图表/策略组/MCP 列表）跟着整树重算，真机
-        // 滑动卡顿与内存常驻的主因。状态都在 Store 里，切页不丢数据；
-        // 最近请求 3 秒轮询也随 Surge 页消失自动取消。
-        Group {
-            switch tab {
-            case .surge:
-                NavigationStack { SurgeControlView(store: surgeStore) }
-            case .r2s:
-                NavigationStack { R2SPageView() }
-            case .tailscale:
-                NavigationStack { TailscaleView() }
-            case .mcp:
-                NavigationStack { MCPCommandsView() }
-            case .settings:
-                NavigationStack { SettingsView() }
-            }
+        // 原生 TabView（完全按 Surge Panel Pro 全屏口径）：
+        // 系统底栏 + tabItem 图标文字，选中色跟全局强调色。
+        // 只渲染当前页内容防离屏重算卡顿：
+        // 非当前页只留空占位，Store 发布不拖离屏页整树重算；
+        // 状态都在 Store 里，切页不丢数据。
+        TabView(selection: $tab) {
+            tabPage(.surge) { SurgeControlView(store: surgeStore) }
+            tabPage(.r2s) { R2SPageView() }
+            tabPage(.tailscale) { TailscaleView() }
+            tabPage(.mcp) { MCPCommandsView() }
+            tabPage(.settings) { SettingsView() }
         }
+        .modifier(TabBarMinimizeOnScroll())
         .environmentObject(store)
         .environmentObject(surgeStore)
-        .safeAreaInset(edge: .bottom) {
-            if !keyboardVisible {
-                PulsePillTabBar(selection: $tab)
-                    // iPad 上不整宽拉伸，药丸保持手机口径宽度居中。
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
-                    // 真机反馈药丸偏高：safeAreaInset 把它顶在
-                    // 安全区上方（15 Pro Max 底部安全区 34pt，
-                    // 药丸底边离屏底约 38pt）。视觉下移 16pt
-                    // 探入 Home 指示条区，像系统悬浮底栏；布局
-                    // 占位不变，页面底部留白不受影响。
-                    .offset(y: 16)
-            }
-        }
         .onChange(of: tab) { AppLog.log("切页", $0.rawValue) }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .environment(\.nexusTheme, theme)
         .tint(theme.accent)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
@@ -72,6 +45,24 @@ struct ContentView: View {
                 await surgeStore.refresh()
             }
         }
+    }
+
+    @ViewBuilder
+    private func tabPage<Content: View>(
+        _ page: PulseTab, @ViewBuilder content: () -> Content
+    ) -> some View {
+        NavigationStack {
+            if tab == page {
+                content()
+            } else {
+                Color.clear
+            }
+        }
+        .tabItem {
+            Label(page.rawValue,
+                  systemImage: tab == page ? page.selectedIcon : page.icon)
+        }
+        .tag(page)
     }
 
 }
@@ -216,7 +207,7 @@ struct DetailView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.pillClearance)
+            .padding(.bottom, PulseLayout.tabBarClearance)
         }
         .pulsePage()
         .navigationTitle(live.name)
@@ -573,7 +564,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.pillClearance)
+            .padding(.bottom, PulseLayout.tabBarClearance)
         }
         .pulsePage()
         .navigationTitle("设置")
@@ -761,6 +752,18 @@ struct LogView: View {
                 }
                 Button("取消", role: .cancel) {}
             }
+        }
+    }
+}
+
+/// Panel Pro 全屏口径：下滑滚动时原生底栏最小化（iOS 26+），
+/// 低版本保持常驻底栏。
+private struct TabBarMinimizeOnScroll: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
         }
     }
 }

@@ -9,7 +9,7 @@ import UIKit
 //    绿=在线、红=危险/离线、橙=警告只作状态反馈，不跟强调色混，
 //    不用多色渐变抢层级。
 // 2. 卡片平涂：去掉点阵、辉光、环境光与渐变描边（真机像脏点且费电）；
-//    玻璃只留底部药丸（iOS 26 原生，低版本材质回退）。
+//    底栏用原生 TabView（完全按 Surge Panel Pro）。
 // 3. 按钮胶囊：主（强调色填充）、次（浅灰填充）、图标（44×44），命中区 ≥44pt。
 // 4. 间距 4 的倍数：页边距 16、卡间距 12、卡内边距 16、行内 8。
 
@@ -53,7 +53,7 @@ enum NexusPalette {
 // MARK: - 强调色（全局驱动）
 //
 // 设置里选的强调色经 Environment 注入根视图，五页所有主操作、
-// 选中态、药丸滑块、图标徽章、图表主序列全跟随，不再写死蓝。
+// 选中态、原生底栏、图标徽章、图表主序列全跟随，不再写死蓝。
 // 每套配三色：accent（文字/图标/线条，浅色深一档、深色亮一档，
 // 对卡面对比度浅色 ≥4.8、深色 ≥7.3）、fill（主按钮/芯片填充，
 // 白字对比度 ≥4.8，深浅模式同色）、chartSecondary（图表第二
@@ -146,10 +146,9 @@ enum PulseLayout {
     static let iconButtonSize: CGFloat = 44
     static let chipHeight: CGFloat = 36
     static let menuRowHeight: CGFloat = 56
-    /// 滚动内容底部留白：药丸高 54 + 下探 16 + 间距。
-    /// 旧值 72 小于药丸顶边离屏底的 76，最后一张卡/按钮
-    /// 会被药丸盖住一截（真机反馈覆盖）。
-    static let pillClearance: CGFloat = 96
+    /// 滚动内容底部留白：原生 TabView 底栏由系统安全区
+    /// 自动避让，这里只留一档呼吸间距，最后一张卡不贴栏。
+    static let tabBarClearance: CGFloat = 24
 }
 
 /// 页面背景：纯中性画布，不加光晕。层级靠卡片与留白。
@@ -590,15 +589,7 @@ struct RankingBar: View {
     }
 }
 
-// MARK: - 悬浮药丸底栏 + 纯色胶囊滑块
-//
-// 栏体不透明卡面平涂（毛玻璃背景模糊是真机掉帧来源，已撤）；
-// 滑块是纯色胶囊，
-// 可拖动、松手弹性吸附。无辉光/点阵/折射——那些是旧版
-// 滑块看着错位、拖动掉帧的来源，已全部删除。
-// iPhone 15 Pro Max 430pt 宽：左右边距 16 → 栏宽 398、
-// 高 54，五项每项约 76×44，图标 19pt + 小字 10pt。
-// 键盘弹出时由根视图收起。
+// MARK: - 原生 TabView 底栏（完全按 Surge Panel Pro）
 
 /// 家庭网络中控 Tab：Surge / R2S / Tailscale / MCP / 设置。
 /// 设置单列一页，不再在各页顶部重复出现。
@@ -626,164 +617,5 @@ enum PulseTab: String, CaseIterable, Identifiable {
         case .mcp: return "terminal.fill"
         case .settings: return "gearshape.fill"
         }
-    }
-}
-
-struct PulsePillTabBar: View {
-    @Environment(\.nexusTheme) private var theme
-    @Binding var selection: PulseTab
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 滑块定版（2026-12-27 多轮真机反馈后推倒重写）：
-    /// 旧版错位/卡顿的来源全删——1.7 项宽的辉光椭圆（视觉
-    /// 中心被拉偏、看着像卡在两项之间）、透镜 glassEffect
-    /// interactive 触摸形变、图标折射缩放+双层交叉淡化
-    /// （拖动每帧重绘 16 个图标/文字）、整栏 animation。
-    /// 现在只有一块纯色胶囊滑块：宽=一项、左边缘=
-    /// 位置×步距，与第 i 项左边缘严格重合，不做中心换算，
-    /// 数学上不可能错位。位置只由 GestureState 驱动，
-    /// 手势结束/被系统取消自动复位回选中项。
-    private struct DragState: Equatable {
-        var position: CGFloat?
-        var cancelled = false
-    }
-    @GestureState private var drag = DragState()
-    @State private var haptic = UISelectionFeedbackGenerator()
-    private let spacing: CGFloat = 2
-    private let itemHeight: CGFloat = 44
-    private var tabs: [PulseTab] { PulseTab.allCases }
-    private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
-    private var effectivePosition: CGFloat {
-        drag.position ?? CGFloat(selectedIndex)
-    }
-    private var highlightedIndex: Int { nearestIndex(effectivePosition) }
-    private var snapAnimation: Animation {
-        reduceMotion
-            ? .easeOut(duration: 0.15)
-            : .spring(response: 0.32, dampingFraction: 0.86)
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let count = CGFloat(tabs.count)
-            let innerWidth = max(0, geo.size.width - 10)
-            let itemWidth = max(0, (innerWidth - spacing * (count - 1)) / count)
-            let step = itemWidth + spacing
-            ZStack(alignment: .leading) {
-                // 滑块：左边缘对齐，offset 钳在栏内。
-                Capsule()
-                    .fill(theme.accent.opacity(0.16))
-                    .overlay(Capsule().stroke(
-                        theme.accent.opacity(0.35), lineWidth: 1))
-                    .frame(width: itemWidth, height: itemHeight)
-                    .offset(x: min(max(effectivePosition * step, 0),
-                                   max(innerWidth - itemWidth, 0)))
-                    // 动画只挂滑块本身：拖动中直接跟手（无动画），
-                    // 松手/取消/点按时弹性落到选中项；页面切换
-                    // 不带动画，不拖累 TabView 转场。
-                    .animation(drag.position == nil ? snapAnimation : nil,
-                               value: effectivePosition)
-                HStack(spacing: spacing) {
-                    ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
-                        item(tab, index: index, width: itemWidth)
-                    }
-                }
-            }
-            .frame(width: innerWidth, height: itemHeight, alignment: .leading)
-            .padding(5)
-            .contentShape(Capsule())
-            .gesture(dragGesture(step: step, itemWidth: itemWidth))
-        }
-        .frame(height: itemHeight + 10)
-        .modifier(PulsePillGlass())
-        .onChange(of: highlightedIndex) { _ in
-            if drag.position != nil { haptic.selectionChanged() }
-        }
-        .onAppear { haptic.prepare() }
-    }
-
-    private func item(_ tab: PulseTab, index: Int, width: CGFloat) -> some View {
-        let highlighted = highlightedIndex == index
-        return VStack(spacing: 2) {
-            Image(systemName: highlighted ? tab.selectedIcon : tab.icon)
-                .font(.system(size: 19, weight: .semibold))
-                .frame(height: 22)
-            Text(tab.rawValue)
-                .font(.system(size: 10,
-                              weight: highlighted ? .semibold : .regular))
-                .lineLimit(1)
-        }
-        .foregroundStyle(highlighted ? theme.accent : Color.secondary)
-        .frame(width: width, height: itemHeight)
-        .contentShape(Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tab.rawValue)
-        .accessibilityAddTraits(selection == tab
-            ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityAction { selection = tab }
-    }
-
-    /// 手指 x → 滑块连续位置（x 含 5pt 内边距）；
-    /// 两端橡皮筋阻尼，滑块不冲出栏体。
-    private func position(forX x: CGFloat, step: CGFloat,
-                          itemWidth: CGFloat) -> CGFloat {
-        let raw = (x - 5 - itemWidth / 2) / step
-        let maxPosition = CGFloat(tabs.count - 1)
-        if raw < 0 { return max(raw * 0.35, -0.14) }
-        if raw > maxPosition {
-            return min(maxPosition + (raw - maxPosition) * 0.35,
-                       maxPosition + 0.14)
-        }
-        return raw
-    }
-
-    private func dragGesture(step: CGFloat, itemWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($drag) { value, state, _ in
-                if state.cancelled { return }
-                // 竖向滑出药丸取消：滑块回选中项，松手不切换。
-                if abs(value.translation.height) > 44,
-                   abs(value.translation.height)
-                       > abs(value.translation.width) * 1.5 {
-                    state.cancelled = true
-                    state.position = nil
-                    return
-                }
-                state.position = position(forX: value.location.x,
-                                          step: step, itemWidth: itemWidth)
-            }
-            .onEnded { value in
-                if abs(value.translation.height) > 44,
-                   abs(value.translation.height)
-                       > abs(value.translation.width) * 1.5 {
-                    return
-                }
-                // 落点以手指实际位置为准，预测只修正 ±0.5 项。
-                // 不用 withAnimation 切 selection：页面瞬时切换，
-                // 滑块靠自身 animation 滑动，不卡转场。
-                let finger = position(forX: value.location.x,
-                                      step: step, itemWidth: itemWidth)
-                let predicted = position(forX: value.predictedEndLocation.x,
-                                         step: step, itemWidth: itemWidth)
-                let target = nearestIndex(
-                    finger + min(max(predicted - finger, -0.5), 0.5))
-                selection = tabs[target]
-            }
-    }
-
-    private func nearestIndex(_ pos: CGFloat) -> Int {
-        min(max(Int(pos.rounded()), 0), tabs.count - 1)
-    }
-}
-
-/// 药丸栏体：不透明卡面 + 描边 + 轻阴影。
-/// 旧版 ultraThinMaterial/glassEffect 悬在滚动内容上，每帧都要
-/// 对身后内容做背景模糊，真机滑动卡顿的直接来源；不透明
-/// 平涂与卡片同口径，滑块对齐数学不变。
-private struct PulsePillGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(NexusPalette.pageBackground, in: Capsule())
-            .overlay(Capsule().stroke(NexusPalette.inset, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
     }
 }

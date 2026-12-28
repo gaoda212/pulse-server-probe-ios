@@ -93,8 +93,8 @@ struct SurgeControlView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            // 底部悬浮药丸占位，避免最后一张卡被药丸盖住。
-            .padding(.bottom, PulseLayout.pillClearance)
+            // 底部呼吸间距，原生底栏由系统安全区避让。
+            .padding(.bottom, PulseLayout.tabBarClearance)
         }
         .pulsePage()
         .navigationTitle("Surge")

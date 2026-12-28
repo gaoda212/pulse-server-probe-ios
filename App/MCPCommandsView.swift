@@ -285,7 +285,7 @@ struct MCPCommandsView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.pillClearance)
+            .padding(.bottom, PulseLayout.tabBarClearance)
         }
         .pulsePage()
         .navigationTitle("MCP")
@@ -508,7 +508,7 @@ struct MCPCommandDetailView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, PulseLayout.pillClearance)
+            .padding(.bottom, PulseLayout.tabBarClearance)
         }
         .pulsePage()
         .navigationTitle(command.title)
@@ -535,9 +535,9 @@ struct MCPCommandDetailView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.top, 8)
-            // 执行按钮粘底时药丸浮在它上面：底部多留药丸
-            // 高度，按钮整体抬到药丸上方，不被覆盖。
-            .padding(.bottom, PulseLayout.pillClearance - 24)
+            // 执行按钮粘底：原生底栏由系统安全区避让，
+            // safeAreaInset 自动坐在底栏上方，不被遮挡。
+            .padding(.bottom, 8)
             .background(NexusPalette.pageBackground)
         }
         .confirmationDialog("执行「\(command.title)」？",
