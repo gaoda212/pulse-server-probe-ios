@@ -50,8 +50,6 @@ extension ServerNode {
             issues.append("主机 / IP 格式不对")
         }
         if !(1...65535).contains(port) { issues.append("TCP 端口要在 1–65535") }
-        // SSH/价格/配额等旧字段已无编辑入口，不再校验：旧数据越界
-        // 时用户在编辑页无处可改，校验只会把保存堵死。
         return issues
     }
 }
@@ -72,7 +70,6 @@ struct AlertIssue: Equatable {
         case "swap": return "Swap"
         case "load": return "负载"
         case "latency": return "延迟"
-        case "traffic": return "流量"
         default: return key
         }
     }
@@ -80,10 +77,7 @@ struct AlertIssue: Equatable {
 
 enum AlertEngine {
     /// 当前命中的告警；离线时只报离线，不叠加阈值噪音。
-    /// trafficUsageGB 是本账期已用流量（由调用方按历史基线算，见 TrafficQuota）；
-    /// 传 nil 时退回累计流量。不能直接拿开机累计量比月配额，跑久了必误报。
-    static func issues(server s: ServerNode, metrics m: Metrics,
-                       trafficUsageGB: Double? = nil) -> [AlertIssue] {
+    static func issues(server s: ServerNode, metrics m: Metrics) -> [AlertIssue] {
         guard s.alertsEnabled else { return [] }
         if !m.online { return [AlertIssue(key: "offline", message: "离线")] }
         var out: [AlertIssue] = []
@@ -96,15 +90,6 @@ enum AlertEngine {
         }
         if s.latencyAlertMs > 0, let v = m.latencyMs, v > Double(s.latencyAlertMs) {
             out.append(.init(key: "latency", message: "延迟 \(Int(v)) ms"))
-        }
-        if s.trafficQuotaGB > 0, let usedGB = trafficUsageGB
-            ?? m.trafficTotal.map({ $0 / 1073741824 }) {
-            if usedGB > s.trafficQuotaGB {
-                out.append(.init(key: "traffic",
-                                 message: "流量超额 \(String(format: "%.1f", usedGB))/\(Int(s.trafficQuotaGB)) GB"))
-            } else if usedGB > s.trafficQuotaGB * 0.9 {
-                out.append(.init(key: "traffic", message: "流量已用 90%"))
-            }
         }
         return out
     }
@@ -651,53 +636,5 @@ enum HistoryStats {
         guard !values.isEmpty else { return nil }
         return (values.min()!, values.reduce(0, +) / Double(values.count),
                 percentile(values, 0.95) ?? 0, values.max()!)
-    }
-}
-
-// MARK: - 流量账期（纯函数，可单测）
-
-enum TrafficQuota {
-    /// 某月重置日对应的日期（超过当月天数钳到月末），当天 00:00。
-    static func resetDate(resetDay: Int, year: Int, month: Int,
-                          calendar: Calendar = .current) -> Date {
-        var comps = DateComponents(year: year, month: month, day: 1)
-        let first = calendar.date(from: comps) ?? Date()
-        let daysInMonth = calendar.range(of: .day, in: .month, for: first)?.count ?? 30
-        comps.day = min(max(resetDay, 1), daysInMonth)
-        return calendar.date(from: comps) ?? first
-    }
-
-    /// 当前账期开始时刻（最近一次重置日 00:00）。
-    static func cycleStart(resetDay: Int, now: Date = Date(),
-                           calendar: Calendar = .current) -> Date {
-        let year = calendar.component(.year, from: now)
-        let month = calendar.component(.month, from: now)
-        let thisMonth = resetDate(resetDay: resetDay, year: year, month: month, calendar: calendar)
-        if now >= thisMonth { return thisMonth }
-        let prev = calendar.date(byAdding: .month, value: -1, to: thisMonth) ?? thisMonth
-        return resetDate(resetDay: resetDay, year: calendar.component(.year, from: prev),
-                         month: calendar.component(.month, from: prev), calendar: calendar)
-    }
-
-    /// 本账期已用流量（字节）。Agent 报的是开机累计量，必须减掉账期开始时的
-    /// 基线（历史里账期开始前最后一个点）；没有基线返回 nil（数据不足，
-    /// 调用方不要拿累计量冒充本期用量）。计数器因重启变小则按当前累计量算。
-    static func cycleUsage(currentTotal: Double?, history: [HistoryPoint],
-                           resetDay: Int, now: Date = Date(),
-                           calendar: Calendar = .current) -> Double? {
-        guard let currentTotal, currentTotal.isFinite else { return nil }
-        let start = cycleStart(resetDay: resetDay, now: now, calendar: calendar)
-        // 历史按时间有序（HistoryPolicy.prune 保证）：二分找账期开始前
-        // 最后一个点，不再每轮渲染全扫至多 6000 点。
-        var lo = 0, hi = history.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if history[mid].date <= start { lo = mid + 1 } else { hi = mid }
-        }
-        guard lo > 0 else { return nil }
-        let baseline = history[lo - 1]
-        let baseTotal = baseline.trafficIn + baseline.trafficOut
-        if currentTotal < baseTotal { return currentTotal }
-        return currentTotal - baseTotal
     }
 }

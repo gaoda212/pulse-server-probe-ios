@@ -95,9 +95,6 @@ struct PulseWidgetView: View {
             Circle().fill(s.online ? Color.green : Color.red).frame(width: 8, height: 8)
             Text(s.name).font(.caption).lineLimit(1)
             Spacer()
-            if let days = s.daysToExpiry, days <= 7 {
-                Text(days < 0 ? "已过期" : "\(days)天").font(.caption2).foregroundStyle(.orange)
-            }
             Text(s.cpu.flatMap { $0.isFinite ? "\(Int(min(max($0, 0), 100)))%" : nil }
                  ?? "—").font(.caption.monospacedDigit())
         }
@@ -114,7 +111,7 @@ struct PulseWidget: Widget {
             }
         }
         .configurationDisplayName("Nexus 服务器")
-        .description("在线状态、CPU 与到期提醒；可在 App 设置里选显示哪几台")
+        .description("家庭网络设备在线状态与 CPU")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular])
     }
 }

@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 // 通知渠道：只保留告警转发（OpsNotifier），Store 告警时调用。
 // 设置页只留通用/关于，渠道填写入口已撤（已填的渠道照常转发）。

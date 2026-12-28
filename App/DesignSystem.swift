@@ -15,9 +15,8 @@ import UIKit
 enum NexusPalette {
     /// 唯一主色：主操作、选中态、链接。克制，不再多色环境光。
     static let accent = Color(red: 0.11, green: 0.38, blue: 0.92)
-    /// 旧名别名（图表第二序列用中性灰蓝，与主色拉开但不抢眼）。
-    static let indigo = Color(red: 0.42, green: 0.48, blue: 0.60)
-    static let cyan = accent
+    /// 图表第二序列：中性灰蓝，与主色拉开但不抢眼。
+    static let chartSecondary = Color(red: 0.42, green: 0.48, blue: 0.60)
     /// 页面底：浅色浅灰画布，深色中性近黑。
     static let pageBackground = dynamic(
         dark: UIColor(red: 0.055, green: 0.059, blue: 0.067, alpha: 1),
@@ -69,8 +68,7 @@ extension View {
             .background(PulseBackground())
     }
 
-    /// 头卡与普通卡同一平涂样式（旧名保留）：白卡 + 弱边框 + 轻阴影。
-    func heroGlass() -> some View { modifier(NexusCardModifier()) }
+    /// 全部卡片同一平涂样式：白卡 + 弱边框，无阴影（滚动不掉帧）。
     func plainCard() -> some View { modifier(NexusCardModifier()) }
 }
 
@@ -168,10 +166,16 @@ struct PulseChip: View {
 /// 分区标题：标题 + 右侧等宽说明，层级靠字重与间距，不加装饰条。
 struct SectionHeader: View {
     let title: String
+    var subtitle: String?
     var trailing: String?
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title).font(.headline)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.headline)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Spacer()
             if let trailing {
                 Text(trailing)
@@ -179,8 +183,73 @@ struct SectionHeader: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.top, 8)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 统一图标徽章：38×38 浅色底 + 17pt 图标，五页行首全用它，
+/// 不再各页自定尺寸/圆角/透明度。
+struct IconBadge: View {
+    let systemImage: String
+    var color: Color = NexusPalette.accent
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 38, height: 38)
+            .background(color.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 11))
+    }
+}
+
+/// 统一小徽标：状态/类型胶囊，五页同一字号内边距。
+struct BadgePill: View {
+    let title: String
+    var color: Color = NexusPalette.accent
+    var body: some View {
+        Text(title)
+            .font(.caption2.bold())
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+/// 事实行：小标签在上、数值在下。状态卡底部一排事实全用它，
+/// 等宽左对齐，不再各页自写 VStack。
+struct FactItem: View {
+    let title: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.subheadline.bold()).lineLimit(1)
+                .minimumScaleFactor(0.7).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 指标块：标签在上、数值在下、左对齐内嵌底。R2S 核心指标与
+/// Tailscale 总览共用，数值没变不重绘。
+struct MetricTile: View, Equatable {
+    let title: String
+    let value: String
+    init(_ title: String, _ value: String) {
+        self.title = title
+        self.value = value
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(value).font(.subheadline.bold()).lineLimit(1)
+                .minimumScaleFactor(0.7).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(NexusPalette.inset,
+                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
     }
 }
 
@@ -212,26 +281,7 @@ struct EmptyStateCard: View {
         }
         .frame(maxWidth: .infinity)
         .padding(PulseLayout.cardPadding)
-        .heroGlass()
-    }
-}
-
-/// 小统计块：大数值 + 标签，深内嵌底。Equatable，值没变不重绘。
-struct StatTile: View, Equatable {
-    let title: String
-    let value: String
-    var body: some View {
-        VStack(spacing: 3) {
-            Text(value)
-                .font(.system(size: 17, weight: .bold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.65)
-                .monospacedDigit()
-            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(NexusPalette.inset,
-                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
+        .plainCard()
     }
 }
 
@@ -262,7 +312,7 @@ struct RingGauge: View, Equatable {
                 Circle().stroke(NexusPalette.inset, lineWidth: 8)
                 Circle()
                     .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
-                    .stroke(gaugeGradient,
+                    .stroke(gaugeColor,
                             style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(pct(value))
@@ -276,12 +326,11 @@ struct RingGauge: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) \(pct(value))")
     }
-    private var gaugeGradient: AngularGradient {
+    private var gaugeColor: Color {
         let v = value ?? 0
-        if v > 90 { return AngularGradient(colors: [.red, .red], center: .center) }
-        if v > 70 { return AngularGradient(colors: [.orange, .orange], center: .center) }
-        return AngularGradient(colors: [NexusPalette.accent, NexusPalette.accent],
-                               center: .center)
+        if v > 90 { return .red }
+        if v > 70 { return .orange }
+        return NexusPalette.accent
     }
 }
 

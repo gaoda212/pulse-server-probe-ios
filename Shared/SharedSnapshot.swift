@@ -25,7 +25,6 @@ struct WidgetServer: Codable, Identifiable, Equatable {
     var cpu: Double?
     var memory: Double?
     var disk: Double?
-    var daysToExpiry: Int?
 }
 
 struct PulseSnapshot: Codable {

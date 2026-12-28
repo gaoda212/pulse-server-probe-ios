@@ -42,9 +42,6 @@ import WidgetKit
     private var lastSavedServerTokens: [UUID: String] = [:]
     private static let historyQueue = DispatchQueue(label: "pulse.history.save")
     private var timer: Timer?
-    private var alerted: Set<String> = [] {
-        didSet { UserDefaults.standard.set(Array(alerted), forKey: "alertedKeys") }
-    }
     /// 每台服务器的告警防抖状态，持久化以便后台巡检跨启动接着计数。
     private var debouncers: [UUID: AlertDebouncer] = [:] {
         didSet {
@@ -87,7 +84,6 @@ import WidgetKit
             r2s.host = HomeNetwork.r2sLANHost
             r2s.kind = .customJSON
             r2s.url = HomeNetwork.r2sMetricsURL
-            r2s.group = "家庭网络"
             servers.insert(r2s, at: 0)
         }
         if let d = UserDefaults.standard.data(forKey: "history"),
@@ -106,10 +102,6 @@ import WidgetKit
         if let d = UserDefaults.standard.data(forKey: "alertDebouncers"),
            let v = try? JSONDecoder().decode([UUID: AlertDebouncer].self, from: d) { debouncers = v }
         widgetServerIDs = PulseShared.loadWidgetSelection().compactMap(UUID.init(uuidString:))
-        if let keys = UserDefaults.standard.stringArray(forKey: "alertedKeys") {
-            let today = String(Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970))
-            alerted = Set(keys.filter { !$0.hasPrefix("expiry-") || $0.hasSuffix(today) })
-        }
         let liveIDs = Set(servers.map(\.id))
         history = history.filter { liveIDs.contains($0.key) }
             .mapValues { HistoryPolicy.prune($0) }
@@ -127,7 +119,6 @@ import WidgetKit
         // 没添加服务器前不弹通知授权框；有服务器（或用户打开后台巡检）时才请求。
         if !servers.isEmpty { requestNotificationAuthorization() }
         restartTimer()
-        scheduleExpiryReminders()
     }
 
     func requestNotificationAuthorization() {
@@ -239,13 +230,7 @@ import WidgetKit
                     historyChanged = true
                 }
             }
-            let usageGB: Double? = server.trafficQuotaGB > 0
-                ? TrafficQuota.cycleUsage(
-                    currentTotal: result.trafficTotal,
-                    history: newHistory[server.id] ?? [],
-                    resetDay: server.trafficResetDay).map { $0 / 1073741824 }
-                : nil
-            checkAlert(server, result, trafficUsageGB: usageGB)
+            checkAlert(server, result)
         }
         let liveIDs = Set(servers.map(\.id))
         var filteredMetrics = newMetrics.filter { liveIDs.contains($0.key) }
@@ -272,7 +257,6 @@ import WidgetKit
         }
         if historyChanged { persistHistory() }
         lastRefreshAt = Date()
-        checkExpiry()
         publishSnapshot()
     }
 
@@ -282,7 +266,7 @@ import WidgetKit
             WidgetServer(id: s.id.uuidString, name: s.name,
                          online: metrics[s.id]?.online == true,
                          cpu: metrics[s.id]?.cpu, memory: metrics[s.id]?.memory,
-                         disk: metrics[s.id]?.disk, daysToExpiry: s.daysToExpiry)
+                         disk: metrics[s.id]?.disk)
         }
         // siteServers/onlineCount 各算一次：旧版一轮里过滤三遍。
         let site = siteServers
@@ -313,13 +297,13 @@ import WidgetKit
         OpsNotifier.send(title: title, body: body)
     }
 
-    func checkAlert(_ s: ServerNode, _ m: Metrics, trafficUsageGB: Double? = nil) {
+    func checkAlert(_ s: ServerNode, _ m: Metrics) {
         guard s.alertsEnabled else {
             if debouncers[s.id] != nil { debouncers[s.id] = nil }
             return
         }
         var debouncer = debouncers[s.id] ?? AlertDebouncer()
-        let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m, trafficUsageGB: trafficUsageGB),
+        let events = debouncer.process(issues: AlertEngine.issues(server: s, metrics: m),
                                        confirmCount: alertConfirmCount)
         if debouncers[s.id] != debouncer { debouncers[s.id] = debouncer }
         if !events.triggered.isEmpty {
@@ -346,49 +330,6 @@ import WidgetKit
             } else if let data = try? JSONEncoder().encode(snapshot) {
                 UserDefaults.standard.set(data, forKey: "history")
             }
-        }
-    }
-
-    /// 到期前 N 天起每天提醒一次（按天去重）。
-    func checkExpiry() {
-        let day = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
-        for s in servers where s.alertsEnabled {
-            // 过期超过 30 天就不再每天提醒（用户显然已处理或放弃），
-            // 否则一台忘删的过期设备天天弹通知。
-            guard let days = s.daysToExpiry, days <= s.expiryRemindDays,
-                  days >= -30 else { continue }
-            let key = "expiry-\(s.id.uuidString)-\(Int(day))"
-            if alerted.contains(key) { continue }
-            alerted.insert(key)
-            let body = days < 0 ? "已过期 \(abs(days)) 天" : days == 0 ? "今天到期" : "还有 \(days) 天到期"
-            notify(id: key, title: "\(s.name) 到期提醒", body: body)
-        }
-    }
-
-    /// 提前排好到期日当天的本地通知，App 不打开也能提醒。
-    func scheduleExpiryReminders() {
-        let center = UNUserNotificationCenter.current()
-        for s in servers {
-            center.removePendingNotificationRequests(withIdentifiers: ["expiry-sched-\(s.id.uuidString)"])
-            guard s.alertsEnabled, let date = s.expiryDate, date > Date() else { continue }
-            let remind = Calendar.current.date(byAdding: .day, value: -max(s.expiryRemindDays, 0), to: date) ?? date
-            // 提醒日上午 9 点触发；已经过了提醒日就不再排（checkExpiry 每天提醒一次），
-            // 否则每次打开 App 都会在 1 分钟后又弹一次。
-            var fire = Calendar.current.startOfDay(for: remind).addingTimeInterval(9 * 3600)
-            if fire <= Date() {
-                // 提醒日是今天但 9 点已过、且到期日还没到：今天稍后提醒一次即可，
-                // 用固定时刻避免每次启动都重排到 1 分钟后。
-                let todayFire = Calendar.current.startOfDay(for: Date()).addingTimeInterval(20 * 3600)
-                guard Calendar.current.isDateInToday(remind), todayFire > Date() else { continue }
-                fire = todayFire
-            }
-            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
-            let c = UNMutableNotificationContent()
-            c.title = "\(s.name) 到期提醒"
-            c.body = "到期日 \(date.formatted(date: .abbreviated, time: .omitted))"
-            c.sound = .default
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
-            center.add(UNNotificationRequest(identifier: "expiry-sched-\(s.id.uuidString)", content: c, trigger: trigger))
         }
     }
 }

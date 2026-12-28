@@ -63,41 +63,21 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var token = ""
     var tokenKeychainKey: String { "server-\(id.uuidString)" }
     var port = 22
-    var group = "默认"
     var region = ""          // 地区，如 JP / US / 香港
-    var tags = ""            // 逗号分隔标签
-    var price = 0.0          // 续费价格，0 = 未填
-    var currency = "CNY"
-    var billingCycleDays = 30
     var cpuAlert = 90.0
     var memAlert = 90.0
     var diskAlert = 90.0
     var alertsEnabled = true
-    var sshUser = "root"
-    var sshPort = 22
-    /// 旧内置终端字段（终端已移除）：保留 Codable 兼容旧数据，
-    /// 删字段会让旧 JSON 多余键被忽略其实无害，但保留可无损往返。
-    var sshAuthMethod = "password"
-    var expiryDate: Date?
-    var expiryRemindDays = 7
-    var trafficQuotaGB = 0.0
-    var trafficResetDay = 1
     /// 0 = 不告警。延迟阈值（毫秒）与 1 分钟负载阈值、Swap 阈值（%）。
     var latencyAlertMs = 0
     var loadAlert = 0.0
     var swapAlert = 0.0
 
-    var daysToExpiry: Int? {
-        guard let expiryDate else { return nil }
-        let cal = Calendar.current
-        return cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: expiryDate)).day
-    }
 
     enum CodingKeys: String, CodingKey {
-        case id, siteID, name, host, kind, url, token, port, group
+        case id, siteID, name, host, kind, url, token, port
         case cpuAlert, memAlert, diskAlert, alertsEnabled
-        case sshUser, sshPort, sshAuthMethod, expiryDate, expiryRemindDays, trafficQuotaGB, trafficResetDay
-        case region, tags, price, currency, billingCycleDays
+        case region
         case latencyAlertMs, loadAlert, swapAlert
     }
     init() {}
@@ -117,26 +97,14 @@ struct ServerNode: Identifiable, Codable, Equatable {
             token = KeychainHelper.load(key: tokenKeychainKey) ?? ""
         }
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
-        group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认"
         cpuAlert = try c.decodeIfPresent(Double.self, forKey: .cpuAlert) ?? 90
         memAlert = try c.decodeIfPresent(Double.self, forKey: .memAlert) ?? 90
         diskAlert = try c.decodeIfPresent(Double.self, forKey: .diskAlert) ?? 90
         alertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .alertsEnabled) ?? true
-        sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? "root"
-        sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 22
-        sshAuthMethod = try c.decodeIfPresent(String.self, forKey: .sshAuthMethod) ?? "password"
-        expiryDate = try c.decodeIfPresent(Date.self, forKey: .expiryDate)
-        expiryRemindDays = try c.decodeIfPresent(Int.self, forKey: .expiryRemindDays) ?? 7
-        trafficQuotaGB = try c.decodeIfPresent(Double.self, forKey: .trafficQuotaGB) ?? 0
-        trafficResetDay = try c.decodeIfPresent(Int.self, forKey: .trafficResetDay) ?? 1
         latencyAlertMs = try c.decodeIfPresent(Int.self, forKey: .latencyAlertMs) ?? 0
         loadAlert = try c.decodeIfPresent(Double.self, forKey: .loadAlert) ?? 0
         swapAlert = try c.decodeIfPresent(Double.self, forKey: .swapAlert) ?? 0
         region = try c.decodeIfPresent(String.self, forKey: .region) ?? ""
-        tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
-        price = try c.decodeIfPresent(Double.self, forKey: .price) ?? 0
-        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
-        billingCycleDays = try c.decodeIfPresent(Int.self, forKey: .billingCycleDays) ?? 30
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -148,23 +116,11 @@ struct ServerNode: Identifiable, Codable, Equatable {
         try c.encode(url, forKey: .url)
         // token 不编码：只存 Keychain，JSON/备份里不留明文。
         try c.encode(port, forKey: .port)
-        try c.encode(group, forKey: .group)
         try c.encode(cpuAlert, forKey: .cpuAlert)
         try c.encode(memAlert, forKey: .memAlert)
         try c.encode(diskAlert, forKey: .diskAlert)
         try c.encode(alertsEnabled, forKey: .alertsEnabled)
-        try c.encode(sshUser, forKey: .sshUser)
-        try c.encode(sshPort, forKey: .sshPort)
-        try c.encode(sshAuthMethod, forKey: .sshAuthMethod)
-        try c.encodeIfPresent(expiryDate, forKey: .expiryDate)
-        try c.encode(expiryRemindDays, forKey: .expiryRemindDays)
-        try c.encode(trafficQuotaGB, forKey: .trafficQuotaGB)
-        try c.encode(trafficResetDay, forKey: .trafficResetDay)
         try c.encode(region, forKey: .region)
-        try c.encode(tags, forKey: .tags)
-        try c.encode(price, forKey: .price)
-        try c.encode(currency, forKey: .currency)
-        try c.encode(billingCycleDays, forKey: .billingCycleDays)
         try c.encode(latencyAlertMs, forKey: .latencyAlertMs)
         try c.encode(loadAlert, forKey: .loadAlert)
         try c.encode(swapAlert, forKey: .swapAlert)
@@ -187,10 +143,6 @@ struct Metrics: Codable, Equatable {
     var cpuTemp: Double?; var gpuPercent: Double?; var dockerContainers: Double?
     /// Agent 上报的 Tailscale 状态（agent JSON 的 tailscale 字段），没有就不显示。
     var tailscale: TailscaleStatus?
-    var trafficTotal: Double? {
-        if trafficIn == nil && trafficOut == nil { return nil }
-        return (trafficIn ?? 0) + (trafficOut ?? 0)
-    }
 }
 
 struct HistoryPoint: Identifiable, Codable {
@@ -300,16 +252,6 @@ struct TailscaleStatus: Codable, Equatable {
     var source = "agent"
 
     var allPeers: [TailscalePeer] { (selfPeer.map { [$0] } ?? []) + peers }
-    // 计数不走 allPeers：那会每次分配一整份新数组，summary 一屏
-    // 要算五个数，等于白拷五遍 peer 列表。
     var totalCount: Int { peers.count + (selfPeer == nil ? 0 : 1) }
-    var onlineCount: Int {
-        peers.reduce(selfPeer?.online == true ? 1 : 0) { $0 + ($1.online ? 1 : 0) }
-    }
-    var directCount: Int { peers.reduce(0) { $0 + ($1.isDirect ? 1 : 0) } }
-    var relayedCount: Int { peers.reduce(0) { $0 + ($1.isRelayed ? 1 : 0) } }
-    var exitNodeCount: Int {
-        peers.reduce(selfPeer?.exitNode == true ? 1 : 0) { $0 + ($1.exitNode ? 1 : 0) }
-    }
     var isEmpty: Bool { selfPeer == nil && peers.isEmpty }
 }

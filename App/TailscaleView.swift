@@ -181,6 +181,7 @@ struct TailscaleView: View {
     /// 配置指纹（tailnet + 是否有 Key）：设置页改完回来据此决定要不要重拉 API。
     @State private var loadedConfigFingerprint = ""
     @State private var lastAPIAttempt: Date?
+    @State private var offlineExpanded = false
 
     private var configFingerprint: String {
         "\(TailscaleAPIConfig.tailnet)|\(TailscaleAPIConfig.isConfigured)"
@@ -265,7 +266,6 @@ struct TailscaleView: View {
         }
         let total = status.totalCount
         let offline = max(total - online, 0)
-        let ratio = total > 0 ? Double(online) / Double(total) : 0
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -285,18 +285,17 @@ struct TailscaleView: View {
                 Spacer()
                 if loadingDefault || loadingAPI { ProgressView() }
             }
-            ProgressView(value: ratio)
-                .tint(NexusPalette.accent)
-            HStack(spacing: 8) {
-                StatTile(title: "直连", value: "\(direct) 台").equatable()
-                StatTile(title: "DERP 中继", value: "\(relayed) 台").equatable()
-                StatTile(title: "离线", value: "\(offline) 台").equatable()
-                StatTile(title: "出口节点", value: "\(exitNodes) 台").equatable()
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                      spacing: 8) {
+                MetricTile("直连", "\(direct) 台").equatable()
+                MetricTile("DERP 中继", "\(relayed) 台").equatable()
+                MetricTile("离线", "\(offline) 台").equatable()
+                MetricTile("出口节点", "\(exitNodes) 台").equatable()
             }
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .heroGlass()
+        .plainCard()
     }
 
     // MARK: 设备分组（本机 / 在线 / 离线）
@@ -307,23 +306,50 @@ struct TailscaleView: View {
         let selfPeers = peers.filter(\.isSelf)
         let onlinePeers = peers.filter { !$0.isSelf && $0.online }
         let offlinePeers = peers.filter { !$0.isSelf && !$0.online }
-        if !selfPeers.isEmpty {
-            SectionHeader(title: "本机", trailing: "\(selfPeers.count) 台")
-            ForEach(selfPeers) { peer in
-                TailscalePeerRow(peer: peer).equatable()
-            }
-        }
-        if !onlinePeers.isEmpty {
-            SectionHeader(title: "在线设备", trailing: "\(onlinePeers.count) 台")
-            ForEach(onlinePeers) { peer in
-                TailscalePeerRow(peer: peer).equatable()
-            }
-        }
+        peerGroup("本机", selfPeers)
+        peerGroup("在线设备", onlinePeers)
         if !offlinePeers.isEmpty {
-            SectionHeader(title: "离线设备", trailing: "\(offlinePeers.count) 台")
-            ForEach(offlinePeers) { peer in
-                TailscalePeerRow(peer: peer).equatable()
+            DisclosureGroup(isExpanded: $offlineExpanded) {
+                VStack(spacing: 0) {
+                    ForEach(Array(offlinePeers.enumerated()),
+                            id: \.element.id) { index, peer in
+                        if index > 0 { Divider().padding(.leading, 50) }
+                        TailscalePeerRow(peer: peer).equatable()
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("离线设备").font(.headline).foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(offlinePeers.count) 台")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+                .contentShape(Rectangle())
             }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
+        }
+    }
+
+    /// 一组一张卡、行间分隔线：旧版每台一张卡，设备多时
+    /// 卡片边框满屏且滚动要画几十个圆角描边。
+    @ViewBuilder
+    private func peerGroup(_ title: String, _ peers: [TailscalePeer]) -> some View {
+        if !peers.isEmpty {
+            SectionHeader(title: title, trailing: "\(peers.count) 台")
+            VStack(spacing: 0) {
+                ForEach(Array(peers.enumerated()), id: \.element.id) { index, peer in
+                    if index > 0 { Divider().padding(.leading, 50) }
+                    TailscalePeerRow(peer: peer).equatable()
+                }
+            }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .plainCard()
         }
     }
 
@@ -435,16 +461,12 @@ struct TailscalePeerRow: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: osIcon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(peer.online ? NexusPalette.accent : Color.secondary)
-                    .frame(width: 38, height: 38)
-                    .background((peer.online ? NexusPalette.accent : Color.secondary).opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 11))
+                IconBadge(systemImage: osIcon,
+                          color: peer.online ? NexusPalette.accent : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(peer.displayName).font(.headline).lineLimit(1)
-                        if peer.exitNode { badge("出口节点", color: .orange) }
+                        if peer.exitNode { BadgePill(title: "出口节点", color: .orange) }
                     }
                     Text(subtitle)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -487,9 +509,8 @@ struct TailscalePeerRow: View, Equatable {
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
-        .padding(PulseLayout.cardPadding)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
         .opacity(peer.online || peer.isSelf ? 1 : 0.72)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(peer.displayName)，\(peer.online ? "在线" : "离线")，\(peer.connectionText)")
@@ -513,11 +534,4 @@ struct TailscalePeerRow: View, Equatable {
             || (peer.active && !peer.isSelf)
     }
 
-    private func badge(_ title: String, color: Color) -> some View {
-        Text(title)
-            .font(.caption2.bold())
-            .foregroundStyle(color)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(color.opacity(0.14), in: Capsule())
-    }
 }

@@ -19,7 +19,6 @@ final class PulseTests: XCTestCase {
         let m = MetricsParser.parse(data: d, kind: .customJSON, host: "")
         XCTAssertEqual(m.swap, 8.5)
         XCTAssertEqual(m.processCount, 123)
-        XCTAssertEqual(m.trafficTotal, 3221225472)
         XCTAssertEqual(m.load15, 0.3)
     }
     func testParseSwapPercentAndUsedTotal() {
@@ -46,12 +45,9 @@ final class PulseTests: XCTestCase {
         XCTAssertFalse(m.online)
     }
     func testOldServerJSONStillDecodes() throws {
-        let old = #"{"name":"old","host":"1.2.3.4","kind":"旧面板","url":"","token":"","port":22,"group":"默认","cpuAlert":90,"memAlert":90,"diskAlert":90,"alertsEnabled":true}"#
+        let old = #"{"name":"old","host":"1.2.3.4","kind":"旧面板","url":"","token":"","port":22,"group":"默认","cpuAlert":90,"memAlert":90,"diskAlert":90,"alertsEnabled":true,"sshUser":"root","expiryDate":0,"trafficQuotaGB":100,"price":10}"#
         let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
         XCTAssertEqual(s.name, "old")
-        XCTAssertEqual(s.sshUser, "root")
-        XCTAssertNil(s.expiryDate)
-        XCTAssertEqual(s.trafficQuotaGB, 0)
         XCTAssertEqual(s.latencyAlertMs, 0)
         XCTAssertEqual(s.loadAlert, 0)
         XCTAssertEqual(s.swapAlert, 0)
@@ -61,19 +57,6 @@ final class PulseTests: XCTestCase {
         let h = try JSONDecoder().decode(HistoryPoint.self, from: Data(old.utf8))
         XCTAssertEqual(h.disk, 0)
         XCTAssertEqual(h.latencyMs, 0)
-    }
-    func testExpiry() {
-        var s = ServerNode(name: "vps")
-        s.host = "example.com"
-        s.expiryDate = Calendar.current.date(byAdding: .day, value: 3, to: Date())
-        XCTAssertEqual(s.daysToExpiry, 3)
-    }
-    func testTrafficTotal() {
-        var m = Metrics()
-        XCTAssertNil(m.trafficTotal)
-        m.trafficIn = 100
-        m.trafficOut = 50
-        XCTAssertEqual(m.trafficTotal, 150)
     }
     func testOwnAgentURLTrailingSlash() throws {
         var s = ServerNode(name: "agent")
@@ -220,17 +203,10 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(decoded.allServers.map(\.id), ["a"])
     }
 
-    func testOldServerJSONSSHAuthDefault() throws {
-        let old = #"{"name":"old","host":"1.2.3.4"}"#
-        let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
-        XCTAssertEqual(s.sshAuthMethod, "password")
-    }
-
     func testHistoryAndHardwareLogic() throws {
         var s = ServerNode(name: "tokyo")
-        s.host = "1.2.3.4"; s.region = "JP"; s.tags = "主力,CN2"
+        s.host = "1.2.3.4"; s.region = "JP"
         let old = try JSONDecoder().decode(ServerNode.self, from: Data(#"{"name":"old"}"#.utf8))
-        XCTAssertEqual(old.region, ""); XCTAssertEqual(old.billingCycleDays, 30)
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let points = (0..<200).map { i in
@@ -250,7 +226,7 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(m.connections, 7)
     }
 
-    // MARK: - IPv6 / URL / 流量账期
+    // MARK: - IPv6 / URL
 
     func testIPv6AndHostPortURLs() throws {
         var s = ServerNode(name: "v6")
@@ -268,34 +244,6 @@ final class PulseTests: XCTestCase {
         s.host = ""; s.url = "ftp://example.com/metrics"
         XCTAssertFalse(s.validationIssues.isEmpty)
         XCTAssertThrowsError(try ProbeClient.url(s))
-    }
-
-    func testTrafficQuotaCycle() {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
-            cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12))!
-        }
-        // 每月 1 日重置：3 月 15 日的账期从 3 月 1 日开始
-        let now = date(2026, 3, 15)
-        XCTAssertEqual(TrafficQuota.cycleStart(resetDay: 1, now: now, calendar: cal),
-                       cal.startOfDay(for: date(2026, 3, 1)))
-        // 每月 31 日重置：2 月钳到 28 日（2026 非闰年）
-        XCTAssertEqual(TrafficQuota.cycleStart(resetDay: 31, now: date(2026, 3, 15),
-                                               calendar: cal),
-                       cal.startOfDay(for: date(2026, 2, 28)))
-        let baseline = HistoryPoint(cpu: 0, memory: 0, netIn: 0, netOut: 0,
-                                    trafficIn: 600, trafficOut: 400,
-                                    date: date(2026, 2, 27))
-        // 本期用量 = 当前累计 - 账期开始前基线
-        XCTAssertEqual(TrafficQuota.cycleUsage(currentTotal: 1500, history: [baseline],
-                                               resetDay: 1, now: now, calendar: cal), 500)
-        // 没有基线返回 nil，不拿累计量冒充本期用量
-        XCTAssertNil(TrafficQuota.cycleUsage(currentTotal: 1500, history: [],
-                                             resetDay: 1, now: now, calendar: cal))
-        // 重启后计数器变小：按当前累计量算
-        XCTAssertEqual(TrafficQuota.cycleUsage(currentTotal: 200, history: [baseline],
-                                               resetDay: 1, now: now, calendar: cal), 200)
     }
 
     func testParseTailscaleFromAgent() {
@@ -321,10 +269,6 @@ final class PulseTests: XCTestCase {
         XCTAssertNotNil(ts)
         XCTAssertEqual(ts?.source, "agent")
         XCTAssertEqual(ts?.totalCount, 4)
-        XCTAssertEqual(ts?.onlineCount, 3)
-        XCTAssertEqual(ts?.directCount, 1)
-        XCTAssertEqual(ts?.relayedCount, 1)
-        XCTAssertEqual(ts?.exitNodeCount, 1)
         XCTAssertEqual(ts?.selfPeer?.hostname, "nanopi-r2s")
         XCTAssertEqual(ts?.selfPeer?.dnsName, "nanopi-r2s.tail1234.ts.net")
         XCTAssertEqual(ts?.peers.first?.connectionText, "直连")
@@ -352,12 +296,10 @@ final class PulseTests: XCTestCase {
         let ts = TailscaleAPIClient.parseDevices(data: Data(json.utf8))
         XCTAssertEqual(ts?.source, "api")
         XCTAssertEqual(ts?.totalCount, 2)
-        XCTAssertEqual(ts?.onlineCount, 1)
         XCTAssertEqual(ts?.peers.first?.preferredDERP, "hkg")
         XCTAssertEqual(ts?.peers.first?.latencyMs, 38.5)
         XCTAssertEqual(ts?.peers.first?.exitNode, true)
         // API 没有直连/中继信息，不能冒充 DERP 中继
-        XCTAssertEqual(ts?.relayedCount, 0)
         XCTAssertNotNil(ts?.peers[1].lastSeen)
         XCTAssertNil(TailscaleAPIClient.parseDevices(data: Data("{}".utf8)))
     }

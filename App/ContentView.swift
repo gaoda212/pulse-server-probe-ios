@@ -8,7 +8,7 @@ enum PulseTheme: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var color: Color {
         switch self {
-        case .nexus: return NexusPalette.cyan
+        case .nexus: return NexusPalette.accent
         case .emerald: return .green; case .ocean: return .blue; case .violet: return .purple
         case .sunset: return .orange; case .rose: return .pink; case .graphite: return .gray
         }
@@ -29,7 +29,6 @@ struct ContentView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .surge
-    @AppStorage("nexusStyleV2") private var nexusStyleApplied = false
     @State private var keyboardVisible = false
 
     var body: some View {
@@ -75,11 +74,6 @@ struct ContentView: View {
         .tint((PulseTheme(rawValue: themeRaw) ?? .nexus).color)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
-            if !nexusStyleApplied {
-                themeRaw = PulseTheme.nexus.rawValue
-                appearanceRaw = PulseAppearance.system.rawValue
-                nexusStyleApplied = true
-            }
             await store.refresh()
             if surgeStore.isConfigured, surgeStore.status == nil {
                 await surgeStore.refresh()
@@ -120,6 +114,7 @@ struct R2SPageView: View {
             }
             .pulsePage()
             .navigationTitle("R2S")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -129,7 +124,6 @@ struct R2SPageView: View {
         r2s.host = HomeNetwork.r2sLANHost
         r2s.kind = .customJSON
         r2s.url = HomeNetwork.r2sMetricsURL
-        r2s.group = "家庭网络"
         store.servers.insert(r2s, at: 0)
         store.requestNotificationAuthorization()
         Task { await store.refresh() }
@@ -162,15 +156,16 @@ struct DetailView: View {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 header
                 coreMetrics
+                SectionHeader(title: "历史趋势", subtitle: "保留 30 天，范围越大自动聚合")
                 rangePicker
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date), y: .value("CPU", point.cpu))
-                            .foregroundStyle(NexusPalette.cyan)
+                            .foregroundStyle(NexusPalette.accent)
                         LineMark(x: .value("时间", point.date), y: .value("内存", point.memory))
-                            .foregroundStyle(NexusPalette.indigo)
+                            .foregroundStyle(NexusPalette.chartSecondary)
                         LineMark(x: .value("时间", point.date), y: .value("磁盘", point.disk))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.secondary)
                     }
                     .chartYScale(domain: 0...100)
                     .frame(height: 180)
@@ -183,10 +178,10 @@ struct DetailView: View {
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(.purple)
+                            .foregroundStyle(NexusPalette.accent)
                         AreaMark(x: .value("时间", point.date),
                                  y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(.purple.opacity(0.15))
+                            .foregroundStyle(NexusPalette.accent.opacity(0.12))
                     }
                     .frame(height: 120)
                     if let latencySummaryText {
@@ -198,13 +193,13 @@ struct DetailView: View {
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("负载", point.load1))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(NexusPalette.accent)
                         LineMark(x: .value("时间", point.date),
                                  y: .value("Swap", point.swap))
-                            .foregroundStyle(.pink)
+                            .foregroundStyle(NexusPalette.chartSecondary)
                     }
                     .frame(height: 120)
-                    Text("橙负载 · 粉 Swap").font(.caption2).foregroundStyle(.secondary)
+                    Text("蓝负载 · 灰蓝 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard
             }
@@ -221,11 +216,10 @@ struct DetailView: View {
             }
         }
         .fullScreenCover(isPresented: $editing) {
-            EditView(server: live, isNew: false) { value in
+            EditView(server: live) { value in
                 if let i = store.servers.firstIndex(where: { $0.id == value.id }) {
                     store.servers[i] = value
                 }
-                store.scheduleExpiryReminders()
                 Task { await store.refresh() }
             }
         }
@@ -275,7 +269,6 @@ struct DetailView: View {
             }
             if let metrics {
                 let issues = AlertEngine.issues(server: live, metrics: metrics)
-                    .filter { $0.key != "traffic" }
                 if !issues.isEmpty {
                     Label(issues.map(\.message).joined(separator: " · "),
                           systemImage: "exclamationmark.triangle.fill")
@@ -289,15 +282,17 @@ struct DetailView: View {
                 RingGauge(title: "Disk", value: metrics?.disk, size: 84).equatable()
             }
             Divider()
-            HStack(spacing: 12) {
-                Spacer()
-                if let latency = metrics?.latencyMs { Text("\(Int(latency)) ms") }
-                Text("运行 \(formatUptime(metrics?.uptime))")
+            HStack(spacing: 16) {
+                FactItem(title: "延迟",
+                         value: metrics?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
+                FactItem(title: "已运行", value: formatUptime(metrics?.uptime))
+                FactItem(title: "更新",
+                         value: metrics?.updatedAt.formatted(
+                            date: .omitted, time: .shortened) ?? "—")
             }
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
         }
         .padding(PulseLayout.cardPadding)
-        .heroGlass()
+        .plainCard()
     }
 
     /// 核心指标一级网格：温度/负载/用量/连接/进程/Docker/速率，
@@ -306,44 +301,32 @@ struct DetailView: View {
     var coreMetrics: some View {
         let m = metrics
         VStack(alignment: .leading, spacing: 10) {
-            Text("核心指标").font(.headline)
+            SectionHeader(title: "核心指标")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 8) {
-                metricTile("CPU 温度", m?.cpuTemp.map {
+                MetricTile("CPU 温度", m?.cpuTemp.map {
                     String(format: "%.0f°C", $0) } ?? "—")
-                metricTile("负载 1/5/15 分钟", [m?.load1, m?.load5, m?.load15]
+                MetricTile("负载 1/5/15 分钟", [m?.load1, m?.load5, m?.load15]
                     .map { $0.map { String(format: "%.2f", $0) } ?? "—" }
                     .joined(separator: " / "))
-                metricTile("内存用量", usageText(m?.memUsed, m?.memTotal))
-                metricTile("磁盘用量", usageText(m?.diskUsed, m?.diskTotal))
-                metricTile("Swap", pct(m?.swap) + " · "
+                MetricTile("内存用量", usageText(m?.memUsed, m?.memTotal))
+                MetricTile("磁盘用量", usageText(m?.diskUsed, m?.diskTotal))
+                MetricTile("Swap", pct(m?.swap) + " · "
                     + usageText(m?.swapUsed, m?.swapTotal))
-                metricTile("连接数", m?.connections.map { "\(Int($0))" } ?? "—")
-                metricTile("进程数", m?.processCount.map { "\(Int($0))" } ?? "—")
-                metricTile("Docker 容器",
+                MetricTile("连接数", m?.connections.map { "\(Int($0))" } ?? "—")
+                MetricTile("进程数", m?.processCount.map { "\(Int($0))" } ?? "—")
+                MetricTile("Docker 容器",
                            m?.dockerContainers.map { "\(Int($0)) 个" } ?? "—")
-                metricTile("下行速率", m?.netIn.map { bytes($0) + "/s" } ?? "—")
-                metricTile("上行速率", m?.netOut.map { bytes($0) + "/s" } ?? "—")
+                MetricTile("下行速率", m?.netIn.map { bytes($0) + "/s" } ?? "—")
+                MetricTile("上行速率", m?.netOut.map { bytes($0) + "/s" } ?? "—")
                 if let gpuPercent = m?.gpuPercent {
-                    metricTile("GPU 占用", pct(gpuPercent))
+                    MetricTile("GPU 占用", pct(gpuPercent))
                 }
             }
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
-    }
-
-    private func metricTile(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.subheadline.bold()).lineLimit(1)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(NexusPalette.inset,
-                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
     }
 
     private func usageText(_ used: Double?, _ total: Double?) -> String {
@@ -361,8 +344,6 @@ struct DetailView: View {
                 ForEach(ChartAggregation.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            Text("历史保留 30 天；范围越大自动聚合，避免曲线卡顿。")
-                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(PulseLayout.cardPadding)
         .plainCard()
@@ -387,14 +368,13 @@ struct DetailView: View {
         .plainCard()
     }
 
+    /// 服务器信息只留身份信息；指标类已在核心指标网格展示，
+    /// 不再整卡重复一遍（旧版同一数字一页出现三次）。
     var infoCard: some View {
         let m = metrics
         return VStack(alignment: .leading, spacing: 0) {
-            Text("服务器信息").font(.headline).padding(.bottom, 4)
+            SectionHeader(title: "服务器信息").padding(.bottom, 4)
             InfoRow(label: "状态", value: m?.online == true ? "在线" : "离线")
-            InfoRow(label: "负载", value: [m?.load1, m?.load5, m?.load15]
-                .map { $0.map { String(format: "%.2f", $0) } ?? "—" }
-                .joined(separator: " / "))
             InfoRow(label: "系统", value: (m?.os.isEmpty == false ? m?.os : nil) ?? "—")
             if let m, !m.hostname.isEmpty { InfoRow(label: "主机名", value: m.hostname) }
             if let m, !m.cpuModel.isEmpty {
@@ -409,35 +389,8 @@ struct DetailView: View {
                 InfoRow(label: "虚拟化", value: m.virtualization)
             }
             if let m, !m.gpu.isEmpty { InfoRow(label: "GPU", value: m.gpu) }
-            if let used = m?.memUsed, let total = m?.memTotal {
-                InfoRow(label: "内存用量", value: "\(bytes(used)) / \(bytes(total))")
-            }
-            if let used = m?.diskUsed, let total = m?.diskTotal {
-                InfoRow(label: "磁盘用量", value: "\(bytes(used)) / \(bytes(total))")
-            }
-            if let used = m?.swapUsed, let total = m?.swapTotal, total > 0 {
-                InfoRow(label: "Swap 用量", value: "\(bytes(used)) / \(bytes(total))")
-            }
-            if let connections = m?.connections {
-                InfoRow(label: "连接数", value: "\(Int(connections))")
-            }
-            if let temp = m?.cpuTemp {
-                InfoRow(label: "CPU 温度", value: String(format: "%.0f°C", temp))
-            }
-            if let gpuPercent = m?.gpuPercent {
-                InfoRow(label: "GPU 占用", value: pct(gpuPercent))
-            }
-            if let docker = m?.dockerContainers {
-                InfoRow(label: "Docker 容器", value: "\(Int(docker)) 个")
-            }
             if !live.region.isEmpty { InfoRow(label: "地区", value: live.region) }
-            InfoRow(label: "运行时间", value: formatUptime(m?.uptime))
-            InfoRow(label: "Swap", value: pct(m?.swap))
-            InfoRow(label: "进程数", value: m?.processCount.map { "\(Int($0))" } ?? "—")
-            InfoRow(label: "延迟", value: m?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
-            InfoRow(label: "信息", value: (m?.message.isEmpty == false ? m?.message : nil) ?? "—")
-            InfoRow(label: "更新",
-                    value: m?.updatedAt.formatted(date: .omitted, time: .standard) ?? "—")
+            if let m, !m.message.isEmpty { InfoRow(label: "信息", value: m.message) }
         }
         .padding(PulseLayout.cardPadding)
         .plainCard()
@@ -452,7 +405,6 @@ struct EditView: View {
     @State var server: ServerNode
     @State private var testing = false
     @State private var testResult = ""
-    let isNew: Bool
     let save: (ServerNode) -> Void
 
     var body: some View {
@@ -473,9 +425,7 @@ struct EditView: View {
                     TextField("名称", text: $server.name)
                     TextField("主机 / IP", text: $server.host)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    TextField("分组", text: $server.group)
                     TextField("地区（如 JP / US / 香港）", text: $server.region)
-                    TextField("标签（逗号分隔）", text: $server.tags)
                     Picker("站点", selection: Binding(
                         get: { server.siteID ?? store.sites.first?.id ?? UUID() },
                         set: { server.siteID = $0 }
@@ -547,7 +497,7 @@ struct EditView: View {
                 }
             }
             .pulsePage()
-            .navigationTitle(isNew ? "添加设备" : "编辑设备")
+            .navigationTitle("编辑设备")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -557,7 +507,7 @@ struct EditView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button(isNew ? "添加设备" : "保存") {
+                Button("保存") {
                     save(server)
                     dismiss()
                 }
@@ -623,7 +573,7 @@ struct SettingsView: View {
                                     themeRaw == theme.rawValue
                                         ? Color.primary : Color.clear,
                                     lineWidth: 2))
-                                .frame(width: 36, height: 44)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -638,7 +588,7 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 Text("外观与强调色").font(.body)
                 Spacer()
-                Text(appearanceRaw).font(.caption)
+                Text("\(appearanceRaw) · \(themeRaw)").font(.caption)
                     .foregroundStyle(.secondary)
             }
             .frame(minHeight: PulseLayout.iconButtonSize)

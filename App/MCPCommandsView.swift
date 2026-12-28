@@ -228,7 +228,7 @@ struct MCPCommandsView: View {
                                 ForEach(Array(cmds.enumerated()),
                                         id: \.element.id) { index, cmd in
                                     if index > 0 {
-                                        Divider().padding(.leading, 44)
+                                        Divider().padding(.leading, 50)
                                     }
                                     NavigationLink {
                                         MCPCommandDetailView(command: cmd)
@@ -264,6 +264,8 @@ struct MCPCommandsView: View {
         }
         .pulsePage()
         .navigationTitle("MCP")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await store.refresh() }
         .searchable(text: $query, prompt: "搜索命令")
         .onChange(of: query) { _ in expandForSearch() }
         .onChange(of: filter) { _ in expandForSearch() }
@@ -305,7 +307,7 @@ struct MCPCommandsView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 12)
-                        .frame(minHeight: PulseLayout.iconButtonSize)
+                        .frame(minHeight: PulseLayout.primaryHeight)
                         .background(NexusPalette.card,
                                     in: RoundedRectangle(
                                         cornerRadius: PulseLayout.insetRadius))
@@ -323,14 +325,14 @@ struct MCPCommandsView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(store.isConfigured ? "已连接" : "未连接")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(store.isConfigured ? Color.green : Color.red)
+                StatusPill(online: store.isConfigured).equatable()
                 Text(URLCredentials.stripURLCredentials(store.config.endpoint))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(MCPCommandCatalog.all.count) 个命令")
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
-            Text("共 \(MCPCommandCatalog.all.count) 个命令，点任意一条填参数执行。"
-                 + "只读命令不会改动 Surge；写操作执行前会先确认。")
+            Text("点任意一条填参数执行。只读命令不会改动 Surge；写操作执行前会先确认。")
                 .font(.caption).foregroundStyle(.secondary)
             if !store.isConfigured {
                 Text("还没填 Key：去 Surge 页填一次。")
@@ -344,16 +346,10 @@ struct MCPCommandsView: View {
 
     private func commandRow(_ cmd: MCPCommand) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: cmd.destructive ? "exclamationmark.triangle"
-                  : cmd.readOnly ? "eye" : "pencil.line")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(cmd.destructive ? Color.red
-                                 : cmd.readOnly ? Color.secondary : NexusPalette.accent)
-                .frame(width: 32, height: 32)
-                .background((cmd.destructive ? Color.red
-                             : cmd.readOnly ? Color.secondary : NexusPalette.accent)
-                                .opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 9))
+            IconBadge(systemImage: cmd.destructive ? "exclamationmark.triangle"
+                      : cmd.readOnly ? "eye" : "pencil.line",
+                      color: cmd.destructive ? Color.red
+                          : cmd.readOnly ? Color.secondary : NexusPalette.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(cmd.title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 Text(cmd.name)
@@ -361,14 +357,9 @@ struct MCPCommandsView: View {
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Text(cmd.badge)
-                .font(.caption2.bold())
-                .foregroundStyle(cmd.destructive ? Color.red
-                                 : cmd.readOnly ? Color.secondary : NexusPalette.accent)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background((cmd.destructive ? Color.red
-                             : cmd.readOnly ? Color.secondary : NexusPalette.accent)
-                                .opacity(0.10), in: Capsule())
+            BadgePill(title: cmd.badge,
+                      color: cmd.destructive ? Color.red
+                          : cmd.readOnly ? Color.secondary : NexusPalette.accent)
             Image(systemName: "chevron.right")
                 .font(.caption.bold()).foregroundStyle(.tertiary)
         }

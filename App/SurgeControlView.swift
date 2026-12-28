@@ -11,7 +11,7 @@ import SwiftUI
 // 连接设置走本页未配置引导卡，store.config.endpoint + store.setEndpoint / store.setKey
 // （Key 进钥匙串 "surgeMCPKey"，本页不读明文、不回显）。
 //
-// 样式遵守 DesignSystem：英雄状态卡 heroGlass、成排列表 plainCard、
+// 样式遵守 DesignSystem：全部卡片 plainCard 平涂、
 // 主/次按钮 PulsePrimary/SecondaryButtonStyle、间距只用 PulseLayout。
 // 编辑配置走全屏 cover，不用半屏 sheet。所有改动类操作（切模式、
 // 选节点、清 DNS）先确认再执行。
@@ -59,8 +59,6 @@ struct SurgeControlView: View {
     @State private var pendingMode: SurgeOutboundMode?
     @State private var pendingSelection: PendingPolicySelection?
     @State private var confirmingFlushDNS = false
-    @State private var lazyInfo: [String: String] = [:]
-    @State private var lazyLoading: Set<String> = []
     @State private var groupQuery = ""
 
     init(store: SurgeMCPStore) {
@@ -100,6 +98,7 @@ struct SurgeControlView: View {
         }
         .pulsePage()
         .navigationTitle("Surge")
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reloadAll() }
         .task {
             guard !didInitialLoad else { return }
@@ -227,14 +226,6 @@ struct SurgeControlView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 6) {
-                Text("Surge · MCP")
-                    .font(.caption.bold()).foregroundStyle(.secondary)
-                Spacer()
-                Text(store.status == nil ? "未连接" : "已连接")
-                    .font(.caption.bold())
-                    .foregroundStyle(store.status == nil ? Color.red : Color.green)
-            }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusTitle).font(.title3.bold()).lineLimit(1)
@@ -253,15 +244,15 @@ struct SurgeControlView: View {
             }
             Divider()
             HStack(spacing: 16) {
-                statusFact("模式", currentMode.title)
-                statusFact("配置", display(store.status?.profile))
-                statusFact("版本", display(store.status?.version))
-                statusFact("已运行", store.status?.uptimeText ?? "—")
+                FactItem(title: "模式", value: currentMode.title)
+                FactItem(title: "配置", value: display(store.status?.profile))
+                FactItem(title: "版本", value: display(store.status?.version))
+                FactItem(title: "已运行", value: store.status?.uptimeText ?? "—")
             }
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .heroGlass()
+        .plainCard()
     }
 
     private var statusTitle: String {
@@ -270,34 +261,18 @@ struct SurgeControlView: View {
     }
 
     private var statusSubtitle: String {
-        guard let status = store.status else {
+        guard store.status != nil else {
             return store.isLoading ? "正在连接…" : "还没有拿到状态，下拉刷新试试"
         }
-        var parts: [String] = []
-        if let profile = status.profile, !profile.isEmpty {
-            parts.append("配置 \(profile)")
-        }
-        if let version = status.version, !version.isEmpty {
-            parts.append("Surge \(version)")
-        }
         if let updated = store.lastUpdatedAt {
-            parts.append("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+            return "更新于 \(updated.formatted(date: .omitted, time: .shortened))"
         }
-        return parts.isEmpty ? "已连接" : parts.joined(separator: " · ")
+        return "已连接"
     }
 
     private func display(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return "—" }
         return value
-    }
-
-    private func statusFact(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.subheadline.bold()).lineLimit(1)
-                .minimumScaleFactor(0.7).monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 全部测速（一级按钮，逐组测，不用逐组展开点）
@@ -361,7 +336,7 @@ struct SurgeControlView: View {
 
     private var modeCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "出站模式", trailing: "当前：\(currentMode.title)")
+            SectionHeader(title: "出站模式")
             Picker("出站模式", selection: Binding(
                 get: { currentMode },
                 set: { newMode in
@@ -479,12 +454,7 @@ struct SurgeControlView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(NexusPalette.accent)
-                        .frame(width: 36, height: 36)
-                        .background(NexusPalette.accent.opacity(0.10),
-                                    in: RoundedRectangle(cornerRadius: 10))
+                    IconBadge(systemImage: "arrow.triangle.branch")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.name).font(.body).lineLimit(1)
                         Text(groupSubtitle(group))
@@ -495,15 +465,12 @@ struct SurgeControlView: View {
                        let result = store.testResults[selected],
                        let latency = result.latencyMs {
                         Text("\(Int(latency.rounded())) ms")
-                            .font(.caption.bold()).foregroundStyle(.green)
+                            .font(.caption.bold())
+                            .foregroundStyle(latency < 50 ? Color.green
+                                             : latency < 150 ? Color.orange : Color.red)
                             .monospacedDigit()
                     }
-                    Text(display(group.selected))
-                        .font(.caption.bold())
-                        .foregroundStyle(NexusPalette.accent)
-                        .lineLimit(1)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(NexusPalette.accent.opacity(0.10), in: Capsule())
+                    BadgePill(title: display(group.selected))
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.bold()).foregroundStyle(.tertiary)
                 }
@@ -576,7 +543,7 @@ struct SurgeControlView: View {
                 Image(systemName: option.isGroup
                       ? "folder" : (isSelected ? "checkmark.circle.fill" : "circle"))
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isSelected ? NexusPalette.cyan : Color.secondary)
+                    .foregroundStyle(isSelected ? NexusPalette.accent : Color.secondary)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.name)
@@ -595,7 +562,7 @@ struct SurgeControlView: View {
                         .monospacedDigit()
                 }
                 if isSelected {
-                    Text("当前").font(.caption.bold()).foregroundStyle(NexusPalette.cyan)
+                    Text("当前").font(.caption.bold()).foregroundStyle(NexusPalette.accent)
                 } else if !option.enabled {
                     Text("已停用").font(.caption).foregroundStyle(.secondary)
                 } else if option.isGroup {
@@ -627,7 +594,7 @@ struct SurgeControlView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
-        SectionHeader(title: "状态详情", trailing: "点开才读取")
+        SectionHeader(title: "状态详情", subtitle: "更多命令在 MCP 页")
         if let features = store.status?.features, !features.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("功能开关").font(.body)
@@ -655,61 +622,12 @@ struct SurgeControlView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .plainCard()
         }
-        lazyInfoCard(title: "网络摘要", tool: "get_network_summary",
-                     subtitle: "接口、路由器、IPv4/IPv6、DNS 与警告")
-        lazyInfoCard(title: "外部资源", tool: "list_external_resources",
-                     subtitle: "规则集与脚本的更新状态")
-        lazyInfoCard(title: "临时规则", tool: "list_temporary_rules",
-                     subtitle: "运行时临时添加的规则")
-        lazyInfoCard(title: "脚本", tool: "list_scripts",
-                     subtitle: "已加载的脚本清单")
-        lazyInfoCard(title: "安全封禁", tool: "list_security_bans",
-                     subtitle: "被安全策略封禁的来源")
-    }
-
-    private func lazyInfoCard(title: String, tool: String,
-                              subtitle: String) -> some View {
-        DisclosureGroup {
-            if let text = lazyInfo[tool] {
-                Text(text)
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            } else if lazyLoading.contains(tool) {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在读取…").font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            }
+        Button {
+            editingConfig = true
         } label: {
-            Text(title).font(.body)
+            Label("连接设置（换 Key）", systemImage: "key")
         }
-        .padding(.horizontal, PulseLayout.cardPadding)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
-        .simultaneousGesture(TapGesture().onEnded {
-            loadLazyInfo(tool)
-        })
-    }
-
-    private func loadLazyInfo(_ tool: String) {
-        guard lazyInfo[tool] == nil, !lazyLoading.contains(tool) else { return }
-        lazyLoading.insert(tool)
-        Task {
-            defer { lazyLoading.remove(tool) }
-            do {
-                lazyInfo[tool] = try await store.executeTool(
-                    name: tool, arguments: [:], isWrite: false)
-            } catch {
-                lazyInfo[tool] = "读取失败："
-                    + ((error as? SurgeMCPError)?.errorDescription
-                       ?? FriendlyError.message(for: error))
-            }
-        }
+        .buttonStyle(PulseSecondaryButtonStyle())
     }
 
     // MARK: 最近请求（默认折叠；展开后每 3 秒静默实时刷新）
