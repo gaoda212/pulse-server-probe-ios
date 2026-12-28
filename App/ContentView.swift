@@ -32,7 +32,11 @@ struct ContentView: View {
             tabPage(.mcp) { MCPCommandsView() }
             tabPage(.settings) { SettingsView() }
         }
-        .modifier(TabBarMinimizeOnScroll())
+        // 注：下滑最小化底栏 tabBarMinimizeBehavior(.onScrollDown)
+        // 是 iOS 26 / Xcode 26 SDK 的 API；CI 在 macos-15-intel
+        // （Xcode 16 / iOS 18 SDK），符号不存在，#available 守卫
+        // 也过不了编译，故暂不挂。原生 TabView 底栏保留；
+        // CI 升 Xcode 26 后在 TabView 上加回该修饰符即可。
         .environmentObject(store)
         .environmentObject(surgeStore)
         .onChange(of: tab) { AppLog.log("切页", $0.rawValue) }
@@ -148,8 +152,11 @@ struct DetailView: View {
                                    : live.host]
                         .filter { !$0.isEmpty }.joined(separator: " · "),
                     trailing: metrics?.os,
-                    trailingSubtitle: metrics?.updatedAt.map {
-                        "更新于 \($0.formatted(date: .omitted, time: .shortened))"
+                    // updatedAt 是非可选 Date：metrics?.updatedAt.map 会在
+                    // 可选链内对 Date 调 map（Date 无 map）而编译红，
+                    // 故对 metrics 本身 map。
+                    trailingSubtitle: metrics.map {
+                        "更新于 \($0.updatedAt.formatted(date: .omitted, time: .shortened))"
                     })
                 header
                 coreMetrics
@@ -756,14 +763,4 @@ struct LogView: View {
     }
 }
 
-/// Panel Pro 全屏口径：下滑滚动时原生底栏最小化（iOS 26+），
-/// 低版本保持常驻底栏。
-private struct TabBarMinimizeOnScroll: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            content
-        }
-    }
-}
+
