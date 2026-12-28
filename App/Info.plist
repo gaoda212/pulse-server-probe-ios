@@ -16,6 +16,4 @@
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Nexus 需要连接你局域网内的服务器（自建 Agent 与探活）。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
-<key>UIBackgroundModes</key><array><string>fetch</string></array>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.example.pulse.refresh</string></array>
 </dict></plist>

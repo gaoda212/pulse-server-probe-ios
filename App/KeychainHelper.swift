@@ -18,8 +18,8 @@ enum KeychainHelper {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        // AfterFirstUnlockThisDeviceOnly：后台刷新（BGTask）也要读 Token，
-        // WhenUnlocked 在锁屏后台读不到；update 时一并写 accessible，
+        // AfterFirstUnlockThisDeviceOnly：重启后首次解锁即可读，
+        // 不随备份迁移到别的设备；update 时一并写 accessible，
         // 旧版已存的 WhenUnlocked 条目下次保存即迁移过来。
         let attrs: [String: Any] = [
             kSecValueData as String: Data(value.utf8),

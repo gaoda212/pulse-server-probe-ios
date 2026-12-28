@@ -94,20 +94,29 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
         lock.unlock()
     }
 
-    /// 重定向跨主机或 https→http 降级时剥掉凭据头：URLSession 只会
-    /// 自动剥 Authorization，X-Key / X-API-Key 这类自定义头会原样
-    /// 跟到新主机，等于把 Surge MCP Key / Agent Token 送给重定向目标。
+    /// 重定向凭据转发收紧：只有同 origin（协议+主机+端口全一致）
+    /// 才保留 Authorization/X-Key/X-API-Key；跨主机、HTTPS 降级、
+    /// 同主机换端口都剥。URLSession 只自动剥 Authorization，
+    /// 自定义头会原样跟到新目标，等于把 Key 送给重定向目标。
+    /// 目标是公网 http 时同样剥（明文不带凭据）。
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         var request = request
-        let from = response.url
-        let to = request.url
-        let crossHost = from?.host?.lowercased() != to?.host?.lowercased()
-        let downgrade = from?.scheme?.lowercased() == "https"
-            && to?.scheme?.lowercased() == "http"
-        if crossHost || downgrade {
+        func origin(_ url: URL?) -> String {
+            guard let url else { return "" }
+            let scheme = url.scheme?.lowercased() ?? ""
+            let host = url.host?.lowercased() ?? ""
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            return "\(scheme)://\(host):\(port)"
+        }
+        let sameOrigin = origin(response.url) == origin(request.url)
+            && !origin(request.url).isEmpty
+        let publicPlaintext = request.url.map {
+            !CredentialSafety.allowsCredential($0)
+        } ?? true
+        if !sameOrigin || publicPlaintext {
             for field in ["Authorization", "X-Key", "X-API-Key"] {
                 request.setValue(nil, forHTTPHeaderField: field)
             }
@@ -148,6 +157,15 @@ enum ProbeClient {
 
     static func fetch(_ s: ServerNode) async -> Metrics {
         let start = Date()
+        // 公网明文 http 不发送 Token：拦截在发请求前，文案说清改法。
+        // 私网/tailnet http 与 https 照常（Agent 私网免 token、
+        // 公网要 token 的口径不变，只是公网必须走 https）。
+        if !s.token.isEmpty, s.kind != .tcpPing,
+           let built = try? url(s), !CredentialSafety.allowsCredential(built) {
+            return Metrics(online: false,
+                           message: "公网明文 http 不发送 Token，请把地址改成 https，或只在局域网/tailnet 内用 http。",
+                           updatedAt: Date())
+        }
         do {
             switch s.kind {
             case .tcpPing:
@@ -218,7 +236,7 @@ enum ProbeClient {
         let conn = NWConnection(host: NWEndpoint.Host(host),
                                 port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 22,
                                 using: .tcp)
-        // 任务被取消（后台巡检过期、刷新被放弃）时立刻断连接，
+        // 任务被取消（刷新被放弃）时立刻断连接，
         // 不能干等 8 秒超时才释放 continuation。
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in

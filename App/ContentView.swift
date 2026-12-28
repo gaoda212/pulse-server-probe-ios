@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 import Charts
 import UIKit
 
@@ -19,6 +20,12 @@ struct ContentView: View {
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .surge
     private var theme: PulseTheme { PulseTheme(rawValue: themeRaw) ?? .nexus }
+
+    private func syncWidgetAccent() {
+        let rgb = theme.fillRGB
+        PulseShared.saveAccent(red: rgb.red, green: rgb.green, blue: rgb.blue)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
     @State private var keyboardVisible = false
 
     var body: some View {
@@ -64,6 +71,8 @@ struct ContentView: View {
             for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .environment(\.nexusTheme, theme)
         .tint(theme.accent)
+        .onAppear { syncWidgetAccent() }
+        .onChange(of: themeRaw) { _ in syncWidgetAccent() }
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
             await store.refresh()
@@ -75,7 +84,7 @@ struct ContentView: View {
 
 }
 
-/// R2S 页（nanopi-r2s 设备详情，含它自己的告警）。
+/// R2S 页（nanopi-r2s 设备详情）。
 /// 独立视图自己观察 ServerStore，数据变化只重算这一页。
 struct R2SPageView: View {
     @EnvironmentObject var store: ServerStore
@@ -112,12 +121,10 @@ struct R2SPageView: View {
 
     private func addR2S() {
         var r2s = ServerNode(name: "nanopi-r2s")
-        r2s.siteID = store.currentSite?.id
         r2s.host = HomeNetwork.r2sLANHost
         r2s.kind = .customJSON
         r2s.url = HomeNetwork.r2sMetricsURL
         store.servers.insert(r2s, at: 0)
-        store.requestNotificationAuthorization()
         Task { await store.refresh() }
     }
 }
@@ -258,18 +265,14 @@ struct DetailView: View {
                 Spacer()
                 StatusPill(online: metrics?.online == true).equatable()
             }
+            if let saveError = store.saveError {
+                Label(saveError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.bold()).foregroundStyle(NexusPalette.statusRed)
+                    .lineLimit(2)
+            }
             if let metrics, !metrics.online, !metrics.message.isEmpty {
                 Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(NexusPalette.statusRed).lineLimit(2)
-            }
-            if let metrics {
-                let issues = AlertEngine.issues(server: live, metrics: metrics)
-                if !issues.isEmpty {
-                    Label(issues.map(\.message).joined(separator: " · "),
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.bold()).foregroundStyle(NexusPalette.statusOrange)
-                        .lineLimit(2)
-                }
             }
             HStack(spacing: 8) {
                 RingGauge(title: "CPU", value: metrics?.cpu, size: 84)
@@ -291,7 +294,7 @@ struct DetailView: View {
     }
 
     /// 核心指标一级网格：温度/负载/用量/连接/进程/Docker/速率，
-    /// 不再埋在系统信息卡底部。累计流量与到期按用户要求不展示。
+    /// 不再埋在系统信息卡底部。累计流量按用户要求不展示。
     @ViewBuilder
     var coreMetrics: some View {
         let m = metrics
@@ -396,7 +399,6 @@ struct DetailView: View {
 
 struct EditView: View {
     @Environment(\.dismiss) var dismiss
-    @EnvironmentObject var store: ServerStore
     @State var server: ServerNode
     @State private var testing = false
     @State private var testResult = ""
@@ -421,12 +423,6 @@ struct EditView: View {
                     TextField("主机 / IP", text: $server.host)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                     TextField("地区（如 JP / US / 香港）", text: $server.region)
-                    Picker("站点", selection: Binding(
-                        get: { server.siteID ?? store.sites.first?.id ?? UUID() },
-                        set: { server.siteID = $0 }
-                    )) {
-                        ForEach(store.sites) { site in Text(site.name).tag(site.id) }
-                    }
                 }
                 Section {
                     Picker("连接方式", selection: $server.kind) {
@@ -445,8 +441,9 @@ struct EditView: View {
                     Text("连接方式")
                 } footer: {
                     if !server.token.isEmpty,
-                       (try? ProbeURL.build(server))?.scheme == "http" {
-                        Text("当前是明文 http，Token 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。")
+                       let built = try? ProbeURL.build(server),
+                       !CredentialSafety.allowsCredential(built) {
+                        Text("公网明文 http 不会发送 Token（会被拦截）；请改用 https，或只在局域网/tailnet 内用 http。")
                             .foregroundStyle(NexusPalette.statusOrange)
                     } else {
                         Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
@@ -471,25 +468,6 @@ struct EditView: View {
                             .foregroundStyle(testResult.hasPrefix("连接成功") ? NexusPalette.statusGreen : NexusPalette.statusRed)
                     }
                 }
-                Section("告警") {
-                    Toggle("开启告警", isOn: $server.alertsEnabled)
-                    Stepper("CPU > \(Int(server.cpuAlert))%",
-                            value: $server.cpuAlert, in: 50...100, step: 5)
-                    Stepper("内存 > \(Int(server.memAlert))%",
-                            value: $server.memAlert, in: 50...100, step: 5)
-                    Stepper("磁盘 > \(Int(server.diskAlert))%",
-                            value: $server.diskAlert, in: 50...100, step: 5)
-                    Stepper(server.swapAlert > 0
-                            ? "Swap > \(Int(server.swapAlert))%" : "Swap 告警：关",
-                            value: $server.swapAlert, in: 0...100, step: 5)
-                    Stepper(server.loadAlert > 0
-                            ? "负载 > \(String(format: "%.1f", server.loadAlert))"
-                            : "负载告警：关",
-                            value: $server.loadAlert, in: 0...64, step: 0.5)
-                    Stepper(server.latencyAlertMs > 0
-                            ? "延迟 > \(server.latencyAlertMs) ms" : "延迟告警：关",
-                            value: $server.latencyAlertMs, in: 0...5000, step: 100)
-                }
             }
             .pulsePage()
             .navigationTitle("编辑设备")
@@ -503,7 +481,15 @@ struct EditView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 Button("保存") {
-                    save(server)
+                    // URL 夹带的凭据抽进 Token 字段（存钥匙串），
+                    // URL 本身剥干净，不明文落盘。
+                    var cleaned = server
+                    let extracted = URLCredentials.extract(from: cleaned.url)
+                    cleaned.url = extracted.cleaned
+                    if cleaned.token.isEmpty, let urlToken = extracted.token {
+                        cleaned.token = urlToken
+                    }
+                    save(cleaned)
                     dismiss()
                 }
                 .buttonStyle(PulsePrimaryButtonStyle())

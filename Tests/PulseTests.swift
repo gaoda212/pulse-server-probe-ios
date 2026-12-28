@@ -14,7 +14,7 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(m.memory, 50)
     }
     func testParseAgentFullMetrics() {
-        // pulse-agent.py 新字段：累计流量 / Swap / 进程数
+        // pulse-agent.py 字段：Swap / 进程数（累计流量已删，旧字段忽略）
         let d = #"{"online":true,"cpu":12.3,"memory":61,"disk":70,"swap":8.5,"load1":0.5,"load5":0.4,"load15":0.3,"net_in":1024,"net_out":2048,"traffic_in":1073741824,"traffic_out":2147483648,"process_count":123,"uptime":86400,"hostname":"vps1","os":"Linux 6.1"}"#.data(using: .utf8)!
         let m = MetricsParser.parse(data: d, kind: .customJSON, host: "")
         XCTAssertEqual(m.swap, 8.5)
@@ -48,9 +48,7 @@ final class PulseTests: XCTestCase {
         let old = #"{"name":"old","host":"1.2.3.4","kind":"旧面板","url":"","token":"","port":22,"group":"默认","cpuAlert":90,"memAlert":90,"diskAlert":90,"alertsEnabled":true,"sshUser":"root","expiryDate":0,"trafficQuotaGB":100,"price":10}"#
         let s = try JSONDecoder().decode(ServerNode.self, from: Data(old.utf8))
         XCTAssertEqual(s.name, "old")
-        XCTAssertEqual(s.latencyAlertMs, 0)
-        XCTAssertEqual(s.loadAlert, 0)
-        XCTAssertEqual(s.swapAlert, 0)
+        XCTAssertEqual(s.host, "1.2.3.4")
     }
     func testOldHistoryJSONStillDecodes() throws {
         let old = #"{"cpu":10,"memory":20,"netIn":1,"netOut":2}"#
@@ -93,25 +91,6 @@ final class PulseTests: XCTestCase {
         s.url = "ht tp://bad url"
         XCTAssertTrue(s.validationIssues.contains { $0.contains("URL") })
     }
-    func testAlertEngine() {
-        var s = ServerNode(name: "vps")
-        s.host = "1.2.3.4"
-        s.latencyAlertMs = 200
-        s.loadAlert = 4
-        s.swapAlert = 50
-        let hot = Metrics(online: true, cpu: 95, load1: 6, swap: 80, latencyMs: 350)
-        let msgs = AlertEngine.issues(server: s, metrics: hot).map(\.message)
-        XCTAssertTrue(msgs.contains { $0.hasPrefix("CPU") })
-        XCTAssertTrue(msgs.contains { $0.hasPrefix("延迟") })
-        XCTAssertTrue(msgs.contains { $0.hasPrefix("负载") })
-        XCTAssertTrue(msgs.contains { $0.hasPrefix("Swap") })
-        // 离线只报离线
-        XCTAssertEqual(AlertEngine.issues(server: s, metrics: Metrics(online: false, cpu: 99)).map(\.message),
-                       ["离线"])
-        // 关告警不报
-        s.alertsEnabled = false
-        XCTAssertTrue(AlertEngine.issues(server: s, metrics: hot).map(\.message).isEmpty)
-    }
     func testHistoryPrune() {
         // 保留策略：30 天 / 最多 6000 点（与 UI、README 一致）
         let now = Date()
@@ -141,66 +120,16 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(FriendlyError.message(for: URLError(.timedOut)), "连接超时")
     }
 
-    // MARK: - 告警防抖
+    // MARK: - Widget 快照
 
-    func testDebounceJitterDoesNotNotify() {
-        var d = AlertDebouncer()
-        let hot = [AlertIssue(key: "cpu", message: "CPU 95%")]
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
-        // 抖一下恢复，计数清零
-        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
-        // 连续第三次才通知，且只通知一次
-        XCTAssertEqual(d.process(issues: hot, confirmCount: 3).triggered.count, 1)
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).triggered.isEmpty)
-        // 恢复也要连续 3 次
-        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
-        XCTAssertTrue(d.process(issues: hot, confirmCount: 3).recovered.isEmpty)
-        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
-        XCTAssertTrue(d.process(issues: [], confirmCount: 3).recovered.isEmpty)
-        XCTAssertEqual(d.process(issues: [], confirmCount: 3).recovered.first?.key, "cpu")
-    }
-
-    func testDebounceImmediateAndOfflineFreeze() {
-        var d = AlertDebouncer()
-        // N=1 立即通知（旧行为）
-        let cpu = [AlertIssue(key: "cpu", message: "CPU 95%")]
-        XCTAssertEqual(d.process(issues: cpu, confirmCount: 1).triggered.count, 1)
-        // 离线期间不给 CPU 累计恢复
-        let offline = [AlertIssue(key: "offline", message: "离线")]
-        _ = d.process(issues: offline, confirmCount: 2)
-        let second = d.process(issues: offline, confirmCount: 2)
-        XCTAssertEqual(second.triggered.first?.key, "offline")
-        XCTAssertTrue(second.recovered.isEmpty)
-        // 回来且 CPU 正常：offline 与 cpu 各自累计恢复
-        XCTAssertTrue(d.process(issues: [], confirmCount: 2).recovered.isEmpty)
-        XCTAssertEqual(d.process(issues: [], confirmCount: 2).recovered.count, 2)
-    }
-
-    func testAlertIssueKeysStableAcrossValues() {
-        var s = ServerNode(name: "vps")
-        s.host = "1.2.3.4"
-        let a = AlertEngine.issues(server: s, metrics: Metrics(online: true, cpu: 95))
-        let b = AlertEngine.issues(server: s, metrics: Metrics(online: true, cpu: 99))
-        XCTAssertEqual(a.map(\.key), b.map(\.key))
-    }
-
-    // MARK: - Widget 选择
-
-    func testWidgetSelectionAndOldSnapshot() throws {
+    func testWidgetSnapshotAndOldJSON() throws {
         let a = WidgetServer(id: "a", name: "A", online: true)
-        let b = WidgetServer(id: "b", name: "B", online: false)
-        let snap = PulseSnapshot(siteName: "s", onlineCount: 1, totalCount: 1,
-                                 servers: [a], allServers: [a, b])
-        XCTAssertEqual(snap.displayServers(selection: []).map(\.id), ["a"])
-        XCTAssertEqual(snap.displayServers(selection: ["b", "a"]).map(\.id), ["b", "a"])
-        XCTAssertEqual(snap.displayServers(selection: ["gone"]).map(\.id), ["a"])
-        // 旧快照 JSON 没有 allServers 也能解
-        let old = #"{"siteName":"s","onlineCount":1,"totalCount":1,"servers":[{"id":"a","name":"A","online":true}]}"#
+        let snap = PulseSnapshot(onlineCount: 1, totalCount: 1, servers: [a])
+        XCTAssertEqual(snap.servers.map(\.id), ["a"])
+        // 旧快照带 siteName/allServers 键仍能解，servers 即全部设备
+        let old = #"{\"siteName\":\"s\",\"onlineCount\":1,\"totalCount\":1,\"servers\":[{\"id\":\"a\",\"name\":\"A\",\"online\":true}],\"allServers\":[{\"id\":\"b\",\"name\":\"B\",\"online\":false}]}"#
         let decoded = try JSONDecoder().decode(PulseSnapshot.self, from: Data(old.utf8))
-        XCTAssertEqual(decoded.allServers.map(\.id), ["a"])
+        XCTAssertEqual(decoded.servers.map(\.id), ["a"])
     }
 
     func testHistoryAndHardwareLogic() throws {
@@ -267,7 +196,6 @@ final class PulseTests: XCTestCase {
         let m = MetricsParser.parse(data: Data(json.utf8), kind: .customJSON, host: "")
         let ts = m.tailscale
         XCTAssertNotNil(ts)
-        XCTAssertEqual(ts?.source, "agent")
         XCTAssertEqual(ts?.totalCount, 4)
         XCTAssertEqual(ts?.selfPeer?.hostname, "nanopi-r2s")
         XCTAssertEqual(ts?.selfPeer?.dnsName, "nanopi-r2s.tail1234.ts.net")
@@ -275,33 +203,10 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(ts?.peers.first?.rxBytes, 1048576)
         XCTAssertEqual(ts?.peers[1].connectionText, "DERP · hkg")
         XCTAssertNotNil(ts?.peers[2].lastSeen)
-        // 没有 tailscale 字段时为 nil，页面走 API 备选/引导，不编造
+        // 没有 tailscale 字段时为 nil，页面走默认 Agent 源/引导，不编造
         let plain = MetricsParser.parse(data: Data(#"{"cpu":1}"#.utf8),
                                         kind: .customJSON, host: "")
         XCTAssertNil(plain.tailscale)
-    }
-    func testParseTailscaleAPIDevices() {
-        let json = #"""
-        {"devices":[
-          {"hostname":"nanopi-r2s","name":"nanopi-r2s.tail1234.ts.net",
-           "addresses":["100.64.0.2"],"os":"linux","connectedToControl":true,
-           "advertisedRoutes":["0.0.0.0/0","::/0"],
-           "clientConnectivity":{"derp":"hkg",
-             "latency":{"hkg":{"latencyMs":38.5},"sin":{"latencyMs":61}}}},
-          {"hostname":"old-mac","name":"old-mac.tail1234.ts.net",
-           "addresses":["100.64.0.5"],"os":"macOS","connectedToControl":false,
-           "lastSeen":"2026-12-20T10:00:00Z"}
-        ]}
-        """#
-        let ts = TailscaleAPIClient.parseDevices(data: Data(json.utf8))
-        XCTAssertEqual(ts?.source, "api")
-        XCTAssertEqual(ts?.totalCount, 2)
-        XCTAssertEqual(ts?.peers.first?.preferredDERP, "hkg")
-        XCTAssertEqual(ts?.peers.first?.latencyMs, 38.5)
-        XCTAssertEqual(ts?.peers.first?.exitNode, true)
-        // API 没有直连/中继信息，不能冒充 DERP 中继
-        XCTAssertNotNil(ts?.peers[1].lastSeen)
-        XCTAssertNil(TailscaleAPIClient.parseDevices(data: Data("{}".utf8)))
     }
     func testStripURLCredentials() {
         XCTAssertEqual(URLCredentials.stripURLCredentials(
@@ -389,13 +294,11 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(results.results.first?.latencyMs, 600_000)
         // MCP 人话时长异常值不崩
         XCTAssertTrue(SurgeMCPStore.renderResult(Data(#"{"uptime":1e20}"#.utf8)).contains("天"))
-        // 旧阈值/历史数值清洗
+        // 旧告警阈值键忽略、端口钳制
         let server = try JSONDecoder().decode(
             ServerNode.self,
-            from: Data(#"{"name":"x","cpuAlert":1e20,"port":99999,"latencyAlertMs":-5}"#.utf8))
-        XCTAssertEqual(server.cpuAlert, 100)
+            from: Data(#"{\"name\":\"x\",\"cpuAlert\":1e20,\"port\":99999,\"latencyAlertMs\":-5}"#.utf8))
         XCTAssertEqual(server.port, 65535)
-        XCTAssertEqual(server.latencyAlertMs, 0)
         let point = try JSONDecoder().decode(
             HistoryPoint.self,
             from: Data(#"{"cpu":1e20,"memory":50,"netIn":1e20,"netOut":0,"latencyMs":1e20}"#.utf8))
@@ -410,5 +313,47 @@ final class PulseTests: XCTestCase {
                 XCTAssertNotEqual(param.title, param.name, param.name)
             }
         }
+    }
+
+    func testResidualDeletionAndHardening() throws {
+        // URL 凭据抽取：token 进字段、URL 剥干净
+        let extracted = URLCredentials.extract(
+            from: "http://192.168.5.10:9100/metrics?token=<redacted>&x=1")
+        XCTAssertEqual(extracted.token, "abc")
+        XCTAssertFalse(extracted.cleaned.contains("abc"))
+        XCTAssertTrue(extracted.cleaned.contains("x=1"))
+        let node = try JSONDecoder().decode(
+            ServerNode.self,
+            from: Data(#"{"name":"r","url":"http://192.168.5.10:9100/metrics?token=<redacted>"}"#.utf8))
+        XCTAssertEqual(node.token, "abc")
+        XCTAssertFalse(node.url.contains("abc"))
+        // 公网 http 不带凭据，私网/tailnet/https 可以
+        XCTAssertFalse(CredentialSafety.allowsCredential(URL(string: "http://example.com/metrics")!))
+        XCTAssertFalse(CredentialSafety.allowsCredential(URL(string: "http://8.8.8.8/metrics")!))
+        XCTAssertTrue(CredentialSafety.allowsCredential(URL(string: "https://example.com/metrics")!))
+        XCTAssertTrue(CredentialSafety.allowsCredential(URL(string: "http://192.168.5.10:9100/metrics")!))
+        XCTAssertTrue(CredentialSafety.allowsCredential(URL(string: "http://100.94.109.120:9100/metrics")!))
+        XCTAssertTrue(CredentialSafety.allowsCredential(URL(string: "http://nanopi-r2s.taild49b3.ts.net:6171/v1/mcp")!))
+        XCTAssertFalse(CredentialSafety.isPrivateHost("172.32.0.1"))
+        XCTAssertTrue(CredentialSafety.isPrivateHost("172.31.0.1"))
+        // 逐元素容错：坏元素只丢一个
+        let lossy = try JSONDecoder().decode(
+            [LossyDecodable<ServerNode>].self,
+            from: Data(#"[{"name":"a"},{"name":123},{"name":"b"}]"#.utf8))
+        XCTAssertEqual(lossy.compactMap(\.value).map(\.name), ["a", "b"])
+        // 历史全局上限
+        let id = UUID()
+        let many = (0..<25000).map {
+            HistoryPoint(cpu: 1, memory: 1, netIn: 0, netOut: 0,
+                         date: Date(timeIntervalSince1970: Double($0)))
+        }
+        let pruned = HistoryPolicy.pruneGlobal([id: many])
+        XCTAssertEqual(pruned[id]?.count, HistoryPolicy.maxTotalPoints)
+        // MCP 渲染敏感键内联打码、普通值可见
+        let out = SurgeMCPStore.renderResult(
+            Data(#"{"token":"abc","nested":{"password":"hunter2"},"ok":"visible"}"#.utf8))
+        XCTAssertFalse(out.contains("abc"))
+        XCTAssertFalse(out.contains("hunter2"))
+        XCTAssertTrue(out.contains("visible"))
     }
 }

@@ -24,7 +24,15 @@ struct SurgeMCPConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let saved = try c.decodeIfPresent(String.self, forKey: .endpoint)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        endpoint = saved.isEmpty ? SurgeMCPConfig.defaultEndpoint : saved
+        // endpoint 夹带的凭据抽进钥匙串（已有 Key 不覆盖），
+        // 地址本身剥干净，不明文落 UserDefaults。
+        let extracted = URLCredentials.extract(from: saved)
+        if let token = extracted.token, !token.isEmpty,
+           !KeychainHelper.hasValue(key: SurgeMCPConfig.keychainKey) {
+            KeychainHelper.save(token, key: SurgeMCPConfig.keychainKey)
+        }
+        endpoint = extracted.cleaned.isEmpty
+            ? SurgeMCPConfig.defaultEndpoint : extracted.cleaned
     }
 
     private enum CodingKeys: String, CodingKey { case endpoint }
@@ -38,7 +46,9 @@ struct SurgeMCPConfig: Codable, Equatable {
     }
 
     func save() {
-        if let data = try? JSONEncoder().encode(self) {
+        var clean = self
+        clean.endpoint = URLCredentials.stripURLCredentials(endpoint)
+        if let data = try? JSONEncoder().encode(clean) {
             UserDefaults.standard.set(data, forKey: SurgeMCPConfig.defaultsKey)
         }
     }
@@ -48,6 +58,7 @@ struct SurgeMCPConfig: Codable, Equatable {
 enum SurgeMCPError: LocalizedError {
     case notConfigured
     case badEndpoint
+    case insecureEndpoint
     case unauthorized
     case httpStatus(Int)
     case rpcError(String)
@@ -61,6 +72,8 @@ enum SurgeMCPError: LocalizedError {
             return "还没填 Surge MCP 的 Key，在 Surge 页填一下就能连 Apple TV 上的 Surge。"
         case .badEndpoint:
             return "Surge MCP 地址格式不对，检查一下 Surge 页连接设置里的地址。"
+        case .insecureEndpoint:
+            return "公网明文 http 不发送 Key，请把 Surge MCP 地址改成 https，或只在局域网/tailnet 内用 http。"
         case .unauthorized:
             return "Key 不对或没权限（401），检查 Surge 页连接设置里填的 Key。"
         case .httpStatus(let code):
@@ -87,9 +100,12 @@ struct SurgeMCPClient {
     /// text 不是 JSON 时，把原文包成 JSON 字符串数据返回，调用方按需处理。
     func call(tool: String, arguments: [String: Any] = [:]) async throws -> Data {
         guard !key.isEmpty else { throw SurgeMCPError.notConfigured }
-        guard let url = URL(string: config.endpoint),
+        guard let url = URL(string: URLCredentials.stripURLCredentials(config.endpoint)),
               let scheme = url.scheme, scheme == "https" || scheme == "http" else {
             throw SurgeMCPError.badEndpoint
+        }
+        guard CredentialSafety.allowsCredential(url) else {
+            throw SurgeMCPError.insecureEndpoint
         }
         let payload: [String: Any] = [
             "jsonrpc": "2.0",
@@ -108,10 +124,11 @@ struct SurgeMCPClient {
         let data: Data
         let response: URLResponse
         do {
-            // 上限 32MB：list_requests / 配置文本可以不小，但不能无界；
-            // 超了及时断开，不让异常响应把内存吃满。
+            // 上限 8MB：list_requests / 配置文本可以不小，但不能无界；
+            // 超了及时断开，不让异常响应把内存吃满。渲染侧另有
+            // 行数/字数封顶且不再整棵复制打码。
             (data, response) = try await BoundedHTTP.shared.fetch(
-                request, limit: 32 * 1024 * 1024)
+                request, limit: 8 * 1024 * 1024)
         } catch {
             throw SurgeMCPError.transport(FriendlyError.message(for: error))
         }
@@ -225,8 +242,14 @@ struct SurgeMCPClient {
     /// 正在跑的 refresh：并发调用合并成一次，不重复发请求、
     /// 不让慢的旧响应覆盖新状态。
     private var refreshTask: Task<Void, Never>?
+    /// refresh 代次：换 Key/地址时递增并取消在飞刷新，
+    /// 旧配置的慢响应不能覆盖新配置状态。
+    private var refreshGeneration = 0
+    private var refreshPending = false
     /// loadRequests 代次：只应用最后一次调用的结果。
     private var requestsGeneration = 0
+    /// 测速代次：只应用最后一次测速结果，旧测速不覆盖新测速。
+    private var testGeneration = 0
     /// Key 内存缓存：makeClient 每轮刷新/3 秒请求轮询/每次写都调，
     /// 每次 SecItemCopyMatching 是跨进程 IPC；只在 setKey 时更新。
     /// nil = 还没读过（与读到空区分，空不反复查钥匙串）。
@@ -256,6 +279,7 @@ struct SurgeMCPClient {
         }
         cachedKey = trimmed.isEmpty ? nil : trimmed
         isConfigured = !trimmed.isEmpty
+        invalidateInFlightRefresh()
         if isConfigured {
             Task { await refresh() }
         } else {
@@ -269,7 +293,23 @@ struct SurgeMCPClient {
     /// 改 endpoint（空字符串恢复默认）。
     func setEndpoint(_ endpoint: String) {
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        config.endpoint = trimmed.isEmpty ? SurgeMCPConfig.defaultEndpoint : trimmed
+        let extracted = URLCredentials.extract(from: trimmed)
+        if let token = extracted.token, !token.isEmpty {
+            setKey(token)
+        }
+        config.endpoint = extracted.cleaned.isEmpty
+            ? SurgeMCPConfig.defaultEndpoint : extracted.cleaned
+        invalidateInFlightRefresh()
+        if isConfigured { Task { await refresh() } }
+    }
+
+    /// 换 Key/地址：取消在飞刷新并递增代次，旧响应回来也不发布。
+    private func invalidateInFlightRefresh() {
+        refreshGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        requestsGeneration += 1
+        testGeneration += 1
     }
 
     // MARK: - 读取
@@ -278,16 +318,26 @@ struct SurgeMCPClient {
     /// （下拉刷新、写后自动刷新经常撞在一起）。
     func refresh() async {
         if let refreshTask {
+            // 不直接返回装作刷完：标记待刷，等本轮结束补刷一轮
+            // （写后刷新/下拉刷新撞上在飞刷新时尤其重要）。
+            refreshPending = true
             await refreshTask.value
+            if refreshPending {
+                refreshPending = false
+                await refresh()
+            }
             return
         }
-        let task = Task { @MainActor in await self.performRefresh() }
+        let generation = refreshGeneration
+        let task = Task { @MainActor in
+            await self.performRefresh(generation: generation)
+        }
         refreshTask = task
         await task.value
         if refreshTask == task { refreshTask = nil }
     }
 
-    private func performRefresh() async {
+    private func performRefresh(generation: Int) async {
         guard let client = makeClient() else { return }
         isLoading = true
         defer { isLoading = false }
@@ -300,6 +350,8 @@ struct SurgeMCPClient {
             // 配旧策略组展示（模式/选中会互相矛盾）。
             let newStatus = try await fetchedStatus
             let newGroups = Self.sanitizedGroups(try await fetchedGroups.groups)
+            // 期间换了 Key/地址：旧配置结果丢弃，不覆盖新状态。
+            guard generation == refreshGeneration, !Task.isCancelled else { return }
             // 内容没变不发布：uptime 每轮都变，忽略它比对，
             // 否则每次下拉/写后刷新都整页重绘一遍。
             // 「已运行」粒度是分钟，状态真变或跨分钟时自然更新。
@@ -314,7 +366,9 @@ struct SurgeMCPClient {
                 lastUpdatedAt = Date()
             }
         } catch {
-            if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
+            if !Task.isCancelled, generation == refreshGeneration {
+                lastError = SurgeMCPStore.friendly(error)
+            }
         }
     }
 
@@ -369,12 +423,16 @@ struct SurgeMCPClient {
         let names = names.filter { !$0.isEmpty && seen.insert($0).inserted }
             .prefix(512).map { $0 }
         guard !names.isEmpty, let client = makeClient() else { return [] }
+        testGeneration += 1
+        let generation = testGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == testGeneration { isLoading = false } }
         do {
             let results = try await client.call(SurgePolicyTestResultList.self,
                                                 tool: "test_policies",
                                                 arguments: ["policies": names]).results
+            // 期间发起了更新的测速/换了 Key：旧结果不发布。
+            guard generation == testGeneration else { return [] }
             // 先攒本地再一次赋值：逐个赋值每个都发布一次，
             // 测 100 个节点就是 100 次全树失效。
             var merged = testResults
@@ -392,8 +450,10 @@ struct SurgeMCPClient {
             if lastError != nil { lastError = nil }
             return results
         } catch {
-            // 用户取消测速不是故障，不弹错误横幅。
-            if !Task.isCancelled { lastError = SurgeMCPStore.friendly(error) }
+            // 用户取消测速不是故障，不弹错误横幅；旧代次错误不覆盖。
+            if !Task.isCancelled, generation == testGeneration {
+                lastError = SurgeMCPStore.friendly(error)
+            }
             return []
         }
     }
@@ -464,7 +524,7 @@ struct SurgeMCPClient {
     nonisolated static func renderResult(_ data: Data) -> String {
         if let object = try? JSONSerialization.jsonObject(with: data) {
             var lines: [String] = []
-            describe(redact(object), key: nil, depth: 0, into: &lines)
+            describe(object, key: nil, depth: 0, into: &lines)
             if lines.count > 400 {
                 lines = Array(lines.prefix(400))
                 lines.append("…（内容太多，只显示前 400 行）")
@@ -541,13 +601,25 @@ struct SurgeMCPClient {
         guard lines.count <= 420, depth <= 6 else { return }
         let indent = String(repeating: "  ", count: depth)
         let label = key.map { keyNames[$0] ?? keyNames[$0.lowercased()] ?? $0 }
+        // 打码内联做，不再先把整棵 JSON 复制一遍再渲染：
+        // 大响应内存直接减半。敏感键整值遮掉不展开。
+        if let key, isSensitive(key) {
+            lines.append(label.map { "\(indent)\($0)：•••" } ?? "\(indent)•••")
+            return
+        }
         if let dict = value as? [String: Any] {
             if let label { lines.append("\(indent)\(label)：") }
             if dict.isEmpty { lines.append("\(indent)（空）"); return }
-            for k in dict.keys.sorted() {
+            // 键数封顶：异常响应几万键不全量排序展开。
+            let keys = Array(dict.keys.prefix(500)).sorted()
+            for k in keys {
+                if lines.count > 420 { break }
                 describe(dict[k]!, key: k,
                          depth: label == nil ? depth : depth + 1,
                          into: &lines)
+            }
+            if dict.count > keys.count {
+                lines.append("\(indent)  …还有 \(dict.count - keys.count) 项未显示")
             }
             return
         }
@@ -596,7 +668,9 @@ struct SurgeMCPClient {
             return trimmed(d)
         }
         if let string = value as? String {
-            return valueNames[string.lowercased()] ?? string
+            let capped = string.count > 2000
+                ? String(string.prefix(2000)) + "…" : string
+            return valueNames[capped.lowercased()] ?? redactText(capped)
         }
         if value is NSNull { return "无" }
         return "\(value)"
@@ -638,23 +712,6 @@ struct SurgeMCPClient {
         return sensitiveKeys.contains { lower.contains($0) }
             || lower == "key" || lower.hasSuffix("-key") || lower.hasSuffix("_key")
     }
-    nonisolated private static func redact(_ value: Any, depth: Int = 0) -> Any {
-        // 深度封顶：32MB 响应能塞深层嵌套，递归不封顶会爆栈。
-        guard depth < 32 else { return "•••" }
-        if let dict = value as? [String: Any] {
-            var out: [String: Any] = [:]
-            for (key, item) in dict {
-                out[key] = isSensitive(key) ? "•••" : redact(item, depth: depth + 1)
-            }
-            return out
-        }
-        if let array = value as? [Any] {
-            return array.map { redact($0, depth: depth + 1) }
-        }
-        if let string = value as? String { return redactText(string) }
-        return value
-    }
-
     /// 配置文本打码：password= / psk= / token= 等整行值遮掉，
     /// 以及 URL 里的 user:pass@。只遮值，保留结构方便看。
     nonisolated private static func redactText(_ text: String) -> String {

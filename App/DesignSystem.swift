@@ -110,6 +110,19 @@ enum PulseTheme: String, CaseIterable, Identifiable {
     /// 设置页色点：用填充色，所见即按钮色。
     var swatch: Color { fill }
 
+    /// 填充色 RGB（0–1）：同步到 App Group 给小组件跟随。
+    var fillRGB: (red: Double, green: Double, blue: Double) {
+        switch self {
+        case .nexus: return (0x1F / 255, 0x63 / 255, 0xDC / 255)
+        case .emerald: return (0x0B / 255, 0x7A / 255, 0x55 / 255)
+        case .ocean: return (0x00 / 255, 0x70 / 255, 0x9E / 255)
+        case .violet: return (0x6D / 255, 0x4A / 255, 0xC8 / 255)
+        case .sunset: return (0xBC / 255, 0x52 / 255, 0x08 / 255)
+        case .rose: return (0xBE / 255, 0x2A / 255, 0x61 / 255)
+        case .graphite: return (0x45 / 255, 0x4E / 255, 0x5E / 255)
+        }
+    }
+
     private static func rgb(_ hex: Int) -> Color {
         Color(red: Double((hex >> 16) & 0xFF) / 255,
               green: Double((hex >> 8) & 0xFF) / 255,

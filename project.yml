@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.12.31"
-    CURRENT_PROJECT_VERSION: "46"
+    MARKETING_VERSION: "0.12.32"
+    CURRENT_PROJECT_VERSION: "47"
 targets:
   Pulse:
     type: application
@@ -27,7 +27,6 @@ targets:
           ICON="$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
           base64 -D -i "$SRCROOT/Config/AppIcon-1024.png.b64" -o "$ICON"
     dependencies:
-      - sdk: UserNotifications.framework
       - target: PulseWidget
         embed: true
   PulseWidget:

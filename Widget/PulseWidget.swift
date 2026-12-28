@@ -4,8 +4,13 @@ import SwiftUI
 struct PulseEntry: TimelineEntry {
     var date: Date
     var snapshot: PulseSnapshot?
-    /// App 内选中的服务器 id（空 = 总览）。
-    var selection: [String] = []
+    /// App 内强调色（App Group 同步），小组件跟随换色。
+    var accent: Color = .accentColor
+}
+
+private func sharedAccent() -> Color {
+    guard let rgb = PulseShared.loadAccent() else { return .accentColor }
+    return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
 }
 
 struct PulseProvider: TimelineProvider {
@@ -13,10 +18,10 @@ struct PulseProvider: TimelineProvider {
         PulseEntry(date: Date(), snapshot: nil)
     }
     func getSnapshot(in context: Context, completion: @escaping (PulseEntry) -> Void) {
-        completion(PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), selection: PulseShared.loadWidgetSelection()))
+        completion(PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), accent: sharedAccent()))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
-        let entry = PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), selection: PulseShared.loadWidgetSelection())
+        let entry = PulseEntry(date: Date(), snapshot: PulseSnapshot.load(), accent: sharedAccent())
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date()
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -32,15 +37,12 @@ struct PulseWidgetView: View {
     }
 
     @ViewBuilder private var contentBody: some View {
-        // 当前站点为空但选中了别的站点的服务器时也要显示选中的，不能只看 totalCount。
-        // shown 只算一次往下传，不在 body/content 里反复重算。
-        if let snap = entry.snapshot,
-           case let shown = snap.displayServers(selection: entry.selection),
-           !shown.isEmpty {
+        if let snap = entry.snapshot, !snap.servers.isEmpty {
+            let shown = snap.servers
             content(snap, shown: shown)
         } else {
             VStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg").foregroundStyle(.secondary)
+                Image(systemName: "waveform.path.ecg").foregroundStyle(entry.accent)
                 Text("打开 Nexus 刷新").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -51,7 +53,7 @@ struct PulseWidgetView: View {
         if family == .accessoryCircular {
             let online = shown.filter(\.online).count
             VStack(spacing: 1) {
-                Image(systemName: "waveform.path.ecg")
+                Image(systemName: "waveform.path.ecg").foregroundStyle(entry.accent)
                 Text("\(online)/\(shown.count)").font(.caption.bold())
             }
         } else if family == .accessoryRectangular {
@@ -68,13 +70,12 @@ struct PulseWidgetView: View {
 
     @ViewBuilder func desktopContent(_ snap: PulseSnapshot,
                                      shown: [WidgetServer]) -> some View {
-        let picked = snap.pickedServers(selection: entry.selection)
-        let online = picked.isEmpty ? snap.onlineCount : picked.filter(\.online).count
-        let total = picked.isEmpty ? snap.totalCount : picked.count
+        let online = snap.onlineCount
+        let total = snap.totalCount
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "waveform.path.ecg").foregroundStyle(.secondary)
-                Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Nexus" : snap.siteName) : "Nexus 选中")
+                Image(systemName: "waveform.path.ecg").foregroundStyle(entry.accent)
+                Text("Nexus")
                     .font(.caption.bold()).lineLimit(1)
                 Spacer()
                 Text(Date().timeIntervalSince(snap.updatedAt) > 3600

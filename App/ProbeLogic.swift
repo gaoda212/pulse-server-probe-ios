@@ -54,107 +54,28 @@ extension ServerNode {
     }
 }
 
-// MARK: - 告警判定
-
-/// 一条命中的告警。key 是稳定类别（不含数值），防抖计数按 key 走，
-/// 否则 CPU 95%→96% 会被当成新告警反复计数/通知。
-struct AlertIssue: Equatable {
-    var key: String
-    var message: String
-    var label: String {
-        switch key {
-        case "offline": return "离线"
-        case "cpu": return "CPU"
-        case "memory": return "内存"
-        case "disk": return "磁盘"
-        case "swap": return "Swap"
-        case "load": return "负载"
-        case "latency": return "延迟"
-        default: return key
-        }
-    }
-}
-
-enum AlertEngine {
-    /// 当前命中的告警；离线时只报离线，不叠加阈值噪音。
-    static func issues(server s: ServerNode, metrics m: Metrics) -> [AlertIssue] {
-        guard s.alertsEnabled else { return [] }
-        if !m.online { return [AlertIssue(key: "offline", message: "离线")] }
-        var out: [AlertIssue] = []
-        if let v = m.cpu, v > s.cpuAlert { out.append(.init(key: "cpu", message: "CPU \(pct(v))")) }
-        if let v = m.memory, v > s.memAlert { out.append(.init(key: "memory", message: "内存 \(pct(v))")) }
-        if let v = m.disk, v > s.diskAlert { out.append(.init(key: "disk", message: "磁盘 \(pct(v))")) }
-        if s.swapAlert > 0, let v = m.swap, v > s.swapAlert { out.append(.init(key: "swap", message: "Swap \(pct(v))")) }
-        if s.loadAlert > 0, let v = m.load1, v > s.loadAlert {
-            out.append(.init(key: "load", message: "负载 \(String(format: "%.2f", v))"))
-        }
-        if s.latencyAlertMs > 0, let v = m.latencyMs, v > Double(s.latencyAlertMs) {
-            out.append(.init(key: "latency", message: "延迟 \(Int(min(max(v, 0), 600_000))) ms"))
-        }
-        return out
-    }
-
-}
-
-/// 告警防抖：同一问题连续命中 N 次才通知，恢复也要连续 N 次未命中才通知恢复。
-/// 中途抖一下（命中→未命中→命中）计数清零，不会刷屏；已通知的问题不重复通知。
-/// 状态可 Codable 持久化，后台巡检跨进程启动也接着计数。
-struct AlertDebouncer: Codable, Equatable {
-    var pending: [String: Int] = [:]    // 未通知、正在累计命中的 key
-    var active: [String] = []           // 已通知、尚未恢复的 key
-    var recovering: [String: Int] = [:] // 已通知、正在累计恢复的 key
-
-    struct Events: Equatable {
-        var triggered: [AlertIssue] = []  // 本轮新达到 N 次、该发告警通知的
-        var recovered: [AlertIssue] = []  // 本轮恢复达到 N 次、该发恢复通知的
-    }
-
-    mutating func process(issues: [AlertIssue], confirmCount: Int) -> Events {
-        let need = max(confirmCount, 1)
-        // 持久化计数被污染（Int.max 等）时先钳住，+1 不溢出崩溃。
-        pending = pending.mapValues { min(max($0, 0), need) }
-        recovering = recovering.mapValues { min(max($0, 0), need) }
-        var events = Events()
-        let currentKeys = Set(issues.map(\.key))
-        let isOffline = currentKeys.contains("offline")
-
-        for issue in issues {
-            recovering[issue.key] = nil
-            if active.contains(issue.key) { continue }
-            let count = (pending[issue.key] ?? 0) + 1
-            if count >= need {
-                pending[issue.key] = nil
-                active.append(issue.key)
-                events.triggered.append(issue)
-            } else {
-                pending[issue.key] = count
-            }
-        }
-        // 未命中的 key：未通知的清零（抖动不累计）；已通知的累计恢复。
-        // 离线时阈值指标未知，不给阈值类累计恢复，免得离线期间误报「CPU 已恢复」。
-        for key in Array(pending.keys) where !currentKeys.contains(key) {
-            pending[key] = nil
-        }
-        for key in Array(active) where !currentKeys.contains(key) {
-            if isOffline && key != "offline" { continue }
-            let count = (recovering[key] ?? 0) + 1
-            if count >= need {
-                recovering[key] = nil
-                active.removeAll { $0 == key }
-                events.recovered.append(AlertIssue(key: key, message: ""))
-            } else {
-                recovering[key] = count
-            }
-        }
-        return events
-    }
-}
-
 // MARK: - 历史数据保留策略
 
 enum HistoryPolicy {
     static let maxAgeDays = 30.0
     static let maxPoints = 6000
+    /// 全局点数上限：单台 6000 点 × 台数无界时整份历史
+    /// 常驻内存 + 每轮编码落盘都失控；超了从最长的序列
+    /// 头部逐批裁最旧的点。
+    static let maxTotalPoints = 20000
+
+    static func pruneGlobal(_ history: [UUID: [HistoryPoint]]) -> [UUID: [HistoryPoint]] {
+        var out = history
+        var total = out.values.reduce(0) { $0 + $1.count }
+        while total > maxTotalPoints {
+            guard let longest = out.max(by: { $0.value.count < $1.value.count }),
+                  !longest.value.isEmpty else { break }
+            let drop = min(longest.value.count, max(1, total - maxTotalPoints))
+            out[longest.key] = Array(longest.value.dropFirst(drop))
+            total -= drop
+        }
+        return out.filter { !$0.value.isEmpty }
+    }
 
     /// 按时间排序，丢掉超过保留期的点，再截到上限。离线零点由调用方不写入。
     static func prune(_ points: [HistoryPoint], now: Date = Date()) -> [HistoryPoint] {
@@ -269,8 +190,6 @@ enum MetricsParser {
                        load1: load1, load5: load5, load15: load15,
                        netIn: nonNegative(["net_in", "network_in", "netIn", "rx", "download", "in_speed", "down", "recv_speed"]),
                        netOut: nonNegative(["net_out", "network_out", "netOut", "tx", "upload", "out_speed", "up", "send_speed"]),
-                       trafficIn: nonNegative(["traffic_in", "total_in", "net_total_in", "rx_total", "download_total", "totalDown", "traffic_down"]),
-                       trafficOut: nonNegative(["traffic_out", "total_out", "net_total_out", "tx_total", "upload_total", "totalUp", "traffic_up"]),
                        swap: swap,
                        processCount: nonNegative(["process_count", "processes", "process", "tcp", "connections"]),
                        uptime: nonNegative(["uptime", "up_time"]),
@@ -359,10 +278,10 @@ enum MetricsParser {
     // MARK: Tailscale（agent JSON 的 tailscale: {self: {...}, peers: [...]}）
 
     /// 解析 agent 上报的 tailscale 字段；没有或结构不对返回 nil，
-    /// 页面据此走 Tailscale API 备选源 / 无数据引导，不编造设备。
+    /// 页面据此走默认 Agent 源 / 无数据引导，不编造设备。
     static func parseTailscale(_ raw: Any?) -> TailscaleStatus? {
         guard let d = raw as? [String: Any] else { return nil }
-        var status = TailscaleStatus(source: "agent")
+        var status = TailscaleStatus()
         if let selfDict = d["self"] as? [String: Any] {
             status.selfPeer = parseTailscalePeer(selfDict, isSelf: true)
         }
@@ -437,6 +356,44 @@ enum MetricsParser {
 /// 界面与日志里不回显密钥。原配置备份导入/导出已随设置页精简删除，
 /// 只保留这个仍在用的剥离函数。
 enum URLCredentials {
+    /// 从 URL 里抽出夹带的凭据（?token= 等敏感参数、userinfo 密码），
+    /// 返回剥干净的 URL 与抽出的凭据。保存/迁移时凭据进钥匙串，
+    /// URL 本身不再明文落 UserDefaults。
+    static func extract(from text: String) -> (cleaned: String, token: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var token: String?
+        if let components = URLComponents(string: trimmed) {
+            if let password = components.password, !password.isEmpty {
+                token = password
+            }
+            if token == nil, let items = components.queryItems {
+                let sensitive: Set<String> = ["token", "key", "api_key", "apikey",
+                                              "password", "passwd", "secret", "auth",
+                                              "access_token", "x-api-key", "x-key"]
+                token = items.first {
+                    sensitive.contains($0.name.lowercased())
+                        && !($0.value ?? "").isEmpty
+                }?.value
+            }
+        } else if let qIndex = trimmed.firstIndex(of: "?") {
+            let query = String(trimmed[trimmed.index(after: qIndex)...])
+                .split(separator: "#").first.map(String.init) ?? ""
+            for pair in query.split(separator: "&") {
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let name = (String(parts[0]).removingPercentEncoding
+                            ?? String(parts[0])).lowercased()
+                if ["token", "key", "api_key", "apikey", "password",
+                    "passwd", "secret", "auth", "access_token"].contains(name) {
+                    token = String(parts[1]).removingPercentEncoding
+                        ?? String(parts[1])
+                    break
+                }
+            }
+        }
+        return (stripURLCredentials(text), token)
+    }
+
     static func stripURLCredentials(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return text }
@@ -479,6 +436,46 @@ enum URLCredentials {
             if components.queryItems?.isEmpty == true { components.queryItems = nil }
         }
         return components.string ?? text
+    }
+}
+
+// MARK: - 明文凭据拦截
+
+/// 公网 http 不发送任何凭据（Token/Key）：明文过公网等于公开。
+/// https 任意主机、http 私网/环回/link-local/CGNAT(tailnet)/
+/// .local/.ts.net 才允许带凭据。
+enum CredentialSafety {
+    static func allowsCredential(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "https" { return true }
+        guard scheme == "http", let host = url.host else { return false }
+        return isPrivateHost(host)
+    }
+
+    static func isPrivateHost(_ rawHost: String) -> Bool {
+        let host = rawHost.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".local")
+            || host.hasSuffix(".ts.net") || host.hasSuffix(".lan")
+            || host.hasSuffix(".home") || host.hasSuffix(".internal") {
+            return true
+        }
+        if host.contains(":") {
+            // IPv6：环回 / link-local fe80::/10 / unique-local fc00::/7
+            return host == "::1" || host.hasPrefix("fe8") || host.hasPrefix("fe9")
+                || host.hasPrefix("fea") || host.hasPrefix("feb")
+                || host.hasPrefix("fc") || host.hasPrefix("fd")
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else {
+            return false
+        }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (192, 168), (169, 254): return true
+        case (172, 16...31): return true
+        case (100, 64...127): return true  // CGNAT，含 tailnet 100.64/10
+        default: return false
+        }
     }
 }
 
@@ -561,7 +558,10 @@ enum ProbeURL {
               scheme == "http" || scheme == "https", u.host != nil else {
             throw URLError(.badURL)
         }
-        return u
+        // URL 夹带的凭据一律剥掉再请求：凭据只走钥匙串 + 请求头，
+        // 不进 URL（会进日志/历史/重定向）。
+        let cleaned = URLCredentials.stripURLCredentials(u.absoluteString)
+        return URL(string: cleaned) ?? u
     }
 }
 
@@ -608,7 +608,6 @@ enum HistoryStats {
                 cpu = smooth(cpu, p.cpu); mem = smooth(mem, p.memory)
                 netIn = smooth(netIn, p.netIn); netOut = smooth(netOut, p.netOut); lat = smooth(lat, p.latencyMs)
                 out.append(HistoryPoint(cpu: cpu!, memory: mem!, netIn: netIn!, netOut: netOut!,
-                                        trafficIn: p.trafficIn, trafficOut: p.trafficOut,
                                         disk: p.disk, latencyMs: lat!, load1: p.load1, swap: p.swap, date: p.date))
             }
             return downsample(out, maxBuckets: maxBuckets)
@@ -626,7 +625,6 @@ enum HistoryStats {
             let last = bucket[bucket.count - 1]
             out.append(HistoryPoint(cpu: pick(\.cpu), memory: pick(\.memory),
                                     netIn: pick(\.netIn), netOut: pick(\.netOut),
-                                    trafficIn: last.trafficIn, trafficOut: last.trafficOut,
                                     disk: pick(\.disk), latencyMs: pick(\.latencyMs),
                                     load1: pick(\.load1), swap: pick(\.swap), date: last.date))
         }

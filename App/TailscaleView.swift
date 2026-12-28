@@ -8,139 +8,6 @@ import SwiftUI
 // 2. 默认源：直连 nanopi-r2s Agent 的 /tailscale 只读端点
 //    （局域网 192.168.5.10 / tailnet 100.94.109.120，Agent 侧
 //    仅私网来源免 token），没添加设备也直接有数据。
-// 3. 备选源：用户在本页配置 tailnet + API Key 后，拉
-//    api.tailscale.com 的 devices 列表（只有在线/IP/OS/首选 DERP，
-//    没有直连地址和流量，如实标注，不编造）。
-// API Key 只存 Keychain（key = "tailscaleAPIKey"），tailnet 存 UserDefaults。
-// 设置页已无填写入口（只读已存配置作备选源），save/clear 死代码已删。
-
-enum TailscaleAPIConfig {
-    static let keychainKey = "tailscaleAPIKey"
-    static let tailnetDefaultsKey = "tailscaleTailnet"
-    /// "-" = API Key 所属的默认 tailnet，Tailscale API 官方支持的写法。
-    static let defaultTailnet = "-"
-
-    static var tailnet: String {
-        let saved = UserDefaults.standard.string(forKey: tailnetDefaultsKey)?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        return saved.isEmpty ? defaultTailnet : saved
-    }
-    static var isConfigured: Bool { KeychainHelper.hasValue(key: keychainKey) }
-
-}
-
-enum TailscaleAPIError: LocalizedError {
-    case notConfigured
-    case unauthorized
-    case tailnetNotFound
-    case httpStatus(Int)
-    case badResponse
-    case transport(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .notConfigured:
-            return "还没配置 Tailscale API Key。"
-        case .unauthorized:
-            return "API Key 不对或已过期（401），去 Tailscale 后台重新生成一个再填。"
-        case .tailnetNotFound:
-            return "找不到这个 tailnet（404），检查 tailnet 填得对不对，或留空用默认。"
-        case .httpStatus(let code):
-            return "Tailscale API 返回 HTTP \(code)，稍后再试。"
-        case .badResponse:
-            return "Tailscale API 返回的数据看不懂，稍后再试。"
-        case .transport(let message):
-            return "连不上 api.tailscale.com：\(message)。"
-        }
-    }
-}
-
-/// Tailscale 官方 API 备选源：GET /api/v2/tailnet/{tailnet}/devices?fields=all
-/// fields=all 才带 clientConnectivity（首选 DERP 区域与各区域延迟）。
-enum TailscaleAPIClient {
-    static func fetchStatus() async throws -> TailscaleStatus {
-        guard let key = KeychainHelper.load(key: TailscaleAPIConfig.keychainKey),
-              !key.isEmpty else { throw TailscaleAPIError.notConfigured }
-        let tailnet = TailscaleAPIConfig.tailnet
-        // urlPathAllowed 放行 /，tailnet 里带斜杠会改掉请求路径；
-        // 只放行域名/tailnet 名实际会用到的字符。
-        let allowed = CharacterSet.alphanumerics
-            .union(CharacterSet(charactersIn: "-._~@"))
-        let encoded = tailnet.addingPercentEncoding(
-            withAllowedCharacters: allowed) ?? tailnet
-        guard let url = URL(string:
-            "https://api.tailscale.com/api/v2/tailnet/\(encoded)/devices?fields=all")
-        else { throw TailscaleAPIError.badResponse }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data: Data
-        let response: URLResponse
-        do {
-            // fields=all 在大 tailnet 下不小，16MB 上限封顶。
-            (data, response) = try await BoundedHTTP.shared.fetch(
-                request, limit: 16 * 1024 * 1024)
-        } catch {
-            throw TailscaleAPIError.transport(FriendlyError.message(for: error))
-        }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 || code == 403 { throw TailscaleAPIError.unauthorized }
-        if code == 404 { throw TailscaleAPIError.tailnetNotFound }
-        guard (200..<300).contains(code) else { throw TailscaleAPIError.httpStatus(code) }
-        guard let status = parseDevices(data: data) else {
-            throw TailscaleAPIError.badResponse
-        }
-        return status
-    }
-
-    /// devices 数组 -> TailscaleStatus。API 没有 self 概念，全部放 peers；
-    /// 在线看 connectedToControl，lastSeen 在线时会被 API 省略。
-    static func parseDevices(data: Data) -> TailscaleStatus? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let devices = obj["devices"] as? [Any] else { return nil }
-        var status = TailscaleStatus(source: "api")
-        // 与 Agent 源同口径封顶 1000 台，16MB 响应不无界展开。
-        status.peers = devices.prefix(1000).compactMap { raw -> TailscalePeer? in
-            guard let d = raw as? [String: Any] else { return nil }
-            var peer = TailscalePeer()
-            peer.hostname = MetricsParser.str(d, ["hostname"])
-            peer.dnsName = MetricsParser.str(d, ["name"])
-                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            if let addresses = d["addresses"] as? [Any] {
-                peer.ips = addresses.prefix(16).compactMap { $0 as? String }
-                    .filter { !$0.isEmpty }.map { String($0.prefix(64)) }
-            }
-            peer.os = MetricsParser.str(d, ["os"])
-            peer.lastSeen = MetricsParser.parseTailscaleDate(d["lastSeen"])
-            if d["connectedToControl"] != nil {
-                peer.online = MetricsParser.bool(d, ["connectedToControl"])
-            } else if let lastSeen = peer.lastSeen {
-                // 老响应没有 connectedToControl 时，10 分钟内见过算在线。
-                peer.online = Date().timeIntervalSince(lastSeen) < 600
-            }
-            peer.active = peer.online
-            // 广播默认路由 = 能当出口节点（API 不报当前是否正被用作出口）。
-            let routes = (d["advertisedRoutes"] as? [Any] ?? [])
-                .compactMap { $0 as? String }
-            peer.exitNode = routes.contains("0.0.0.0/0") || routes.contains("::/0")
-            if let connectivity = d["clientConnectivity"] as? [String: Any] {
-                peer.preferredDERP = MetricsParser.str(connectivity, ["derp"])
-                if let latency = connectivity["latency"] as? [String: Any] {
-                    // latency 是各 DERP 区域延迟表，取最小值当参考延迟。
-                    let values = latency.values.compactMap { entry -> Double? in
-                        guard let entry = entry as? [String: Any] else { return nil }
-                        return MetricsParser.num(entry, ["latencyMs", "latency_ms"])
-                    }
-                    peer.latencyMs = values.filter { $0.isFinite }
-                        .min().map { min(max($0, 0), 600_000) }
-                }
-            }
-            return peer
-        }
-        return status
-    }
-}
 
 /// 默认源：nanopi-r2s Agent /tailscale，局域网优先、tailnet 兜底。
 /// 不用用户填地址/token/API，打开页面就拉。
@@ -173,27 +40,12 @@ enum DefaultTailscaleAgentClient {
 
 struct TailscaleView: View {
     @EnvironmentObject var store: ServerStore
-    @State private var apiStatus: TailscaleStatus?
     @State private var defaultStatus: TailscaleStatus?
     @State private var loadingDefault = false
-    @State private var apiError: String?
-    @State private var loadingAPI = false
-    /// 配置指纹（tailnet + 是否有 Key）：设置页改完回来据此决定要不要重拉 API。
-    @State private var loadedConfigFingerprint = ""
-    @State private var lastAPIAttempt: Date?
     @State private var offlineExpanded = false
 
-    private var configFingerprint: String {
-        "\(TailscaleAPIConfig.tailnet)|\(TailscaleAPIConfig.isConfigured)"
-    }
-
-    /// Agent 来源：本站设备优先，其次全部设备，任一带 tailscale 的即可。
+    /// Agent 来源：任一已添加设备带 tailscale 上报即可。
     private var agentSource: (serverName: String, status: TailscaleStatus)? {
-        for server in store.siteServers {
-            if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
-                return (server.name, status)
-            }
-        }
         for server in store.servers {
             if let status = store.metrics[server.id]?.tailscale, !status.isEmpty {
                 return (server.name, status)
@@ -204,27 +56,15 @@ struct TailscaleView: View {
 
     var body: some View {
         let agent = agentSource
-        let status = agent?.status ?? defaultStatus ?? apiStatus
+        let status = agent?.status ?? defaultStatus
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
                 if let status, !status.isEmpty {
                     overview(status, sourceText: agent.map { "\($0.serverName) 上报" }
-                        ?? (defaultStatus != nil ? "nanopi-r2s 上报" : "Tailscale API"))
+                        ?? "nanopi-r2s 上报")
                     peerSections(status)
-                    if status.source == "api" {
-                        Text("当前为 API 备选数据：没有直连地址与流量，延迟为到最近 DERP 区域的参考值。")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
                 } else {
                     emptyState
-                }
-                if let apiError, agent == nil {
-                    Label(apiError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote).foregroundStyle(NexusPalette.statusOrange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(PulseLayout.cardPadding)
-                        .plainCard()
                 }
             }
             .padding(.horizontal, PulseLayout.page)
@@ -235,20 +75,7 @@ struct TailscaleView: View {
         .navigationTitle("Tailscale")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await refreshAll() }
-        .task {
-            await loadDefaultIfNeeded()
-            await loadAPIIfNeeded()
-        }
-        .onChange(of: store.metrics) { _ in
-            Task { await loadAPIIfNeeded() }
-        }
-        .onAppear {
-            // 配置指纹变了（旧版存的 Key/tailnet 被清等）时补拉。
-            if !loadedConfigFingerprint.isEmpty,
-               loadedConfigFingerprint != configFingerprint {
-                Task { await loadAPIIfNeeded(force: true) }
-            }
-        }
+        .task { await loadDefaultIfNeeded() }
     }
 
     // MARK: 总览
@@ -283,7 +110,7 @@ struct TailscaleView: View {
                 Text("/ \(total) 台在线")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                if loadingDefault || loadingAPI { ProgressView() }
+                if loadingDefault { ProgressView() }
             }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
                       spacing: 8) {
@@ -376,13 +203,6 @@ struct TailscaleView: View {
                 actionTitle: "重新拉取") {
                     Task { await refreshAll() }
                 }
-            if TailscaleAPIConfig.isConfigured {
-                Button(loadingAPI ? "正在拉取…" : "重新拉取 Tailscale API") {
-                    Task { await loadAPIIfNeeded(force: true) }
-                }
-                .buttonStyle(PulseSecondaryButtonStyle())
-                .disabled(loadingAPI)
-            }
         }
     }
 
@@ -390,7 +210,6 @@ struct TailscaleView: View {
     private func refreshAll() async {
         await store.refresh()
         await loadDefaultIfNeeded(force: true)
-        await loadAPIIfNeeded(force: true)
     }
 
     @MainActor
@@ -404,26 +223,6 @@ struct TailscaleView: View {
         }
     }
 
-    @MainActor
-    private func loadAPIIfNeeded(force: Bool = false) async {
-        guard agentSource == nil, defaultStatus == nil,
-              TailscaleAPIConfig.isConfigured, !loadingAPI else { return }
-        if !force && apiStatus != nil && loadedConfigFingerprint == configFingerprint { return }
-        if !force, apiStatus == nil, let lastAPIAttempt,
-           Date().timeIntervalSince(lastAPIAttempt) < 300 { return }
-        lastAPIAttempt = Date()
-        loadingAPI = true
-        defer { loadingAPI = false }
-        do {
-            apiStatus = try await TailscaleAPIClient.fetchStatus()
-            apiError = nil
-            loadedConfigFingerprint = configFingerprint
-        } catch {
-            apiError = (error as? LocalizedError)?.errorDescription
-                ?? FriendlyError.message(for: error)
-            loadedConfigFingerprint = configFingerprint
-        }
-    }
 }
 
 // MARK: - 设备行
@@ -496,11 +295,6 @@ struct TailscalePeerRow: View {
                     }
                     if !peer.curAddr.isEmpty {
                         Label(peer.curAddr, systemImage: "link").lineLimit(1)
-                    } else if peer.relay.isEmpty && !peer.preferredDERP.isEmpty && peer.online {
-                        Label("DERP \(peer.preferredDERP)",
-                              systemImage: "antenna.radiowaves.left.and.right")
-                            .lineLimit(1)
-                    }
                     Spacer(minLength: 0)
                     if !peer.online, let lastSeen = peer.lastSeen {
                         Text("最后在线 \(Self.relativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))")
@@ -531,8 +325,7 @@ struct TailscalePeerRow: View {
 
     private var hasDetail: Bool {
         peer.rxBytes != nil || peer.txBytes != nil || !peer.curAddr.isEmpty
-            || (!peer.relay.isEmpty)
-            || (peer.relay.isEmpty && !peer.preferredDERP.isEmpty && peer.online)
+            || !peer.relay.isEmpty
             || (!peer.online && peer.lastSeen != nil)
             || (peer.active && !peer.isSelf)
     }
