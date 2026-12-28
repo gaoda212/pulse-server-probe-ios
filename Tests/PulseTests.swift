@@ -369,6 +369,15 @@ final class PulseTests: XCTestCase {
         XCTAssertFalse(CredentialSafety.isPrivateHost("nas.lan"))
         XCTAssertFalse(CredentialSafety.isPrivateHost("nas.home"))
         XCTAssertTrue(CredentialSafety.isPrivateHost("nas.local"))
+        // 前导零八进制绕过：010.0.0.1 不是私网
+        XCTAssertFalse(CredentialSafety.isPrivateHost("010.0.0.1"))
+        XCTAssertFalse(CredentialSafety.isPrivateHost("0127.0.0.1"))
+        XCTAssertTrue(CredentialSafety.isPrivateHost("10.0.0.1"))
+        // ts.net http 不发凭据（Funnel 公网可解析），https 照常
+        XCTAssertFalse(CredentialSafety.allowsCredential(
+            URL(string: "http://x.tail1234.ts.net:6171/v1/mcp")!))
+        XCTAssertTrue(CredentialSafety.allowsCredential(
+            URL(string: "https://x.tail1234.ts.net:6171/v1/mcp")!))
         // 备份脱敏：明文 token 与 URL 夹带凭据都不进备份
         let raw = Data(#"[{"name":"a","token":"sekret","url":"http://h/m?token=sekret2"}]"#.utf8)
         let clean = String(decoding: StoredDataBackup.sanitized(raw), as: UTF8.self)

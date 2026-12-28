@@ -273,6 +273,9 @@ struct SurgeMCPClient {
 
     init() {
         config = SurgeMCPConfig.load()
+        // 旧 endpoint 夹带 token 解码时已抽进钥匙串、地址剥干净，
+        // 立刻回写 UserDefaults，明文不留在旧配置里。
+        config.save()
         isConfigured = KeychainHelper.hasValue(key: SurgeMCPConfig.keychainKey)
         if !isConfigured {
             lastError = SurgeMCPError.notConfigured.errorDescription
@@ -289,7 +292,7 @@ struct SurgeMCPClient {
             lastError = "Key 没存进钥匙串，解锁手机后再试一次。"
             return
         }
-        cachedKey = trimmed.isEmpty ? nil : trimmed
+        cachedKey = .some(trimmed.isEmpty ? nil : trimmed)
         isConfigured = !trimmed.isEmpty
         invalidateInFlightRefresh()
         if isConfigured {
@@ -719,7 +722,8 @@ struct SurgeMCPClient {
 
     nonisolated private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
                                         "token", "apikey", "api_key",
-                                        "private", "credential",
+                                        "private", "credential", "auth",
+                                        "session", "passphrase", "preshared",
                                         "authorization", "cookie"]
     nonisolated private static func isSensitive(_ key: String) -> Bool {
         let lower = key.lowercased()
@@ -731,17 +735,19 @@ struct SurgeMCPClient {
     nonisolated static func redactText(_ text: String) -> String {
         var out = text
         let patterns = [
-            // key=value / "key": "带空格的值" 都遮：引号值整段遮，
-            // 裸值遮到分隔符为止。
-            "(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
-            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key|x[-_]?key|authorization|cookie)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
-            "(://)[^/@\\s:]+:[^/@\\s]+@",
+            // Authorization/Cookie 整行遮（Basic/Digest/多 cookie
+            // 只遮第一段会留凭据本体）。
+            "(?i)(authorization|cookie)(\\s*[:=]\\s*)[^\\n]+",
+            "(?i)(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+",
+            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key|preshared[-_]?key|passphrase|x[-_]?key|auth|session|sig)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+            // 任意 scheme://userinfo@（vless://uuid@、trojan://pass@）
+            "(://)[^/@\\s]+@",
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let range = NSRange(out.startIndex..., in: out)
             let template = pattern.hasPrefix("(://)") ? "$1•••@"
-                : pattern.hasPrefix("(?i)(bearer") ? "$1•••" : "$1$2•••"
+                : pattern.hasPrefix("(?i)(bearer") ? "•••" : "$1$2•••"
             out = regex.stringByReplacingMatches(
                 in: out, range: range, withTemplate: template)
         }

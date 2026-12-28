@@ -440,9 +440,15 @@ enum URLCredentials {
                                       "password", "passwd", "secret", "auth",
                                       "access_token", "x-api-key", "x-key"]
         func isSensitive(_ rawName: String) -> Bool {
-            // 参数名可能被百分号编码（%74oken），解码后再比对。
-            let name = (rawName.removingPercentEncoding ?? rawName).lowercased()
-            return sensitive.contains(name)
+            // 参数名可能被百分号/双重编码，解两遍再子串比对：
+            // auth_token/client_secret/token[] 都要剥。
+            var name = rawName.lowercased()
+            for _ in 0..<2 {
+                name = name.removingPercentEncoding ?? name
+            }
+            return sensitive.contains { name.contains($0) }
+                || name.contains("auth") || name.contains("session")
+                || name.contains("signature") || name.contains("credential")
         }
         guard var components = URLComponents(string: trimmed),
               components.scheme != nil, components.host != nil else {
@@ -474,7 +480,8 @@ enum URLCredentials {
             components.queryItems = items.filter { !isSensitive($0.name) }
             if components.queryItems?.isEmpty == true { components.queryItems = nil }
         }
-        return components.string ?? text
+        // 重构失败 fail-closed：宁可返回空，不回退含凭据原文。
+        return components.string ?? ""
     }
 }
 
@@ -494,10 +501,10 @@ enum CredentialSafety {
     static func isPrivateHost(_ rawHost: String) -> Bool {
         let host = rawHost.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        // 只认 mDNS .local 与 tailnet .ts.net：.lan/.home/.internal
-        // 不是保留后缀，公网 DNS 可解析，不能据此发凭据。
-        if host == "localhost" || host.hasSuffix(".local")
-            || host.hasSuffix(".ts.net") {
+        // 只认 mDNS .local：.lan/.home/.internal 非保留后缀、
+        // .ts.net 的 Funnel 名公网可解析，http 都不能发凭据
+        // （tailnet 名走 https，默认 endpoint 本就是 https）。
+        if host == "localhost" || host.hasSuffix(".local") {
             return true
         }
         if host.contains(":") {
@@ -512,6 +519,12 @@ enum CredentialSafety {
         // 必须恰好四段纯数字：192.168.1.1.evil.com 用 compactMap
         // 会凑出四段被误判私网，凭据就发去公网域名了。
         let rawParts = host.split(separator: ".", omittingEmptySubsequences: false)
+        // 前导零按八进制解析的系统语义与 Int() 十进制不一致：
+        // 010.0.0.1 会被判私网 10.x、实际连 8.0.0.1 公网。
+        // 只接受无前导零四段十进制（单段 0 除外）。
+        guard rawParts.allSatisfy({
+            $0 == "0" || (!$0.hasPrefix("0") && $0.allSatisfy(\.isNumber))
+        }) else { return false }
         let parts = rawParts.compactMap { Int($0) }
         guard rawParts.count == 4, parts.count == 4,
               parts.allSatisfy({ (0...255).contains($0) }) else {
@@ -608,7 +621,10 @@ enum ProbeURL {
         // URL 夹带的凭据一律剥掉再请求：凭据只走钥匙串 + 请求头，
         // 不进 URL（会进日志/历史/重定向）。
         let cleaned = URLCredentials.stripURLCredentials(u.absoluteString)
-        return URL(string: cleaned) ?? u
+        guard let cleanedURL = URL(string: cleaned) else {
+            throw URLError(.badURL)
+        }
+        return cleanedURL
     }
 }
 

@@ -485,7 +485,10 @@ struct MCPCommandDetailView: View {
                             Text("结果").font(.headline)
                             Spacer()
                             Button(copied ? "已复制" : "复制") {
-                                UIPasteboard.general.string = result
+                                UIPasteboard.general.setItems(
+                                    [[UIPasteboard.typeAutomatic: result]],
+                                    options: [.localOnly: true,
+                                              .expirationDate: Date().addingTimeInterval(300)])
                                 copied = true
                             }
                             .font(.subheadline.bold())

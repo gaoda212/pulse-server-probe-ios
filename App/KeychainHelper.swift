@@ -10,8 +10,7 @@ enum KeychainHelper {
     @discardableResult
     static func save(_ value: String, key: String) -> Bool {
         if value.isEmpty {
-            delete(key: key)
-            return true
+            return delete(key: key)
         }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -49,14 +48,17 @@ enum KeychainHelper {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// 删除指定 key（不存在也不报错）。
-    static func delete(key: String) {
+    /// 删除指定 key；不存在视为成功，其余失败如实返回，
+    /// 不能假报已清除（钥匙串里还在，下次读又复活）。
+    @discardableResult
+    static func delete(key: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     /// 是否已存有值（save 传空等同删除，所以存在即非空）。
