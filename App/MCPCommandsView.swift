@@ -110,6 +110,12 @@ struct MCPCommand: Identifiable, Hashable {
     let params: [MCPParam]
     var id: String { name }
     var badge: String { destructive ? "危险" : readOnly ? "只读" : "写操作" }
+    /// 三档系统色：只读绿 / 写橙 / 危险红，点+文字区分，不堆胶囊。
+    var tierColor: Color {
+        destructive ? NexusPalette.statusRed
+            : readOnly ? NexusPalette.statusGreen
+            : NexusPalette.statusOrange
+    }
 }
 
 enum MCPCommandCatalog {
@@ -188,12 +194,29 @@ enum MCPCommandCatalog {
     ].compactMap { name in all.first { $0.name == name } }
 }
 
+/// 最近使用（最多 4 条，存命令名）：常用之外，刚用过的
+/// 不用再翻 59 条。只存名字，不存参数（参数可能含敏感值）。
+enum MCPRecent {
+    private static let key = "mcpRecentCommands"
+    static func record(_ name: String) {
+        var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+        names.removeAll { $0 == name }
+        names.insert(name, at: 0)
+        UserDefaults.standard.set(Array(names.prefix(4)), forKey: key)
+    }
+    static var commands: [MCPCommand] {
+        (UserDefaults.standard.stringArray(forKey: key) ?? [])
+            .compactMap { name in MCPCommandCatalog.all.first { $0.name == name } }
+    }
+}
+
 struct MCPCommandsView: View {
     @EnvironmentObject private var store: SurgeMCPStore
     @Environment(\.nexusTheme) private var theme
     @State private var query = ""
     @State private var filter = "全部"
     @State private var expandedGroups: Set<String> = []
+    @State private var recent: [MCPCommand] = []
 
     private var filtered: [MCPCommand] {
         MCPCommandCatalog.all.filter { cmd in
@@ -222,6 +245,7 @@ struct MCPCommandsView: View {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 header
                 if query.isEmpty && filter == "全部" {
+                    if !recent.isEmpty { recentSection }
                     quickSection
                 }
                 Picker("命令筛选", selection: $filter) {
@@ -290,6 +314,7 @@ struct MCPCommandsView: View {
         .searchable(text: $query, prompt: "搜索命令")
         .onChange(of: query) { _ in expandForSearch() }
         .onChange(of: filter) { _ in expandForSearch() }
+        .onAppear { recent = MCPRecent.commands }
     }
 
     private func expandForSearch() {
@@ -341,6 +366,23 @@ struct MCPCommandsView: View {
         }
     }
 
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: PulseLayout.cardInnerSpacing) {
+            SectionHeader(title: "最近使用")
+            VStack(spacing: 0) {
+                ForEach(Array(recent.enumerated()), id: \.element.id) { index, cmd in
+                    if index > 0 { Divider().padding(.leading, 36) }
+                    NavigationLink { MCPCommandDetailView(command: cmd) } label: {
+                        commandRow(cmd)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, PulseLayout.cardPadding)
+            .plainCard()
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             BrandHeader(
@@ -370,8 +412,7 @@ struct MCPCommandsView: View {
         HStack(spacing: 10) {
             IconBadge(systemImage: cmd.destructive ? "exclamationmark.triangle"
                       : cmd.readOnly ? "eye" : "pencil.line",
-                      color: cmd.destructive ? NexusPalette.statusRed
-                          : cmd.readOnly ? Color.secondary : nil)
+                      color: cmd.tierColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(cmd.title).font(.system(size: 17)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
                 Text(cmd.name)
@@ -379,9 +420,11 @@ struct MCPCommandsView: View {
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            BadgePill(title: cmd.badge,
-                      color: cmd.destructive ? NexusPalette.statusRed
-                          : cmd.readOnly ? Color.secondary : nil)
+            HStack(spacing: 4) {
+                Circle().fill(cmd.tierColor).frame(width: 8, height: 8)
+                Text(cmd.badge).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(cmd.tierColor)
+            }
             Image(systemName: "chevron.right")
                 .font(.system(size: 12)).foregroundStyle(.tertiary)
         }
@@ -404,6 +447,85 @@ struct MCPCommandDetailView: View {
     @State private var result: String?
     @State private var errorText: String?
     @State private var copied = false
+    @State private var resultExpanded = false
+
+    init(command: MCPCommand) {
+        self.command = command
+        // 常用参数预填合理默认（可选参数不填用默认的口径不变，
+        // 预填值可见可改，发送的就是界面上看到的）。
+        var defaults: [String: String] = [:]
+        for param in command.params where param.kind != "boolean" {
+            switch param.name {
+            case "limit": defaults[param.name] = "50"
+            case "lines": defaults[param.name] = "100"
+            case "seconds": defaults[param.name] = "5"
+            case "timeout": defaults[param.name] = "30"
+            default: break
+            }
+        }
+        switch command.name {
+        case "list_requests": defaults["scope"] = "all"
+        case "get_logs": defaults["source"] = "memory"
+        case "get_profile": defaults["variant"] = "effective"
+        case "test_policies": defaults["test"] = "latency"
+        case "watch_events": defaults["events"] = "real-time-speed"
+        default: break
+        }
+        _textValues = State(initialValue: defaults)
+    }
+
+    /// 就地校验：格式不对在字段下红字说明，不等执行才报错。
+    private func fieldIssue(_ param: MCPParam) -> String? {
+        if param.kind == "boolean" { return nil }
+        let raw = (textValues[param.name] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return nil }
+        switch param.kind {
+        case "integer":
+            guard let value = Int64(raw) else { return "要填数字。" }
+            if ["port", "listen_port", "source_port"].contains(param.name),
+               !(1...65535).contains(value) { return "端口要在 1–65535 之间。" }
+            if ["limit", "lines", "seconds", "timeout", "size_mib"].contains(param.name),
+               value <= 0 { return "要填大于 0 的数字。" }
+        case "array":
+            if !param.options.isEmpty {
+                let values = raw.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if let bad = values.first(where: { !param.options.contains($0) }) {
+                    return "「\(bad)」不在可选值里，每行填一个可选值。"
+                }
+            }
+        case "object":
+            guard let data = raw.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  object is [String: Any] else {
+                return "要填 JSON 对象，例如 {\"key\":\"value\"}。"
+            }
+        default:
+            if param.name == "url" {
+                guard let url = URL(string: raw),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https",
+                      url.host != nil else {
+                    return "网址要以 http:// 或 https:// 开头。"
+                }
+            } else if param.name == "address" || param.name == "source_address" {
+                let ok = raw.allSatisfy { $0.isHexDigit || ".:".contains($0) }
+                    && (raw.contains(".") || raw.contains(":"))
+                if !ok { return "填 IP 地址，如 1.1.1.1。" }
+            } else if ["domain", "sni", "http_host"].contains(param.name) {
+                if raw.contains(" ") || !raw.contains(".") {
+                    return "填域名，如 example.com。"
+                }
+            }
+        }
+        return nil
+    }
+
+    private var invalidParams: [MCPParam] {
+        command.params.filter { fieldIssue($0) != nil }
+    }
 
     private var missingRequired: [String] {
         command.params.filter { param in
@@ -424,15 +546,17 @@ struct MCPCommandDetailView: View {
                         .foregroundStyle(.secondary)
                     Text(command.detail)
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text(command.destructive
-                         ? "危险操作：执行前会再确认，后果见确认框。"
-                         : command.readOnly
-                         ? "只读命令，不会改动 Surge。"
-                         : "写操作：执行前会先确认。")
-                        .font(.caption.bold())
-                        .foregroundStyle(command.destructive ? NexusPalette.statusRed
-                                         : command.readOnly ? Color.secondary
-                                         : theme.accent)
+                    HStack(spacing: 5) {
+                        Circle().fill(command.tierColor)
+                            .frame(width: 8, height: 8)
+                        Text(command.destructive
+                             ? "危险操作：执行前会再确认，后果见确认框。"
+                             : command.readOnly
+                             ? "只读命令，不会改动 Surge。"
+                             : "写操作：执行前会先确认。")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(command.tierColor)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(PulseLayout.cardPadding)
@@ -470,7 +594,17 @@ struct MCPCommandDetailView: View {
                 if let errorText {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("执行失败").font(.subheadline.bold()).foregroundStyle(NexusPalette.statusRed)
-                        Text(errorText).font(.caption).foregroundStyle(.secondary)
+                        Text(errorText).font(.system(size: 13)).foregroundStyle(.secondary)
+                        Button {
+                            if command.readOnly { run() } else { confirming = true }
+                        } label: {
+                            Label("重试", systemImage: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(minHeight: PulseLayout.iconButtonSize)
+                        }
+                        .disabled(running || !store.isConfigured
+                                  || !missingRequired.isEmpty
+                                  || !invalidParams.isEmpty)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(PulseLayout.cardPadding)
@@ -491,25 +625,40 @@ struct MCPCommandDetailView: View {
                             .font(.subheadline.bold())
                             .frame(minHeight: PulseLayout.iconButtonSize)
                         }
-                        Text(result)
-                            .font(.subheadline)
+                        // 长结果封顶折叠：整段 Text 渲染几万字会卡滚动，
+                        // 复制仍是全文。
+                        Text(resultExpanded || result.count <= 3000
+                             ? result : String(result.prefix(3000)) + "…")
+                            .font(.system(size: 15))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if result.count > 3000 {
+                            Button(resultExpanded
+                                   ? "收起" : "展开全部（共 \(result.count) 字）") {
+                                resultExpanded.toggle()
+                            }
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(minHeight: PulseLayout.iconButtonSize)
+                        }
                     }
                     .padding(PulseLayout.cardPadding)
                     .plainCard()
                 }
             }
             .padding(PulseLayout.page)
+            .disabled(running)
         }
         .pulsePage()
         .navigationTitle(command.title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
-                if !missingRequired.isEmpty {
+                if !invalidParams.isEmpty {
+                    Text("参数格式不对：\(invalidParams.map(\.title).joined(separator: "、"))，看字段下红字。")
+                        .font(.system(size: 12)).foregroundStyle(NexusPalette.statusRed)
+                } else if !missingRequired.isEmpty {
                     Text("还缺必填参数：\(missingRequired.joined(separator: "、"))")
-                        .font(.caption).foregroundStyle(NexusPalette.statusOrange)
+                        .font(.system(size: 12)).foregroundStyle(NexusPalette.statusOrange)
                 } else if !store.isConfigured {
                     Text("还没连接 MCP：去 Surge 页填 Key。")
                         .font(.caption).foregroundStyle(NexusPalette.statusOrange)
@@ -517,13 +666,20 @@ struct MCPCommandDetailView: View {
                 Button {
                     if command.readOnly { run() } else { confirming = true }
                 } label: {
-                    Label(running ? "执行中…" : "执行 \(command.title)",
-                          systemImage: "play.fill")
-                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        if running {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "play.fill")
+                        }
+                        Text(running ? "执行中…" : "执行 \(command.title)")
+                            .lineLimit(1)
+                    }
                 }
                 .buttonStyle(PulsePrimaryButtonStyle())
                 .disabled(running || !store.isConfigured
-                          || !missingRequired.isEmpty)
+                          || !missingRequired.isEmpty
+                          || !invalidParams.isEmpty)
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.top, 8)
@@ -538,12 +694,35 @@ struct MCPCommandDetailView: View {
                    role: command.destructive ? .destructive : nil) { run() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text(command.detail + (command.name == "stop_surge"
+            Text(confirmSummary + "\n\n" + command.detail + (command.name == "stop_surge"
                  ? "停止后网络和 MCP 都会断，需要在 Apple TV 上重新打开 Surge。"
                  : command.name == "restart_engine"
                  ? "重启期间连接会断，MCP 可能短暂连不上。"
                  : ""))
         }
+    }
+
+    /// 确认框写清将执行什么：命令 + 已填参数（长文本/敏感
+    /// 参数只报字数，不回显内容）。
+    private var confirmSummary: String {
+        var lines = ["将执行：\(command.title)（\(command.name)）"]
+        for param in command.params {
+            if param.kind == "boolean" {
+                if boolTouched.contains(param.name) || param.required {
+                    lines.append("· \(param.title)：\(boolValues[param.name] == true ? "开" : "关")")
+                }
+                continue
+            }
+            let raw = (textValues[param.name] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty { continue }
+            let sensitive = ["content", "code", "values", "key"]
+                .contains(param.name)
+            lines.append(sensitive
+                ? "· \(param.title)：已填写（\(raw.count) 字）"
+                : "· \(param.title)：\(raw)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var requiredParams: [MCPParam] {
@@ -568,14 +747,15 @@ struct MCPCommandDetailView: View {
     private func paramField(_ param: MCPParam) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(param.title).font(.subheadline.bold())
+                Text(param.title).font(.system(size: 15, weight: .semibold))
+                if param.required {
+                    Text("*").font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(NexusPalette.statusRed)
+                }
                 if param.title != param.name {
                     Text(param.name)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
-                }
-                if param.required {
-                    Text("必填").font(.caption2.bold()).foregroundStyle(NexusPalette.statusOrange)
                 }
                 Spacer()
                 Text(param.kindTitle).font(.caption2).foregroundStyle(.secondary)
@@ -629,10 +809,24 @@ struct MCPCommandDetailView: View {
                     .frame(minHeight: PulseLayout.iconButtonSize)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                    .keyboardType(param.kind == "integer" ? .numbersAndPunctuation : .default)
+                    .keyboardType(keyboardType(for: param))
+                    .submitLabel(.done)
+            }
+            if let issue = fieldIssue(param) {
+                Text(issue).font(.system(size: 12))
+                    .foregroundStyle(NexusPalette.statusRed)
             }
         }
         .padding(.vertical, 8)
+    }
+
+    private func keyboardType(for param: MCPParam) -> UIKeyboardType {
+        if param.kind == "integer" { return .numberPad }
+        switch param.name {
+        case "url", "domain", "sni", "http_host": return .URL
+        case "address", "source_address": return .numbersAndPunctuation
+        default: return .default
+        }
     }
 
     private func buildArguments() throws -> [String: Any] {
@@ -684,6 +878,7 @@ struct MCPCommandDetailView: View {
         running = true
         errorText = nil
         copied = false
+        resultExpanded = false
         Task {
             defer { running = false }
             do {
@@ -691,6 +886,7 @@ struct MCPCommandDetailView: View {
                 result = try await store.executeTool(name: command.name,
                                                      arguments: args,
                                                      isWrite: !command.readOnly)
+                MCPRecent.record(command.name)
             } catch let error as MCPInputError {
                 errorText = error.message
             } catch {

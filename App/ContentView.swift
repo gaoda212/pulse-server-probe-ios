@@ -488,6 +488,7 @@ struct EditView: View {
     @State var server: ServerNode
     @State private var testing = false
     @State private var testResult = ""
+    @State private var showToken = false
     let save: (ServerNode) -> Void
 
     var body: some View {
@@ -500,7 +501,8 @@ struct EditView: View {
                     Section {
                         ForEach(issues, id: \.self) { issue in
                             Label(issue, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
+                                .foregroundStyle(NexusPalette.statusRed)
+                                .font(.system(size: 13))
                         }
                     }
                 }
@@ -508,6 +510,7 @@ struct EditView: View {
                     TextField("名称", text: $server.name)
                     TextField("主机 / IP", text: $server.host)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .keyboardType(.numbersAndPunctuation)
                     TextField("地区（如 JP / US / 香港）", text: $server.region)
                 }
                 Section {
@@ -521,7 +524,31 @@ struct EditView: View {
                                   ? "Agent URL（如 http://服务器:9100/metrics，只填主机也可）"
                                   : "探活 URL", text: $server.url)
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
-                        SecureField("Token / API Key（可选）", text: $server.token)
+                            .keyboardType(.URL)
+                        HStack(spacing: 8) {
+                            Group {
+                                if showToken {
+                                    TextField("Token / API Key（可选）",
+                                              text: $server.token)
+                                } else {
+                                    SecureField("Token / API Key（可选）",
+                                                text: $server.token)
+                                }
+                            }
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            Button {
+                                showToken.toggle()
+                            } label: {
+                                Image(systemName: showToken ? "eye.slash" : "eye")
+                                    .font(.system(size: 17))
+                                    .frame(width: PulseLayout.iconButtonSize,
+                                           height: PulseLayout.iconButtonSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(showToken ? "隐藏 Token" : "显示 Token")
+                        }
                     }
                 } header: {
                     Text("连接方式")
@@ -540,8 +567,26 @@ struct EditView: View {
                         Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
                     }
                 }
+                if HomeNetwork.isR2S(host: server.host, url: server.url,
+                                     name: server.name) {
+                    Section {
+                        Button("恢复 R2S 默认连接") {
+                            server.name = "nanopi-r2s"
+                            server.host = HomeNetwork.r2sLANHost
+                            server.kind = .customJSON
+                            server.url = HomeNetwork.r2sMetricsURL
+                            server.token = HomeNetwork.r2sAgentToken
+                            testResult = ""
+                        }
+                        .frame(minHeight: PulseLayout.iconButtonSize)
+                    } footer: {
+                        Text("恢复内置地址与 Token，点保存后生效。")
+                            .font(.system(size: 13))
+                    }
+                }
                 Section {
-                    Button(testing ? "测试中…" : "测试连接") {
+                    Button {
+                        if testing { return }
                         testing = true
                         testResult = ""
                         Task {
@@ -551,8 +596,13 @@ struct EditView: View {
                                 : "连接失败：\(m.message.isEmpty ? "离线" : m.message)"
                             testing = false
                         }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if testing { ProgressView() }
+                            Text(testing ? "测试中…" : "测试连接")
+                        }
+                        .frame(minHeight: PulseLayout.iconButtonSize)
                     }
-                    .frame(minHeight: PulseLayout.iconButtonSize)
                     .disabled(testing || !issues.isEmpty)
                     if !testResult.isEmpty {
                         Text(testResult).font(.footnote)

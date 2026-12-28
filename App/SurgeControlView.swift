@@ -115,6 +115,9 @@ struct SurgeControlView: View {
                 } else {
                     Task { await reloadAll() }
                 }
+            } test: {
+                await store.refresh()
+                return store.lastError
             }
         }
         .confirmationDialog(
@@ -753,15 +756,23 @@ struct SurgeMCPConfigEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var endpoint: String
     @State private var keyInput = ""
+    @State private var showKey = false
+    @State private var testing = false
+    /// 保存后实测结果：nil 未测，空串成功，非空失败原因。
+    @State private var testOutcome: String?
     private let hasSavedKey: Bool
     /// newKey 为 nil 表示留空不改已存的 Key。
     private let save: (String, String?) -> Void
+    /// 保存后实测连接，返回 nil 成功、非空为失败原因。
+    private let test: () async -> String?
 
     init(endpoint: String, hasSavedKey: Bool,
-         save: @escaping (String, String?) -> Void) {
+         save: @escaping (String, String?) -> Void,
+         test: @escaping () async -> String?) {
         _endpoint = State(initialValue: endpoint)
         self.hasSavedKey = hasSavedKey
         self.save = save
+        self.test = test
     }
 
     private var trimmedEndpoint: String {
@@ -800,27 +811,83 @@ struct SurgeMCPConfigEditView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .frame(minHeight: PulseLayout.iconButtonSize)
-                    SecureField(hasSavedKey ? "Key（已保存，留空不改）" : "Key",
-                                text: $keyInput)
+                    HStack(spacing: 8) {
+                        Group {
+                            if showKey {
+                                TextField("Key", text: $keyInput,
+                                          prompt: Text(hasSavedKey
+                                              ? "已保存，留空不改" : "填 Key"))
+                            } else {
+                                SecureField("Key", text: $keyInput,
+                                            prompt: Text(hasSavedKey
+                                                ? "已保存，留空不改" : "填 Key"))
+                            }
+                        }
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        Button {
+                            showKey.toggle()
+                        } label: {
+                            Image(systemName: showKey ? "eye.slash" : "eye")
+                                .font(.system(size: 17))
+                                .frame(width: PulseLayout.iconButtonSize,
+                                       height: PulseLayout.iconButtonSize)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(showKey ? "隐藏 Key" : "显示 Key")
+                    }
+                    .frame(minHeight: PulseLayout.iconButtonSize)
+                    if trimmedEndpoint != SurgeMCPConfig.defaultEndpoint {
+                        Button("恢复默认地址") {
+                            endpoint = SurgeMCPConfig.defaultEndpoint
+                            testOutcome = nil
+                        }
                         .frame(minHeight: PulseLayout.iconButtonSize)
+                    }
                 } header: {
-                    Text("Surge 连接")
+                    Text("Surge MCP")
                 } footer: {
                     Text("地址是 Surge MCP 服务的完整地址；Key 只存在手机钥匙串里，"
-                         + "不会显示出来，也不会跟配置一起导出。")
+                         + "不会跟配置一起导出。保存后会立刻实测连接。")
+                }
+                Section {
+                    LabeledContent("R2S Agent",
+                                   value: "\(HomeNetwork.r2sLANHost):9100")
+                    LabeledContent("Tailscale 数据源",
+                                   value: "\(HomeNetwork.r2sTailnetHost):9100")
+                } header: {
+                    Text("内置连接")
+                } footer: {
+                    Text("R2S 与 Tailscale 地址写死在 App 里，不用填；"
+                         + "R2S 设备详情里可改。")
                 }
                 if let issue = endpointIssue ?? keyIssue {
                     Section {
                         Label(issue, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
+                            .foregroundStyle(NexusPalette.statusRed)
+                            .font(.system(size: 13))
                     }
                 } else if trimmedEndpoint.lowercased().hasPrefix("http://") {
                     Section {
                         Label("这是明文 http 地址，Key 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。",
                               systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
+                    }
+                }
+                if let testOutcome {
+                    Section {
+                        if testOutcome.isEmpty {
+                            Label("连接成功，Surge 状态已拉到。",
+                                  systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(NexusPalette.statusGreen)
+                                .font(.system(size: 13))
+                        } else {
+                            Label("保存了，但连接没通：\(testOutcome)",
+                                  systemImage: "xmark.circle.fill")
+                                .foregroundStyle(NexusPalette.statusRed)
+                                .font(.system(size: 13))
+                        }
                     }
                 }
                 if hasSavedKey {
@@ -844,14 +911,32 @@ struct SurgeMCPConfigEditView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button("保存并连接") {
+                Button {
+                    if testOutcome?.isEmpty == true {
+                        dismiss()
+                        return
+                    }
                     let trimmedKey = keyInput
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     save(trimmedEndpoint, trimmedKey.isEmpty ? nil : trimmedKey)
-                    dismiss()
+                    testing = true
+                    testOutcome = nil
+                    Task {
+                        testOutcome = await test() ?? ""
+                        testing = false
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if testing { ProgressView().tint(.white) }
+                        Text(testing ? "保存并测试连接…"
+                             : testOutcome?.isEmpty == true ? "完成"
+                             : testOutcome == nil ? "保存并测试连接"
+                             : "重新保存并测试")
+                            .lineLimit(1)
+                    }
                 }
                 .buttonStyle(PulsePrimaryButtonStyle())
-                .disabled(!canSave)
+                .disabled(!canSave || testing)
                 .padding(.horizontal, PulseLayout.page)
                 .padding(.vertical, 8)
                 .background(NexusPalette.pageBackground)
