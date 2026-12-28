@@ -424,7 +424,7 @@ def _fetch_tailscale():
                              timeout=_TAILSCALE_STATUS_TIMEOUT)
     except Exception:
         return None  # 没装 tailscale / 超时 / 起不来
-    if out.returncode != 0:
+    if out.returncode != 0 or len(out.stdout) > 4 * 1024 * 1024:
         return None
     try:
         data = json.loads(out.stdout)
@@ -674,8 +674,10 @@ def metrics_body(now=None):
 
 
 def authorized(headers, token):
+    # 没设 token 不等于全开：无 token 时只放私网来源
+    # （见 request_allowed），公网须显式 PULSE_ALLOW_PUBLIC=1。
     if not token:
-        return True
+        return False
     bearer = headers.get("Authorization", "").encode("utf-8", "surrogateescape")
     api_key = headers.get("X-API-Key", "").encode("utf-8", "surrogateescape")
     token_bytes = token.encode("utf-8")
@@ -705,6 +707,61 @@ def is_private_client(address):
         "100.64.0.0/10",  # tailnet CGNAT 段
         "127.0.0.0/8", "169.254.0.0/16",
         "::1/128", "fe80::/10", "fc00::/7"))
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def request_allowed(headers, token, client):
+    """鉴权口径：
+    - 带对 token 永远放行；
+    - PULSE_REQUIRE_TOKEN=1 时关闭私网豁免（反代/Funnel 场景：
+      来源恒为本机/私网，豁免等于公网免鉴权）；
+    - 私网来源免 token，可用 PULSE_ALLOW_CIDRS 收窄网段；
+    - 没设 token 时公网默认拒绝，PULSE_ALLOW_PUBLIC=1 才放行。
+    不读 X-Forwarded-For：可伪造，永不信任。"""
+    if authorized(headers, token):
+        return True
+    if _env_flag("PULSE_REQUIRE_TOKEN"):
+        return False
+    if is_private_client(client):
+        allow = os.environ.get("PULSE_ALLOW_CIDRS", "").strip()
+        if not allow:
+            return True
+        try:
+            ip = ipaddress.ip_address(client)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+            return any(ip in ipaddress.ip_network(c.strip())
+                       for c in allow.split(",") if c.strip())
+        except (ValueError, TypeError):
+            return False
+    return not token and _env_flag("PULSE_ALLOW_PUBLIC")
+
+
+# 鉴权失败限速：同 IP 60 秒内失败 20 次后 429，防在线猜 token。
+_auth_failures = {}
+_auth_lock = threading.Lock()
+
+
+def auth_rate_limited(client):
+    now = time.monotonic()
+    with _auth_lock:
+        hits = [t for t in _auth_failures.get(client, []) if now - t < 60]
+        _auth_failures[client] = hits
+        return len(hits) >= 20
+
+
+def note_auth_failure(client):
+    now = time.monotonic()
+    with _auth_lock:
+        hits = [t for t in _auth_failures.get(client, []) if now - t < 60]
+        hits.append(now)
+        _auth_failures[client] = hits
+        if len(_auth_failures) > 4096:  # 防字典本身被刷爆
+            _auth_failures.clear()
+    print(f"鉴权失败 来源={client}", flush=True)  # 不记 token 本身
 
 
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -775,8 +832,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/tailscale":
             token = os.environ.get("PULSE_TOKEN", "")
             client = self.client_address[0] if self.client_address else ""
-            if not (authorized(self.headers, token)
-                    or is_private_client(client)):
+            if auth_rate_limited(client):
+                return self._send(429, {"error": "too many auth failures"})
+            if not request_allowed(self.headers, token, client):
+                note_auth_failure(client)
                 return self._send(401, {"error": "unauthorized"})
             try:
                 return self._send(200, {"tailscale": tailscale_info()})
@@ -787,8 +846,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found, use /metrics"})
         token = os.environ.get("PULSE_TOKEN", "")
         client = self.client_address[0] if self.client_address else ""
-        if not (authorized(self.headers, token)
-                or is_private_client(client)):
+        if auth_rate_limited(client):
+            return self._send(429, {"error": "too many auth failures"})
+        if not request_allowed(self.headers, token, client):
+            note_auth_failure(client)
             return self._send(401, {"error": "unauthorized"})
         try:
             body = metrics_body()
@@ -824,8 +885,8 @@ if __name__ == "__main__":
     except ValueError:
         raise SystemExit("PULSE_PORT 不对，要在 1-65535")
     if not os.environ.get("PULSE_TOKEN"):
-        print("警告：没设 PULSE_TOKEN，任何人都能读这台机器的指标。"
-              "建议 PULSE_TOKEN=你的令牌 python3 pulse-agent.py", flush=True)
+        print("警告：没设 PULSE_TOKEN，只放行局域网/tailnet 来源，"
+              "公网拒绝。建议设 PULSE_TOKEN。", flush=True)
     host = os.environ.get("PULSE_HOST", "0.0.0.0")
     print(f"pulse-agent 监听 {host}:{port}，GET /metrics", flush=True)
     # 线程栈封小：默认 8MB/线程，32 并发 + ping 线程池的虚拟内存

@@ -43,11 +43,22 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(agent._ping_target(peer), "apple-tv")
 
     def test_authorized(self):
-        self.assertTrue(agent.authorized(FakeHeaders(), ""))
+        self.assertFalse(agent.authorized(FakeHeaders(), ""))
         self.assertTrue(agent.authorized(FakeHeaders({"Authorization": "Bearer s3cret"}), "s3cret"))
         self.assertTrue(agent.authorized(FakeHeaders({"X-API-Key": "s3cret"}), "s3cret"))
         self.assertFalse(agent.authorized(FakeHeaders({"Authorization": "Bearer wrong"}), "s3cret"))
         self.assertFalse(agent.authorized(FakeHeaders(), "s3cret"))
+
+    def test_request_allowed(self):
+        h = FakeHeaders()
+        # 无 token：私网放行、公网拒绝
+        self.assertTrue(agent.request_allowed(h, "", "192.168.5.20"))
+        self.assertFalse(agent.request_allowed(h, "", "203.0.113.9"))
+        # 有 token：私网豁免、公网无 token 拒绝、带对 token 放行
+        self.assertTrue(agent.request_allowed(h, "s3cret", "100.94.1.2"))
+        self.assertFalse(agent.request_allowed(h, "s3cret", "203.0.113.9"))
+        good = FakeHeaders({"X-API-Key": "s3cret"})
+        self.assertTrue(agent.request_allowed(good, "s3cret", "203.0.113.9"))
 
     def test_collect_metrics_shape(self):
         m = agent.collect_metrics()
@@ -188,7 +199,7 @@ def _completed(args, stdout="", returncode=0):
 class TestPrivateClient(unittest.TestCase):
     def test_lan_and_tailnet_allowed(self):
         for ip in ("192.168.5.20", "10.0.0.2", "172.16.1.2",
-                   "100.94.109.120", "127.0.0.1", "::1", "fe80::1"):
+                   "100.94.1.2", "127.0.0.1", "::1", "fe80::1"):
             self.assertTrue(agent.is_private_client(ip), ip)
 
     def test_public_rejected(self):

@@ -34,6 +34,9 @@ import Foundation
         // 旧共享容器，清理代码本身是死代码，已删。旧容器数据
         // 成孤儿，删 App 时由系统清。
         KeychainHelper.delete(key: "tailscaleAPIKey")
+        // 旧版备份原样复制过旧 JSON，可能含明文 token：启动即脱敏。
+        StoredDataBackup.scrubExisting(forKey: "servers")
+        StoredDataBackup.scrubExisting(forKey: "history")
         // 逐元素容错解码：单个坏元素只丢它，整组失败/丢弃时
         // 先备份原始字节，不被种子/新保存覆盖冲掉。
         if let d = UserDefaults.standard.data(forKey: "servers") {

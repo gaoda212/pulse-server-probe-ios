@@ -315,7 +315,10 @@ enum SurgeDecode {
     // （本文件曾单文件 typecheck 超过 60 秒，CI 有同样风险）。
     static func firstString<K: CodingKey>(_ c: KeyedDecodingContainer<K>, keys: [K]) -> String? {
         for key in keys {
-            if let v = try? c.decodeIfPresent(String.self, forKey: key) { return v }
+            // 展示字段封顶 2048：异常响应 MB 级字符串不进界面常驻。
+            if let v = try? c.decodeIfPresent(String.self, forKey: key) {
+                return String(v.prefix(2048))
+            }
         }
         return nil
     }

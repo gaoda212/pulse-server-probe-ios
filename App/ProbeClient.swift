@@ -21,6 +21,8 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
         let limit: Int
         let truncate: Bool
         var exceeded = false
+        var redirects = 0
+        let originalURL: URL?
         let continuation: CheckedContinuation<(Data, URLResponse), Error>
     }
 
@@ -32,6 +34,14 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
         // 不读旧响应、不写缓存盘，省 IO 也避免拿到过期指标。
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // 不存 Cookie/凭据：API 客户端不需要会话状态，
+        // 共享存储会让重定向把 Cookie 带去别的主机。
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        // 总时长截止：timeoutInterval 只是空闲超时，
+        // 慢滴响应能无限拖住刷新轮次。
+        config.timeoutIntervalForResource = 35
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
@@ -42,7 +52,8 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
                 pending[task.taskIdentifier] = Pending(
-                    limit: limit, truncate: truncate, continuation: continuation)
+                    limit: limit, truncate: truncate,
+                    originalURL: request.url, continuation: continuation)
                 lock.unlock()
                 task.resume()
             }
@@ -116,10 +127,37 @@ final class BoundedHTTP: NSObject, URLSessionDataDelegate {
         let publicPlaintext = request.url.map {
             !CredentialSafety.allowsCredential($0)
         } ?? true
+        // 跳数封顶 5：重定向链不能无限跟。
+        lock.lock()
+        let hops = (pending[task.taskIdentifier]?.redirects ?? 0) + 1
+        pending[task.taskIdentifier]?.redirects = hops
+        let original = pending[task.taskIdentifier]?.originalURL
+        lock.unlock()
+        if hops > 5 { completionHandler(nil); return }
+        // 禁 https 降级 http；禁公网目标跳私网（借手机发内网请求），
+        // 原始目标本身是私网时除外。
+        let fromScheme = response.url?.scheme?.lowercased()
+        let toScheme = request.url?.scheme?.lowercased()
+        if fromScheme == "https", toScheme == "http" {
+            completionHandler(nil); return
+        }
+        if let original, let target = request.url,
+           !CredentialSafety.isPrivateHost(original.host ?? ""),
+           CredentialSafety.isPrivateHost(target.host ?? "") {
+            completionHandler(nil); return
+        }
         if !sameOrigin || publicPlaintext {
             for field in ["Authorization", "X-Key", "X-API-Key"] {
                 request.setValue(nil, forHTTPHeaderField: field)
             }
+            // 跨源不转发 body（MCP POST 可能含配置/密码参数）：
+            // 只许无 body 的 GET/HEAD 跨源跟随。
+            let method = (request.httpMethod ?? "GET").uppercased()
+            if request.httpBody != nil || !["GET", "HEAD"].contains(method) {
+                completionHandler(nil); return
+            }
+            request.setValue(nil, forHTTPHeaderField: "Content-Type")
+            request.setValue(nil, forHTTPHeaderField: "Content-Length")
         }
         completionHandler(request)
     }

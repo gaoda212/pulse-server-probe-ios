@@ -1,5 +1,36 @@
 import Foundation
 
+/// JSON 解析前预扫描：深度/结构 token 封顶在解析器之前。
+/// 解析后封顶挡不住深层嵌套让解析器栈溢出（try? 抓不住崩溃）。
+enum JSONGuard {
+    static func isSafe(_ data: Data, maxDepth: Int = 64,
+                       maxTokens: Int = 200_000) -> Bool {
+        var depth = 0, tokens = 0
+        var inString = false, escaped = false
+        for byte in data {
+            if inString {
+                if escaped { escaped = false }
+                else if byte == 0x5C { escaped = true }
+                else if byte == 0x22 { inString = false }
+                continue
+            }
+            switch byte {
+            case 0x22: inString = true; tokens += 1
+            case 0x7B, 0x5B:
+                depth += 1; tokens += 1
+                if depth > maxDepth { return false }
+            case 0x7D, 0x5D:
+                depth -= 1; tokens += 1
+                if depth < 0 { return false }
+            case 0x2C, 0x3A: tokens += 1
+            default: break
+            }
+            if tokens > maxTokens { return false }
+        }
+        return depth == 0 && !inString
+    }
+}
+
 // MARK: - 格式化（纯函数，可单测）
 
 func pct(_ v: Double?) -> String {
@@ -114,12 +145,15 @@ enum FriendlyError {
                  .serverCertificateHasBadDate, .serverCertificateNotYetValid:
                 return "TLS 证书校验失败"
             case .badURL, .unsupportedURL: return "URL 格式不对"
+            case .appTransportSecurityRequiresSecureConnection:
+                return "明文地址已被系统拦截，请改 https 或私网地址"
             case .badServerResponse: return "服务器响应异常"
             default: break
             }
         }
-        let text = error.localizedDescription
-        return text.isEmpty ? "请求失败" : text
+        // 系统错误文案可能拼入完整 URL（含夹带凭据）：剥干净封顶再显示。
+        let text = URLCredentials.stripURLCredentials(error.localizedDescription)
+        return text.isEmpty ? "请求失败" : String(text.prefix(300))
     }
 }
 
@@ -127,7 +161,8 @@ enum FriendlyError {
 
 enum MetricsParser {
     static func parse(data: Data, kind: ProbeKind, host: String) -> Metrics {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) else {
+        guard JSONGuard.isSafe(data),
+              let obj = try? JSONSerialization.jsonObject(with: data) else {
             return Metrics(online: false, message: "响应不是 Agent JSON，检查 Agent URL 是否填到 /metrics")
         }
         let dicts = collect(obj)
@@ -325,15 +360,19 @@ enum MetricsParser {
 
     /// last_seen 可能是 ISO8601 字符串，也可能是 epoch 秒/毫秒数字。
     static func parseTailscaleDate(_ raw: Any?) -> Date? {
-        if let v = (raw as? NSNumber)?.doubleValue, v > 0 {
-            // 毫秒级 epoch 约 1.7e12，秒级约 1.7e9，按量级区分。
-            return Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v)
+        func sane(_ date: Date) -> Date? {
+            // 2000–2100 之外视为异常数据，不生成天文 Date。
+            (946_684_800...4_102_444_800).contains(date.timeIntervalSince1970)
+                ? date : nil
+        }
+        if let v = (raw as? NSNumber)?.doubleValue, v.isFinite, v > 0 {
+            return sane(Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v))
         }
         guard let s = raw as? String, !s.isEmpty else { return nil }
-        if let date = iso8601Fractional.date(from: s) { return date }
-        if let date = iso8601.date(from: s) { return date }
-        if let v = Double(s), v > 0 {
-            return Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v)
+        if let date = iso8601Fractional.date(from: s) { return sane(date) }
+        if let date = iso8601.date(from: s) { return sane(date) }
+        if let v = Double(s), v.isFinite, v > 0 {
+            return sane(Date(timeIntervalSince1970: v > 1e11 ? v / 1000 : v))
         }
         return nil
     }
@@ -455,9 +494,10 @@ enum CredentialSafety {
     static func isPrivateHost(_ rawHost: String) -> Bool {
         let host = rawHost.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // 只认 mDNS .local 与 tailnet .ts.net：.lan/.home/.internal
+        // 不是保留后缀，公网 DNS 可解析，不能据此发凭据。
         if host == "localhost" || host.hasSuffix(".local")
-            || host.hasSuffix(".ts.net") || host.hasSuffix(".lan")
-            || host.hasSuffix(".home") || host.hasSuffix(".internal") {
+            || host.hasSuffix(".ts.net") {
             return true
         }
         if host.contains(":") {

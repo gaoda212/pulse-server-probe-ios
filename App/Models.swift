@@ -205,12 +205,53 @@ struct LossyDecodable<T: Decodable>: Decodable {
 }
 
 enum StoredDataBackup {
-    /// 解码丢弃/失败时先把原始字节备份一份再允许覆盖，
-    /// 坏数据不至于被新保存冲掉后无从恢复。同内容不重复写。
+    /// 解码丢弃/失败时先备份再允许覆盖，坏数据不被新保存冲掉。
+    /// 备份前必须脱敏：旧 JSON 可能含明文 token / URL 夹带凭据，
+    /// 原样复制等于把明文凭据永久留在 UserDefaults。
     static func preserve(_ data: Data, forKey key: String) {
+        let clean = sanitized(data)
         let backupKey = key + ".backup"
-        if UserDefaults.standard.data(forKey: backupKey) != data {
-            UserDefaults.standard.set(data, forKey: backupKey)
+        if UserDefaults.standard.data(forKey: backupKey) != clean {
+            UserDefaults.standard.set(clean, forKey: backupKey)
         }
+    }
+
+    /// 清掉已存在的旧备份里的明文凭据（旧版原样复制的）。
+    static func scrubExisting(forKey key: String) {
+        let backupKey = key + ".backup"
+        guard let data = UserDefaults.standard.data(forKey: backupKey) else { return }
+        let clean = sanitized(data)
+        if clean != data { UserDefaults.standard.set(clean, forKey: backupKey) }
+    }
+
+    static func sanitized(_ data: Data) -> Data {
+        guard JSONGuard.isSafe(data),
+              let obj = try? JSONSerialization.jsonObject(with: data) else {
+            // 解析不了就不留原文（可能夹凭据），只留占位说明。
+            return Data("{\"backup\":\"unparseable, credentials withheld\"}".utf8)
+        }
+        func scrub(_ value: Any) -> Any {
+            switch value {
+            case let dict as [String: Any]:
+                var out: [String: Any] = [:]
+                for (k, v) in dict {
+                    let lower = k.lowercased()
+                    if ["token", "key", "api_key", "apikey", "password",
+                        "passwd", "secret", "auth", "access_token",
+                        "x-api-key", "x-key", "authorization"].contains(lower) {
+                        continue
+                    }
+                    out[k] = scrub(v)
+                }
+                return out
+            case let list as [Any]:
+                return list.map(scrub)
+            case let text as String:
+                return URLCredentials.stripURLCredentials(text)
+            default:
+                return value
+            }
+        }
+        return (try? JSONSerialization.data(withJSONObject: scrub(obj))) ?? Data()
     }
 }

@@ -142,6 +142,9 @@ struct SurgeMCPClient {
     func call<T: Decodable>(_ type: T.Type, tool: String,
                             arguments: [String: Any] = [:]) async throws -> T {
         let data = try await call(tool: tool, arguments: arguments)
+        guard JSONGuard.isSafe(data) else {
+            throw SurgeMCPError.badResponse("响应结构异常（嵌套过深）")
+        }
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -172,6 +175,9 @@ struct SurgeMCPClient {
 
     static func extractToolJSON(from data: Data) throws -> Data {
         let envelopeData = unwrapEventStream(data)
+        guard JSONGuard.isSafe(envelopeData) else {
+            throw SurgeMCPError.badResponse("响应结构异常（嵌套过深）")
+        }
         let envelope: RPCEnvelope
         do {
             envelope = try JSONDecoder().decode(RPCEnvelope.self, from: envelopeData)
@@ -529,7 +535,8 @@ struct SurgeMCPClient {
     /// nonisolated：纯函数不碰主线程状态，executeTool 在
     /// Task.detached 后台调用；类是 @MainActor，不标会编译不过。
     nonisolated static func renderResult(_ data: Data) -> String {
-        if let object = try? JSONSerialization.jsonObject(with: data) {
+        if JSONGuard.isSafe(data),
+           let object = try? JSONSerialization.jsonObject(with: data) {
             var lines: [String] = []
             describe(object, key: nil, depth: 0, into: &lines)
             if lines.count > 400 {
@@ -539,7 +546,7 @@ struct SurgeMCPClient {
             let text = lines.joined(separator: "\n")
             return text.isEmpty ? "执行成功，没有返回内容。" : text
         }
-        var text = redactText(String(decoding: data, as: UTF8.self))
+        var text = redactText(String(decoding: data.prefix(64 * 1024), as: UTF8.self))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if text.count > 20000 {
             text = String(text.prefix(20000)) + "\n…（结果太长，只显示前 20000 字）"

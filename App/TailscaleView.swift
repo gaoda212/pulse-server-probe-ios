@@ -26,6 +26,7 @@ enum DefaultTailscaleAgentClient {
             guard let (data, response) = try? await BoundedHTTP.shared.fetch(
                     request, limit: 2 * 1024 * 1024),
                   (response as? HTTPURLResponse)?.statusCode == 200,
+                  JSONGuard.isSafe(data),
                   let obj = try? JSONSerialization.jsonObject(with: data)
                       as? [String: Any],
                   let status = MetricsParser.parseTailscale(obj["tailscale"])

@@ -662,7 +662,8 @@ struct MCPCommandDetailView: View {
                 }
                 args[param.name] = values
             case "object":
-                guard let data = raw.data(using: .utf8),
+                guard let data = raw.data(using: .utf8), data.count <= 64 * 1024,
+                      JSONGuard.isSafe(data),
                       let object = try? JSONSerialization.jsonObject(with: data),
                       object is [String: Any] else {
                     throw MCPInputError(message: "参数 \(param.name) 要填 JSON 对象，例如 {\"key\":\"value\"}。")

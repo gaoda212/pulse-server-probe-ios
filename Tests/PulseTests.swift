@@ -172,7 +172,7 @@ final class PulseTests: XCTestCase {
           "peers":[
             {"hostname":"apple-tv","dns_name":"apple-tv.tail1234.ts.net",
              "ips":["100.64.0.3"],"os":"tvOS","online":true,"active":true,
-             "relay":"","cur_addr":"192.168.5.8:41641","rx_bytes":1048576,
+             "relay":"","cur_addr":"192.0.2.8:41641","rx_bytes":1048576,
              "tx_bytes":2097152,"latency_ms":3.5,"exit_node":false},
             {"hostname":"vps","dns_name":"vps.tail1234.ts.net","ips":["100.64.0.4"],
              "os":"linux","online":true,"active":true,"relay":"hkg","cur_addr":"",
@@ -357,5 +357,24 @@ final class PulseTests: XCTestCase {
         XCTAssertFalse(out.contains("abc"))
         XCTAssertFalse(out.contains("hunter2"))
         XCTAssertTrue(out.contains("visible"))
+    }
+
+    func testSecurityHardening() {
+        // JSON 预扫描：深嵌套/海量节点在解析前拒绝，正常 JSON 放行
+        let deep = Data((String(repeating: "{\"a\":", count: 200) + "1"
+            + String(repeating: "}", count: 200)).utf8)
+        XCTAssertFalse(JSONGuard.isSafe(deep))
+        XCTAssertTrue(JSONGuard.isSafe(Data(#"{"a":[1,2,{"b":"}x"}]}"#.utf8)))
+        // .lan/.home 不是保留后缀，公网 DNS 可解析，不发凭据
+        XCTAssertFalse(CredentialSafety.isPrivateHost("nas.lan"))
+        XCTAssertFalse(CredentialSafety.isPrivateHost("nas.home"))
+        XCTAssertTrue(CredentialSafety.isPrivateHost("nas.local"))
+        // 备份脱敏：明文 token 与 URL 夹带凭据都不进备份
+        let raw = Data(#"[{"name":"a","token":"sekret","url":"http://h/m?token=sekret2"}]"#.utf8)
+        let clean = String(decoding: StoredDataBackup.sanitized(raw), as: UTF8.self)
+        XCTAssertFalse(clean.contains("sekret"))
+        // 异常日期不生成天文 Date
+        XCTAssertNil(MetricsParser.parseTailscaleDate(NSNumber(value: 1e20)))
+        XCTAssertNotNil(MetricsParser.parseTailscaleDate(NSNumber(value: 1_700_000_000)))
     }
 }
