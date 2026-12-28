@@ -70,7 +70,7 @@ struct TailscaleView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, 72)
+            .padding(.bottom, PulseLayout.pillClearance)
         }
         .pulsePage()
         .navigationTitle("Tailscale")

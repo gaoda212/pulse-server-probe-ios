@@ -94,7 +94,7 @@ struct SurgeControlView: View {
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
             // 底部悬浮药丸占位，避免最后一张卡被药丸盖住。
-            .padding(.bottom, 72)
+            .padding(.bottom, PulseLayout.pillClearance)
         }
         .pulsePage()
         .navigationTitle("Surge")

@@ -58,6 +58,7 @@ struct ContentView: View {
                     .offset(y: 16)
             }
         }
+        .onChange(of: tab) { AppLog.log("切页", $0.rawValue) }
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(
@@ -200,7 +201,7 @@ struct DetailView: View {
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, 72)
+            .padding(.bottom, PulseLayout.pillClearance)
         }
         .pulsePage()
         .navigationTitle(live.name)
@@ -504,6 +505,10 @@ struct EditView: View {
 
 struct SettingsView: View {
     @State private var appearanceExpanded = false
+    @State private var showingLog = false
+    /// 导出文件只在出现/关日志页时生成：body 里直接调
+    /// exportURL() 会每轮渲染都读整份日志写临时文件。
+    @State private var logExportURL: URL?
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
 
@@ -512,12 +517,14 @@ struct SettingsView: View {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
                 SectionHeader(title: "通用")
                 generalCard
+                SectionHeader(title: "运行日志", subtitle: "闪退/连不上时导出发我定位")
+                logCard
                 SectionHeader(title: "关于")
                 aboutCard
             }
             .padding(.horizontal, PulseLayout.page)
             .padding(.vertical, PulseLayout.cardSpacing)
-            .padding(.bottom, 72)
+            .padding(.bottom, PulseLayout.pillClearance)
         }
         .pulsePage()
         .navigationTitle("设置")
@@ -591,6 +598,45 @@ struct SettingsView: View {
         .plainCard()
     }
 
+    private var logCard: some View {
+        VStack(spacing: 0) {
+            Button {
+                showingLog = true
+            } label: {
+                HStack(spacing: 8) {
+                    Text("查看运行日志").font(.body)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider()
+            ShareLink(item: logExportURL ?? AppLog.exportURL()) {
+                HStack(spacing: 8) {
+                    Text("导出日志").font(.body)
+                    Spacer()
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+        .onAppear { logExportURL = AppLog.exportURL() }
+        .fullScreenCover(isPresented: $showingLog,
+                         onDismiss: { logExportURL = AppLog.exportURL() }) {
+            LogView()
+        }
+    }
+
     private var aboutCard: some View {
         InfoRow(label: "版本", value: versionText)
             .padding(.horizontal, PulseLayout.cardPadding)
@@ -604,5 +650,68 @@ struct SettingsView: View {
         let build = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return build.isEmpty ? short : "\(short)（\(build)）"
+    }
+}
+
+
+/// 运行日志查看：等宽字体、最新在底部、可选中复制；
+/// 导出走系统分享，清空需确认。日志已脱敏，无凭据。
+struct LogView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var confirmingClear = false
+    @State private var exportFile: URL?
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(text.isEmpty ? "暂无日志" : text)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(PulseLayout.page)
+                        .id("logEnd")
+                }
+                .pulsePage()
+                .onAppear {
+                    text = AppLog.readAll()
+                    exportFile = AppLog.exportURL()
+                    proxy.scrollTo("logEnd", anchor: .bottom)
+                }
+            }
+            .navigationTitle("运行日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .frame(minWidth: PulseLayout.iconButtonSize,
+                               minHeight: PulseLayout.iconButtonSize)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: exportFile ?? AppLog.exportURL()) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("导出日志")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .destructive) {
+                        confirmingClear = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .accessibilityLabel("清空日志")
+                }
+            }
+            .confirmationDialog("清空运行日志？",
+                                isPresented: $confirmingClear,
+                                titleVisibility: .visible) {
+                Button("清空", role: .destructive) {
+                    AppLog.clear()
+                    text = ""
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
     }
 }

@@ -161,6 +161,13 @@ import Foundation
         lastSavedServerTokens = nextSaved
         if saveError != nil { saveError = nil }
     }
+    /// 前后台开关定时器：后台停表省电，回前台重启并由
+    /// refreshIfStale 立刻补刷，不等下一个周期。
+    func setForeground(_ foreground: Bool) {
+        if foreground { restartTimer() }
+        else { timer?.invalidate(); timer = nil }
+    }
+
     func restartTimer() {
         timer?.invalidate()
         let interval = Self.refreshInterval
@@ -195,6 +202,7 @@ import Foundation
     }
 
     private func performRefresh() async {
+        let started = Date()
         let targets = servers
         var results: [UUID: Metrics] = [:]
         // 并发封顶 8：设备多时一轮全并发会把连接池和电量一起打满，
@@ -299,6 +307,19 @@ import Foundation
         }
         if historyChanged { persistHistory() }
         lastRefreshAt = Date()
+        // 日志只记异常轮次：离线/慢/首轮。正常 15 秒一轮
+        // 全记会把日志刷满，定位闪退反而找不到关键行。
+        let elapsed = Date().timeIntervalSince(started)
+        let offline = targets.filter {
+            filteredMetrics[$0.id]?.online != true
+        }.map(\.name)
+        if !offline.isEmpty {
+            AppLog.error("R2S刷新",
+                         "离线：\(offline.joined(separator: "、"))，耗时 \(String(format: "%.1f", elapsed))s")
+        } else if elapsed > 5 {
+            AppLog.log("R2S刷新",
+                       "慢：耗时 \(String(format: "%.1f", elapsed))s")
+        }
     }
 
     /// 历史落盘统一走串行队列：清空/删台的写入排在刷新快照之后，

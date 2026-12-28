@@ -146,6 +146,10 @@ enum PulseLayout {
     static let iconButtonSize: CGFloat = 44
     static let chipHeight: CGFloat = 36
     static let menuRowHeight: CGFloat = 56
+    /// 滚动内容底部留白：药丸高 54 + 下探 16 + 间距。
+    /// 旧值 72 小于药丸顶边离屏底的 76，最后一张卡/按钮
+    /// 会被药丸盖住一截（真机反馈覆盖）。
+    static let pillClearance: CGFloat = 96
 }
 
 /// 页面背景：纯中性画布，不加光晕。层级靠卡片与留白。

@@ -359,7 +359,17 @@ struct SurgeMCPClient {
 
     private func performRefresh(generation: Int) async {
         guard let client = makeClient() else { return }
-        isLoading = true
+        // 加载态延迟 400ms 才发布：快刷新（局域网几十 ms）
+        // 不再每轮把整页禁用/重绘两次，滑动不被打断；
+        // 慢刷新照常显示正在连接。用户主动写/测速仍即时。
+        let loadingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self,
+                  generation == self.refreshGeneration,
+                  !self.isLoading else { return }
+            self.isLoading = true
+        }
+        defer { loadingTask.cancel() }
         // 旧代次结束不能把新一轮的 loading 关掉。
         defer { if generation == refreshGeneration { isLoading = false } }
         do {
@@ -394,6 +404,7 @@ struct SurgeMCPClient {
         } catch {
             if !Task.isCancelled, generation == refreshGeneration {
                 lastError = SurgeMCPStore.friendly(error)
+                AppLog.error("Surge刷新", lastError ?? "")
             }
         }
     }
@@ -776,6 +787,7 @@ struct SurgeMCPClient {
 
     private func performWrite(tool: String, arguments: [String: Any]) async -> Bool {
         guard !isWriting, let client = makeClient() else { return false }
+        AppLog.log("Surge写操作", tool)
         isWriting = true
         defer { isWriting = false }
         isLoading = true
@@ -784,6 +796,7 @@ struct SurgeMCPClient {
         } catch {
             isLoading = false
             lastError = SurgeMCPStore.friendly(error)
+            AppLog.error("Surge写操作", "\(tool)：\(lastError ?? "")")
             return false
         }
         isLoading = false
