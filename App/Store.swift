@@ -1,5 +1,4 @@
 import Foundation
-import WidgetKit
 
 @MainActor final class ServerStore: ObservableObject {
     // didSet 只做落盘，不做 oldValue 全量比对：原 dataVersion
@@ -25,13 +24,20 @@ import WidgetKit
     private static let historyQueue = DispatchQueue(label: "pulse.history.save")
     private var timer: Timer?
     init() {
-        // 残留清理：站点/告警/后台巡检/小组件选台/Tailscale API
+        // 残留清理：站点/告警/后台巡检/小组件/Tailscale API
         // 已整链删除，旧键与旧 Key 一并清掉，不留半套。
         for key in ["sites", "currentSite", "interval", "bgAlerts",
                     "alertConfirmCount", "alertDebouncers", "tailscaleTailnet"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        PulseShared.defaults?.removeObject(forKey: "pulse.widgetSelection.v1")
+        // 小组件旧共享数据清理：App Group 已随小组件删除，
+        // 这里尽力清旧 suite 里的快照/强调色/选台键。
+        if let shared = UserDefaults(suiteName: "group.com.example.pulse") {
+            for key in ["pulse.snapshot.v1", "pulse.accent.v1",
+                        "pulse.widgetSelection.v1"] {
+                shared.removeObject(forKey: key)
+            }
+        }
         KeychainHelper.delete(key: "tailscaleAPIKey")
         // 逐元素容错解码：单个坏元素只丢它，整组失败/丢弃时
         // 先备份原始字节，不被种子/新保存覆盖冲掉。
@@ -265,33 +271,6 @@ import WidgetKit
         }
         if historyChanged { persistHistory() }
         lastRefreshAt = Date()
-        publishSnapshot()
-    }
-
-    private var lastPublished: PulseSnapshot?
-    func publishSnapshot() {
-        let snapshot = PulseSnapshot(
-            updatedAt: Date(),
-            onlineCount: servers.filter { metrics[$0.id]?.online == true }.count,
-            totalCount: servers.count,
-            servers: servers.map {
-                WidgetServer(id: $0.id.uuidString, name: $0.name,
-                             online: metrics[$0.id]?.online == true,
-                             cpu: metrics[$0.id]?.cpu, memory: metrics[$0.id]?.memory,
-                             disk: metrics[$0.id]?.disk)
-            })
-        // 内容没变（只差时间）就不重写快照、不刷小组件时间线：
-        // 每轮刷新都 reload 会很快耗尽小组件刷新预算，之后反而刷不动。
-        if let last = lastPublished,
-           last.onlineCount == snapshot.onlineCount,
-           last.totalCount == snapshot.totalCount,
-           last.servers == snapshot.servers,
-           Date().timeIntervalSince(last.updatedAt) < 900 {
-            return
-        }
-        lastPublished = snapshot
-        snapshot.save()
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// 历史落盘统一走串行队列：清空/删台的写入排在刷新快照之后，

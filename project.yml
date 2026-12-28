@@ -6,19 +6,18 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.12.32"
-    CURRENT_PROJECT_VERSION: "47"
+    MARKETING_VERSION: "0.12.33"
+    CURRENT_PROJECT_VERSION: "48"
 targets:
   Pulse:
     type: application
     platform: iOS
-    sources: [App, Shared]
+    sources: [App]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse
         PRODUCT_NAME: Nexus
         INFOPLIST_FILE: App/Info.plist
-        CODE_SIGN_ENTITLEMENTS: App/Pulse.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     preBuildScripts:
@@ -26,21 +25,6 @@ targets:
         script: |
           ICON="$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
           base64 -D -i "$SRCROOT/Config/AppIcon-1024.png.b64" -o "$ICON"
-    dependencies:
-      - target: PulseWidget
-        embed: true
-  PulseWidget:
-    type: app-extension
-    platform: iOS
-    sources: [Widget, Shared]
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.pulse.widget
-        PRODUCT_NAME: NexusWidget
-        INFOPLIST_FILE: Widget/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Widget/PulseWidget.entitlements
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SKIP_INSTALL: YES
   PulseTests:
     type: bundle.unit-test
     platform: iOS

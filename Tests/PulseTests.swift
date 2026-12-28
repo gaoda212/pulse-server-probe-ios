@@ -120,18 +120,6 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(FriendlyError.message(for: URLError(.timedOut)), "连接超时")
     }
 
-    // MARK: - Widget 快照
-
-    func testWidgetSnapshotAndOldJSON() throws {
-        let a = WidgetServer(id: "a", name: "A", online: true)
-        let snap = PulseSnapshot(onlineCount: 1, totalCount: 1, servers: [a])
-        XCTAssertEqual(snap.servers.map(\.id), ["a"])
-        // 旧快照带 siteName/allServers 键仍能解，servers 即全部设备
-        let old = #"{\"siteName\":\"s\",\"onlineCount\":1,\"totalCount\":1,\"servers\":[{\"id\":\"a\",\"name\":\"A\",\"online\":true}],\"allServers\":[{\"id\":\"b\",\"name\":\"B\",\"online\":false}]}"#
-        let decoded = try JSONDecoder().decode(PulseSnapshot.self, from: Data(old.utf8))
-        XCTAssertEqual(decoded.servers.map(\.id), ["a"])
-    }
-
     func testHistoryAndHardwareLogic() throws {
         var s = ServerNode(name: "tokyo")
         s.host = "1.2.3.4"; s.region = "JP"

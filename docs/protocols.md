@@ -15,7 +15,3 @@ Optional environment variables: `PULSE_TOKEN` (enter the same token in the app; 
 ## Probes
 
 HTTP probes check the status code; TCP probes connect to a host/port. They report only online state and latency, no metrics. If you enter only a host and choose the self-hosted agent, the app builds `http://<host>:9100/metrics`; without a scheme, agent URLs default to http.
-
-## Widget
-
-The widget shows all servers from the shared snapshot and follows the in-app accent color synced through the App Group.

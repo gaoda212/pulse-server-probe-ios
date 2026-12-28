@@ -1,5 +1,4 @@
 import SwiftUI
-import WidgetKit
 import Charts
 import UIKit
 
@@ -21,11 +20,6 @@ struct ContentView: View {
     @State private var tab: PulseTab = .surge
     private var theme: PulseTheme { PulseTheme(rawValue: themeRaw) ?? .nexus }
 
-    private func syncWidgetAccent() {
-        let rgb = theme.fillRGB
-        PulseShared.saveAccent(red: rgb.red, green: rgb.green, blue: rgb.blue)
-        WidgetCenter.shared.reloadAllTimelines()
-    }
     @State private var keyboardVisible = false
 
     var body: some View {
@@ -71,8 +65,6 @@ struct ContentView: View {
             for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .environment(\.nexusTheme, theme)
         .tint(theme.accent)
-        .onAppear { syncWidgetAccent() }
-        .onChange(of: themeRaw) { _ in syncWidgetAccent() }
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
             await store.refresh()
