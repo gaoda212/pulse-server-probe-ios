@@ -2,6 +2,8 @@
 // 背景：远程仓库里 AppIcon-1024.png 曾被误删（只剩 Contents.json），
 // 二进制文件无法经文本通道推送，改为每次构建由脚本确定性生成，
 // 保证 IPA 里一定有 Assets.car 图标。深蓝底 + 发光 V 形节点连线。
+// 注意：本脚本由宿主机 macosx SDK 的 swift 执行（见 project.yml），
+// CoreGraphics/ImageIO 是宿主模块，iOS SDK 下 import 不到。
 import Foundation
 import CoreGraphics
 import ImageIO

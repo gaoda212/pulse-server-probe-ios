@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.12.38"
-    CURRENT_PROJECT_VERSION: "53"
+    MARKETING_VERSION: "0.12.39"
+    CURRENT_PROJECT_VERSION: "54"
 targets:
   Pulse:
     type: application
@@ -24,11 +24,18 @@ targets:
     preBuildScripts:
       - name: Generate App Icon
         basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Scripts/generate-icon.swift
         outputFiles:
           - $(SRCROOT)/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
         script: |
           set -e
-          swift "$SRCROOT/Scripts/generate-icon.swift" "$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          # 脚本在宿主机运行，必须用 macosx SDK：构建阶段 SDKROOT 是 iOS SDK，
+          # 直接 swift 会 import 不到 CoreGraphics/ImageIO 而编译红。
+          mkdir -p "$SRCROOT/App/Assets.xcassets/AppIcon.appiconset"
+          env -u SDKROOT -u PLATFORM_NAME -u TARGET_BUILD_DIR \
+            xcrun --sdk macosx swift "$SRCROOT/Scripts/generate-icon.swift" \
+            "$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
   PulseTests:
     type: bundle.unit-test
     platform: iOS
