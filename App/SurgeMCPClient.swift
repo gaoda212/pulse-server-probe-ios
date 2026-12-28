@@ -442,21 +442,43 @@ struct SurgeMCPClient {
         defer {
             if !silent, generation == requestsGeneration { isLoading = false }
         }
+        // 面包屑：0.12.47 日志停在「Surge 发布完成」之后、
+        // 「请求列表已回来」之前，崩点就在这一段。首轮加载
+        // （requests 还空）静默轮询也记，之后 3 秒轮询不刷日志。
+        let logThisRound = !silent || requests.isEmpty
+        if logThisRound {
+            AppLog.log("Surge请求",
+                       "开始拉请求列表（failedOnly=\(failedOnly)）")
+        }
         do {
-            let arguments: [String: Any] = failedOnly ? ["failed_only": true] : [:]
+            // 必须带 limit+scope=recent：不带时服务端默认拉
+            // 全部请求历史，TV 上跑久了是几千上万条、响应几 MB，
+            // 下载+解码+发布整条链都在启动后几秒内压上来，
+            // 是 0.12.47 打开约 5 秒闪退的头号嫌疑。界面只展示
+            // 最近 30 条，拉 100 条足够（失败过滤后再截）。
+            var arguments: [String: Any] = ["limit": 100, "scope": "recent"]
+            if failedOnly { arguments["failed_only"] = true }
             var list = try await client.call(SurgeRequestList.self, tool: "list_requests",
                                              arguments: arguments).requests
+            if logThisRound {
+                AppLog.log("Surge请求",
+                           "请求列表已回来（原始 \(list.count) 条），准备发布")
+            }
             if failedOnly { list = list.filter(\.failed) }
             // 期间又发起过更新的加载：旧结果丢弃，不覆盖新筛选。
             guard generation == requestsGeneration else { return }
             // 3 秒轮询内容没变不发布，整页不跟着重绘。
             let capped = Array(list.prefix(Self.maxRequests))
-            if !silent {
-                AppLog.log("Surge请求", "请求列表已回来（\(capped.count) 条）")
-            }
             if capped != requests { requests = capped }
             if lastError != nil { lastError = nil }
+            if logThisRound {
+                AppLog.log("Surge请求", "请求列表发布完成（\(capped.count) 条）")
+            }
         } catch {
+            if logThisRound, generation == requestsGeneration {
+                AppLog.error("Surge请求",
+                             SurgeMCPStore.friendly(error))
+            }
             guard generation == requestsGeneration, !silent else { return }
             lastError = SurgeMCPStore.friendly(error)
         }

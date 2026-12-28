@@ -75,9 +75,11 @@ enum AppLog {
     static func log(_ category: String, _ message: String) {
         let clean = SurgeMCPStore.redactText(message)
             .replacingOccurrences(of: "\n", with: " ")
+        // DateFormatter 非线程安全：多线程同时写日志时
+        // formatter 必须在锁内用，否则并发格式化本身能崩。
+        lock.lock()
         let line = "[\(formatter.string(from: Date()))] [\(category)] "
             + String(clean.prefix(500)) + "\n"
-        lock.lock()
         appendLocked(line)
         lock.unlock()
     }

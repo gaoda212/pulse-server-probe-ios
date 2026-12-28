@@ -102,6 +102,14 @@ struct SurgeControlView: View {
             didInitialLoad = true
             if store.isConfigured { await reloadAll() }
         }
+        // 面包屑：策略组发布后界面真渲染到哪一步。
+        // 只在组数变化时记（首轮 0→11 一行），不刷日志。
+        .onChange(of: store.groups.count) { count in
+            AppLog.log("Surge渲染", "策略组已上屏（\(count) 组）")
+        }
+        .onChange(of: store.requests.count) { count in
+            AppLog.log("Surge渲染", "请求列表已上屏（\(count) 条）")
+        }
         .fullScreenCover(isPresented: $editingConfig) {
             SurgeMCPConfigEditView(
                 endpoint: store.config.endpoint,
@@ -109,9 +117,12 @@ struct SurgeControlView: View {
             ) { endpoint, newKey in
                 store.setEndpoint(endpoint)
                 if let newKey {
-                    // setKey 保存后会自动 refresh；再补拉一次请求列表。
+                    // setKey 保存后会自动 refresh；请求列表展开着
+                    // 才补拉，折叠时不拉（同 reloadAll 口径）。
                     store.setKey(newKey)
-                    Task { await store.loadRequests(failedOnly: failedOnly) }
+                    if requestsExpanded {
+                        Task { await store.loadRequests(failedOnly: failedOnly) }
+                    }
                 } else {
                     Task { await reloadAll() }
                 }
@@ -177,7 +188,10 @@ struct SurgeControlView: View {
 
     private func reloadAll() async {
         await store.refresh()
-        if store.isConfigured {
+        // 请求列表默认折叠：没展开就不拉。旧版启动即无条件
+        // 拉全部请求历史（list_requests 不带 limit），是
+        // 打开几秒闪退的头号嫌疑；展开时轮询任务会立刻拉。
+        if store.isConfigured, requestsExpanded {
             await store.loadRequests(failedOnly: failedOnly)
         }
     }
@@ -663,6 +677,7 @@ struct SurgeControlView: View {
         .task(id: "\(requestsExpanded)-\(failedOnly)-\(scenePhase == .active)") {
             guard requestsExpanded, scenePhase == .active,
                   store.isConfigured else { return }
+            AppLog.log("Surge请求", "请求列表已展开，开始实时轮询")
             while !Task.isCancelled {
                 await store.loadRequests(failedOnly: failedOnly, silent: true)
                 do {
