@@ -63,7 +63,12 @@ struct SurgeStatus: Decodable, Equatable {
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         uptime = SurgeDecode.flexibleDouble(c, forKey: .uptime)
         deviceName = SurgeDecode.firstString(c, keys: [.deviceName, .deviceNameCamel, .deviceNameSnake])
-        features = SurgeDecode.flexibleBoolDict(c, forKey: .features)
+        // features 封顶 200：异常响应几万键会让状态详情
+        // 网格渲染爆炸；正常功能开关远小于此。
+        features = Dictionary(
+            SurgeDecode.flexibleBoolDict(c, forKey: .features)
+                .sorted { $0.key < $1.key }.prefix(200),
+            uniquingKeysWith: { first, _ in first })
     }
 }
 

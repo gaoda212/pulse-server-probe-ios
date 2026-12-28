@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.12.33"
-    CURRENT_PROJECT_VERSION: "48"
+    MARKETING_VERSION: "0.12.34"
+    CURRENT_PROJECT_VERSION: "49"
 targets:
   Pulse:
     type: application
@@ -20,11 +20,6 @@ targets:
         INFOPLIST_FILE: App/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    preBuildScripts:
-      - name: Generate AppIcon
-        script: |
-          ICON="$SRCROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
-          base64 -D -i "$SRCROOT/Config/AppIcon-1024.png.b64" -o "$ICON"
   PulseTests:
     type: bundle.unit-test
     platform: iOS

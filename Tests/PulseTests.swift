@@ -67,9 +67,9 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics")
         s.host = "1.2.3.4:9200"
         XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9200/metrics")
-        // query 里的尾斜杠不能截
+        // URL 夹带 token 请求前剥掉，凭据只走钥匙串+请求头
         s.url = "http://1.2.3.4:9100/metrics?token=abc/"
-        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics?token=abc/")
+        XCTAssertEqual(try ProbeClient.url(s).absoluteString, "http://1.2.3.4:9100/metrics")
         s.host = ""
         // 非 JSON 响应算离线并给出可操作提示，不能装在线
         let notJSON = MetricsParser.parse(data: Data("<html>hi</html>".utf8),
@@ -324,6 +324,20 @@ final class PulseTests: XCTestCase {
         XCTAssertTrue(CredentialSafety.allowsCredential(URL(string: "http://nanopi-r2s.taild49b3.ts.net:6171/v1/mcp")!))
         XCTAssertFalse(CredentialSafety.isPrivateHost("172.32.0.1"))
         XCTAssertTrue(CredentialSafety.isPrivateHost("172.31.0.1"))
+        // 私网 IP 打头的公网域名不是私网，凭据不能发过去
+        XCTAssertFalse(CredentialSafety.isPrivateHost("192.168.1.1.evil.example"))
+        XCTAssertFalse(CredentialSafety.allowsCredential(
+            URL(string: "http://10.0.0.1.evil.example/metrics")!))
+        XCTAssertFalse(CredentialSafety.isPrivateHost("fdzz::1"))
+        // R2S 精确匹配：.100 不是 .10，名字含 r2s 也不算
+        XCTAssertTrue(HomeNetwork.isR2S(host: "192.168.5.10", url: "", name: "x"))
+        XCTAssertFalse(HomeNetwork.isR2S(host: "192.168.5.100", url: "", name: "my-r2s-box"))
+        XCTAssertTrue(HomeNetwork.isR2S(host: "", url: "http://100.94.109.120:9100/metrics", name: "x"))
+        // MCP 工具错误文案打码
+        let errData = Data(#"{"result":{"content":[{"type":"text","text":"password=hunter2"}],"isError":true}}"#.utf8)
+        XCTAssertThrowsError(try SurgeMCPClient.extractToolJSON(from: errData)) { error in
+            XCTAssertFalse(String(describing: error).contains("hunter2"))
+        }
         // 逐元素容错：坏元素只丢一个
         let lossy = try JSONDecoder().decode(
             [LossyDecodable<ServerNode>].self,

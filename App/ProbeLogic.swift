@@ -461,13 +461,20 @@ enum CredentialSafety {
             return true
         }
         if host.contains(":") {
-            // IPv6：环回 / link-local fe80::/10 / unique-local fc00::/7
+            // IPv6：环回 / link-local fe80::/10 / unique-local fc00::/7。
+            // 先验字符集，fdzz:: 这类非法地址不算私网。
+            guard host.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." })
+            else { return false }
             return host == "::1" || host.hasPrefix("fe8") || host.hasPrefix("fe9")
                 || host.hasPrefix("fea") || host.hasPrefix("feb")
                 || host.hasPrefix("fc") || host.hasPrefix("fd")
         }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else {
+        // 必须恰好四段纯数字：192.168.1.1.evil.com 用 compactMap
+        // 会凑出四段被误判私网，凭据就发去公网域名了。
+        let rawParts = host.split(separator: ".", omittingEmptySubsequences: false)
+        let parts = rawParts.compactMap { Int($0) }
+        guard rawParts.count == 4, parts.count == 4,
+              parts.allSatisfy({ (0...255).contains($0) }) else {
             return false
         }
         switch (parts[0], parts[1]) {

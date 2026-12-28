@@ -19,7 +19,7 @@ struct ServerNode: Identifiable, Codable, Equatable {
     var kind: ProbeKind = .customJSON
     var url = ""
     /// 只存 Keychain（key = "server-<id>"），内存保留一份供 ProbeClient/编辑页用；
-    /// 编码不写明文，旧 JSON 明文解码时迁移（同 Site）。
+    /// 编码不写明文，旧 JSON 明文解码时迁移。
     var token = ""
     var tokenKeychainKey: String { "server-\(id.uuidString)" }
     var port = 22
@@ -46,6 +46,12 @@ struct ServerNode: Identifiable, Codable, Equatable {
         if let legacy = try c.decodeIfPresent(String.self, forKey: .token), !legacy.isEmpty {
             token = legacy
             KeychainHelper.save(legacy, key: tokenKeychainKey)
+        } else if let urlToken = extracted.token, !urlToken.isEmpty {
+            // URL 夹带的 token 抽出来就必须用上：只剥 URL 不接
+            // token，重写 JSON 后凭据直接丢（旧版 bug）。
+            // 保存失败时 Store 的迁移验证不过、旧 JSON 不覆盖。
+            token = urlToken
+            KeychainHelper.save(urlToken, key: tokenKeychainKey)
         } else {
             token = KeychainHelper.load(key: tokenKeychainKey) ?? ""
         }

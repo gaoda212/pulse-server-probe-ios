@@ -209,6 +209,16 @@ enum ProbeClient {
                     guard let alt = comps.url else { throw error }
                     var r2 = URLRequest(url: alt)
                     r2.timeoutInterval = 12
+                    // 兜底请求带上原凭据头（tailnet 私网允许）：
+                    // 旧版新建请求把 Token 丢了，Agent 若要求
+                    // token 时外网永远 401。
+                    if CredentialSafety.allowsCredential(alt) {
+                        for field in ["Authorization", "X-API-Key"] {
+                            if let value = r.value(forHTTPHeaderField: field) {
+                                r2.setValue(value, forHTTPHeaderField: field)
+                            }
+                        }
+                    }
                     (data, resp) = try await BoundedHTTP.shared.fetch(
                         r2, limit: metricsLimit)
                 }

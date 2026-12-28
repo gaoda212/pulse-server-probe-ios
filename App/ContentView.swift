@@ -84,8 +84,7 @@ struct R2SPageView: View {
     /// R2S 设备：按预填地址/名称认，改过名也认地址。
     private var r2sServer: ServerNode? {
         store.servers.first {
-            $0.host.contains(HomeNetwork.r2sLANHost) || $0.url.contains(HomeNetwork.r2sLANHost)
-                || $0.name.lowercased().contains("r2s")
+            HomeNetwork.isR2S(host: $0.host, url: $0.url, name: $0.name)
         }
     }
 

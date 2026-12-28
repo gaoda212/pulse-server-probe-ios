@@ -3,8 +3,7 @@ import SwiftUI
 // MARK: - Surge 控制页（家庭网络中控）
 //
 // 入口：SurgeControlView(store: SurgeMCPStore)，由根视图持有 store 并传入
-// （本页不自建 store，Tab 切换回来状态不丢）。navigationTitle 为「Surge 控制」，
-// 一级入口标题须与此逐字一致。
+// （本页不自建 store，Tab 切换回来状态不丢）。navigationTitle 为「Surge」。
 //
 // 对接：SurgeMCPStore / SurgeStatus / SurgePolicyGroup / SurgePolicyOption /
 // SurgeRequest / SurgeOutboundMode 见 SurgeModels.swift 与 SurgeMCPClient.swift。
@@ -738,7 +737,9 @@ struct SurgeControlView: View {
                 .frame(width: 24)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(request.remoteHost.isEmpty ? "（未知域名）" : request.remoteHost)
+                // remoteHost 可能是整条 URL：夹带凭据剥掉再显示。
+                Text(request.remoteHost.isEmpty ? "（未知域名）"
+                     : URLCredentials.stripURLCredentials(request.remoteHost))
                     .font(.system(.subheadline, design: .monospaced).weight(.bold))
                     .foregroundStyle(failed ? NexusPalette.statusRed : Color.primary)
                     .lineLimit(1)
@@ -776,8 +777,7 @@ struct SurgeControlView: View {
 
 // MARK: - 连接设置（全屏编辑；Key 密码框、存钥匙串、不回显明文）
 
-// 不能标 private：设置页（ContentView.swift）也要打开这个连接编辑页，
-// private 是文件作用域，跨文件引用编译不过（ContentView:673）。
+// 不能标 private：同模块其它文件也要引用，private 是文件作用域。
 struct SurgeMCPConfigEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var endpoint: String

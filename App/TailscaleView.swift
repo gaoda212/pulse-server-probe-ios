@@ -295,6 +295,7 @@ struct TailscalePeerRow: View {
                     }
                     if !peer.curAddr.isEmpty {
                         Label(peer.curAddr, systemImage: "link").lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                     if !peer.online, let lastSeen = peer.lastSeen {
                         Text("最后在线 \(Self.relativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))")

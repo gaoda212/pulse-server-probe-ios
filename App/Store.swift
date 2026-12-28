@@ -30,14 +30,9 @@ import Foundation
                     "alertConfirmCount", "alertDebouncers", "tailscaleTailnet"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        // 小组件旧共享数据清理：App Group 已随小组件删除，
-        // 这里尽力清旧 suite 里的快照/强调色/选台键。
-        if let shared = UserDefaults(suiteName: "group.com.example.pulse") {
-            for key in ["pulse.snapshot.v1", "pulse.accent.v1",
-                        "pulse.widgetSelection.v1"] {
-                shared.removeObject(forKey: key)
-            }
-        }
+        // 小组件/App Group 已删：无 entitlement 时 suite 读不到
+        // 旧共享容器，清理代码本身是死代码，已删。旧容器数据
+        // 成孤儿，删 App 时由系统清。
         KeychainHelper.delete(key: "tailscaleAPIKey")
         // 逐元素容错解码：单个坏元素只丢它，整组失败/丢弃时
         // 先备份原始字节，不被种子/新保存覆盖冲掉。
@@ -56,9 +51,7 @@ import Foundation
         // 连接信息写死：R2S 永远在，不用添加不用填。Agent
         // 局域网/tailnet 来源免 token，不用填地址不用填 Key。
         let hasR2S = servers.contains {
-            $0.host.contains(HomeNetwork.r2sLANHost)
-                || $0.url.contains(HomeNetwork.r2sLANHost)
-                || $0.name.lowercased().contains("r2s")
+            HomeNetwork.isR2S(host: $0.host, url: $0.url, name: $0.name)
         }
         if !hasR2S {
             var r2s = ServerNode(name: "nanopi-r2s")

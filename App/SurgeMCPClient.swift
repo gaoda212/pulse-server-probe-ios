@@ -5,7 +5,7 @@ import Combine
 // 协议：JSON-RPC 2.0，方法 tools/call，params = {name, arguments}，
 // 结果在 result.content[0].text 里，是一段 JSON 字符串；header X-Key 认证。
 // Key 只存钥匙串（KeychainHelper，key = "surgeMCPKey"），不写死、不落明文。
-// 危险工具 restart_engine / stop_surge 本轮不暴露任何入口。
+// 危险工具 restart_engine / stop_surge 在 MCP 页有入口，红色确认后才执行。
 
 /// Surge MCP 连接配置（不含 Key，Key 在钥匙串）。
 struct SurgeMCPConfig: Codable, Equatable {
@@ -179,14 +179,20 @@ struct SurgeMCPClient {
             throw SurgeMCPError.badResponse(envelopeData.isEmpty ? "空响应" : "不是 JSON-RPC 信封")
         }
         if let rpcError = envelope.error {
-            throw SurgeMCPError.rpcError(rpcError.message ?? "未知错误（code \(rpcError.code ?? 0)）")
+            // 错误文案会进界面：先打码封顶，配置类错误可能夹凭据。
+            let message = SurgeMCPStore.redactText(rpcError.message ?? "")
+            throw SurgeMCPError.rpcError(
+                message.isEmpty ? "未知错误（code \(rpcError.code ?? 0)）"
+                                : String(message.prefix(2000)))
         }
         guard let result = envelope.result else {
             throw SurgeMCPError.badResponse("响应里没有 result")
         }
         let text = result.content?.first(where: { $0.text != nil })?.text ?? ""
         if result.isError == true {
-            throw SurgeMCPError.toolError(text.isEmpty ? "工具执行出错" : text)
+            let message = SurgeMCPStore.redactText(text)
+            throw SurgeMCPError.toolError(
+                message.isEmpty ? "工具执行出错" : String(message.prefix(2000)))
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return Data("{}".utf8) }
@@ -340,7 +346,8 @@ struct SurgeMCPClient {
     private func performRefresh(generation: Int) async {
         guard let client = makeClient() else { return }
         isLoading = true
-        defer { isLoading = false }
+        // 旧代次结束不能把新一轮的 loading 关掉。
+        defer { if generation == refreshGeneration { isLoading = false } }
         do {
             // 状态与策略组并行拉，不串行等两轮往返。
             async let fetchedStatus = client.call(SurgeStatus.self, tool: "get_status")
@@ -714,7 +721,7 @@ struct SurgeMCPClient {
     }
     /// 配置文本打码：password= / psk= / token= 等整行值遮掉，
     /// 以及 URL 里的 user:pass@。只遮值，保留结构方便看。
-    nonisolated private static func redactText(_ text: String) -> String {
+    nonisolated static func redactText(_ text: String) -> String {
         var out = text
         let patterns = [
             // key=value / "key": "带空格的值" 都遮：引号值整段遮，
