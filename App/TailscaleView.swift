@@ -7,7 +7,7 @@ import SwiftUI
 //    （self/peers，见 MetricsParser.parseTailscale），有延迟/直连/DERP/流量，最全。
 // 2. 默认源：直连 nanopi-r2s Agent 的 /tailscale 只读端点
 //    （局域网 192.168.5.10 / tailnet 100.94.109.120，Agent 侧
-//    仅私网来源免 token），没添加设备也直接有数据。
+//    带内置 Token），没添加设备也直接有数据。
 
 /// 默认源：nanopi-r2s Agent /tailscale，局域网优先、tailnet 兜底。
 /// 不用用户填地址/token/API，打开页面就拉。
@@ -17,12 +17,21 @@ enum DefaultTailscaleAgentClient {
         HomeNetwork.tailscaleURLs[1],
     ]
 
-    nonisolated static func fetchStatus() async -> TailscaleStatus? {
+    nonisolated static func fetchStatus(
+        token: String = HomeNetwork.r2sAgentToken
+    ) async -> TailscaleStatus? {
         for endpoint in endpoints {
             guard let url = URL(string: endpoint) else { continue }
             var request = URLRequest(url: url)
             request.timeoutInterval = 4
             request.setValue("application/json", forHTTPHeaderField: "Accept")
+            // 与 R2S 页同口径带 Token：只靠私网免密时来源
+            // 网段不在白名单就 401，页面永远没数据。
+            if !token.isEmpty {
+                request.setValue("Bearer \(token)",
+                                 forHTTPHeaderField: "Authorization")
+                request.setValue(token, forHTTPHeaderField: "X-API-Key")
+            }
             guard let (data, response) = try? await BoundedHTTP.shared.fetch(
                     request, limit: 2 * 1024 * 1024),
                   (response as? HTTPURLResponse)?.statusCode == 200,
@@ -219,7 +228,12 @@ struct TailscaleView: View {
         if !force && defaultStatus != nil { return }
         loadingDefault = true
         defer { loadingDefault = false }
-        if let status = await DefaultTailscaleAgentClient.fetchStatus() {
+        // 用 R2S 设备当前 Token（编辑页改过就跟随），没有才内置。
+        let token = store.servers.first {
+            HomeNetwork.isR2S(host: $0.host, url: $0.url, name: $0.name)
+        }?.token ?? HomeNetwork.r2sAgentToken
+        if let status = await DefaultTailscaleAgentClient
+            .fetchStatus(token: token) {
             defaultStatus = status
         }
     }

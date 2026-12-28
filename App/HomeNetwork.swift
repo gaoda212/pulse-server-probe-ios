@@ -11,6 +11,15 @@ enum HomeNetwork {
     static let r2sTailnetHost = "100.94.109.120"
 
     static let r2sMetricsURL = "http://192.168.5.10:9100/metrics"
+
+    /// R2S Agent 内置 Token（用户要求带 token 连，不再靠
+    /// 局域网免密）：App 请求自动带 Authorization/X-API-Key，
+    /// 编辑页可改、改后存钥匙串。
+    /// 风险说清：仓库公开，写死等于公开——它只挡同网段随手
+    /// 扫端口的设备，挡不住看过仓库的人；Agent 本身只在
+    /// 局域网/tailnet 可达、只读指标。真要保密须仓库转私有
+    /// 或改填一次存钥匙串（编辑页改掉内置值即可）。
+    static let r2sAgentToken = "nexus-a3fab77fa418777e0e64636205ee9efe3837"
     static let tailscaleURLs = [
         "http://192.168.5.10:9100/tailscale",
         "http://100.94.109.120:9100/tailscale",

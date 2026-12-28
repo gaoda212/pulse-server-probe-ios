@@ -51,8 +51,9 @@ import Foundation
         }
         var seenServerIDs = Set<UUID>()
         servers = servers.filter { seenServerIDs.insert($0.id).inserted }
-        // 连接信息写死：R2S 永远在，不用添加不用填。Agent
-        // 局域网/tailnet 来源免 token，不用填地址不用填 Key。
+        // 连接信息写死：R2S 永远在，不用添加不用填。带内置
+        // Token 连 Agent（局域网免密在真机上被来源网段判定
+        // 挡过 401），编辑页可改、存钥匙串。
         let hasR2S = servers.contains {
             HomeNetwork.isR2S(host: $0.host, url: $0.url, name: $0.name)
         }
@@ -61,8 +62,26 @@ import Foundation
             r2s.host = HomeNetwork.r2sLANHost
             r2s.kind = .customJSON
             r2s.url = HomeNetwork.r2sMetricsURL
+            r2s.token = HomeNetwork.r2sAgentToken
             servers.insert(r2s, at: 0)
+        } else if !UserDefaults.standard.bool(forKey: "r2sTokenSeeded") {
+            // 老种子设备 token 为空：只补一次内置值。之后用户
+            // 在编辑页改掉/清掉都以用户为准，不再回填。
+            for i in servers.indices
+            where servers[i].token.isEmpty
+                && HomeNetwork.isR2S(host: servers[i].host,
+                                     url: servers[i].url,
+                                     name: servers[i].name) {
+                servers[i].token = HomeNetwork.r2sAgentToken
+            }
         }
+        // init 内赋值不触发 didSet 落盘：内置 token 显式存
+        // 钥匙串，否则下次启动读回为空、又被标记挡住不补。
+        for server in servers
+        where server.token == HomeNetwork.r2sAgentToken {
+            KeychainHelper.save(server.token, key: server.tokenKeychainKey)
+        }
+        UserDefaults.standard.set(true, forKey: "r2sTokenSeeded")
         // 历史整份解码（至多 20000 点）放后台：旧版在 init 主线程
         // 同步解码，启动首帧/看门狗都被堵，是闪退与启动卡的嫌疑。
         // 加载完成前 persistHistory 不落盘，避免新点覆盖旧历史。

@@ -229,50 +229,64 @@ enum ProbeClient {
                                message: code >= 400 ? FriendlyError.httpStatus(code) : "",
                                updatedAt: Date())
             default:
-                var r = URLRequest(url: try url(s))
-                r.timeoutInterval = 12
-                if !s.token.isEmpty {
-                    r.setValue("Bearer \(s.token)", forHTTPHeaderField: "Authorization")
-                    r.setValue(s.token, forHTTPHeaderField: "X-API-Key")
+                // R2S 双地址互为兜底：局域网不通（外网）或
+                // 401/403（来源网段不在 Agent 白名单、免密被
+                // 挡）都自动改走另一地址重试，带同一 Token，
+                // 不用用户改配置。旧版只在网络抛错时兜底，
+                // 401 直接判离线，是真机连不上的原因之一。
+                let primary = try url(s)
+                let hosts = [primary.host].compactMap { $0 }
+                var candidates = [primary]
+                if hosts.first == HomeNetwork.r2sLANHost
+                    || hosts.first == HomeNetwork.r2sTailnetHost {
+                    var comps = URLComponents(url: primary,
+                                              resolvingAgainstBaseURL: false)
+                    comps?.host = hosts.first == HomeNetwork.r2sLANHost
+                        ? HomeNetwork.r2sTailnetHost
+                        : HomeNetwork.r2sLANHost
+                    if let alt = comps?.url { candidates.append(alt) }
                 }
-                let (data, resp): (Data, URLResponse)
-                do {
-                    (data, resp) = try await BoundedHTTP.shared.fetch(
-                        r, limit: metricsLimit)
-                } catch {
-                    // 预填 R2S 在外网时局域网地址不通，自动改走
-                    // tailnet 地址重试，不用用户改配置。
-                    guard r.url?.host == HomeNetwork.r2sLANHost,
-                          var comps = r.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
-                    else { throw error }
-                    comps.host = HomeNetwork.r2sTailnetHost
-                    guard let alt = comps.url else { throw error }
-                    var r2 = URLRequest(url: alt)
-                    r2.timeoutInterval = 12
-                    // 兜底请求带上原凭据头（tailnet 私网允许）：
-                    // 旧版新建请求把 Token 丢了，Agent 若要求
-                    // token 时外网永远 401。
-                    if CredentialSafety.allowsCredential(alt) {
-                        for field in ["Authorization", "X-API-Key"] {
-                            if let value = r.value(forHTTPHeaderField: field) {
-                                r2.setValue(value, forHTTPHeaderField: field)
-                            }
-                        }
+                var lastError: Error?
+                var lastCode = 0
+                for (index, candidate) in candidates.enumerated() {
+                    var r = URLRequest(url: candidate)
+                    r.timeoutInterval = index == 0 ? 12 : 8
+                    if !s.token.isEmpty,
+                       CredentialSafety.allowsCredential(candidate) {
+                        r.setValue("Bearer \(s.token)",
+                                   forHTTPHeaderField: "Authorization")
+                        r.setValue(s.token,
+                                   forHTTPHeaderField: "X-API-Key")
                     }
-                    (data, resp) = try await BoundedHTTP.shared.fetch(
-                        r2, limit: metricsLimit)
+                    do {
+                        let (data, resp) = try await BoundedHTTP.shared
+                            .fetch(r, limit: metricsLimit)
+                        let code = (resp as? HTTPURLResponse)?
+                            .statusCode ?? 0
+                        if (200..<300).contains(code) {
+                            var m = parse(data: data, kind: s.kind,
+                                          host: s.host)
+                            m.latencyMs = Date()
+                                .timeIntervalSince(start) * 1000
+                            m.updatedAt = Date()
+                            return m
+                        }
+                        lastCode = code
+                        // 只有鉴权失败值得换地址重试；其它状态码
+                        // 换地址结果一样，直接报。
+                        if code != 401 && code != 403 { break }
+                    } catch {
+                        lastError = error
+                    }
                 }
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard (200..<300).contains(code) else {
-                    return Metrics(online: false,
-                                   latencyMs: Date().timeIntervalSince(start) * 1000,
-                                   message: FriendlyError.httpStatus(code),
-                                   updatedAt: Date())
+                if lastCode != 0 {
+                    return Metrics(
+                        online: false,
+                        latencyMs: Date().timeIntervalSince(start) * 1000,
+                        message: FriendlyError.httpStatus(lastCode),
+                        updatedAt: Date())
                 }
-                var m = parse(data: data, kind: s.kind, host: s.host)
-                m.latencyMs = Date().timeIntervalSince(start) * 1000
-                m.updatedAt = Date()
-                return m
+                throw lastError ?? URLError(.cannotConnectToHost)
             }
         } catch {
             return Metrics(online: false, message: FriendlyError.message(for: error), updatedAt: Date())

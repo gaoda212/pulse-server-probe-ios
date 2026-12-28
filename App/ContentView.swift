@@ -97,7 +97,7 @@ struct R2SPageView: View {
                     systemImage: "server.rack",
                     title: "还没有 nanopi-r2s",
                     message: "点下面直接加好（地址已预填，不用填），"
-                        + "Agent 在局域网/tailnet 内免 Key。",
+                        + "Agent Token 已内置预填，不用填。",
                     actionTitle: "添加 nanopi-r2s") {
                         addR2S()
                     }
@@ -115,6 +115,7 @@ struct R2SPageView: View {
         r2s.host = HomeNetwork.r2sLANHost
         r2s.kind = .customJSON
         r2s.url = HomeNetwork.r2sMetricsURL
+        r2s.token = HomeNetwork.r2sAgentToken
         store.servers.insert(r2s, at: 0)
         Task { await store.refresh() }
     }
@@ -442,7 +443,7 @@ struct EditView: View {
                     } else if !server.token.isEmpty,
                               let built = try? ProbeURL.build(server),
                               CredentialSafety.isPlaintextLAN(built) {
-                        Text("局域网 http 会明文发送 Token，同网段设备可嗅探。自建 Agent 私网免 Token，建议清空 Token；要带 Token 请走 tailnet 或 https。")
+                        Text("局域网 http 会明文发送 Token，同网段设备可嗅探。R2S 内置 Token 已预填可改；改了须与服务端 Agent 的 Token 一致。")
                             .foregroundStyle(NexusPalette.statusOrange)
                     } else {
                         Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
