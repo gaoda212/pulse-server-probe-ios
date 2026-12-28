@@ -188,7 +188,7 @@ struct SurgeControlView: View {
     private func errorBanner(_ message: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(NexusPalette.statusOrange)
                 .font(.system(size: 17, weight: .semibold))
             VStack(alignment: .leading, spacing: 4) {
                 Text("连不上 Surge").font(.subheadline.bold())
@@ -205,10 +205,10 @@ struct SurgeControlView: View {
         }
         .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12),
+        .background(NexusPalette.statusOrange.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
         .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
-            .stroke(Color.orange.opacity(0.35), lineWidth: 1))
+            .stroke(NexusPalette.statusOrange.opacity(0.35), lineWidth: 1))
     }
 
     // MARK: 未配置引导
@@ -467,8 +467,8 @@ struct SurgeControlView: View {
                        let latency = result.latencyMs {
                         Text("\(Int(latency.rounded())) ms")
                             .font(.caption.bold())
-                            .foregroundStyle(latency < 50 ? Color.green
-                                             : latency < 150 ? Color.orange : Color.red)
+                            .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
+                                             : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)
                             .monospacedDigit()
                     }
                     BadgePill(title: display(group.selected))
@@ -559,7 +559,7 @@ struct SurgeControlView: View {
                 if let result {
                     Text(resultText(result))
                         .font(.caption.bold())
-                        .foregroundStyle(result.isReachable ? Color.green : Color.red)
+                        .foregroundStyle(result.isReachable ? NexusPalette.statusGreen : NexusPalette.statusRed)
                         .monospacedDigit()
                 }
                 if isSelected {
@@ -606,13 +606,13 @@ struct SurgeControlView: View {
                         HStack(spacing: 5) {
                             Circle()
                                 .fill(features[name] == true
-                                      ? Color.green : Color.secondary)
+                                      ? NexusPalette.statusGreen : Color.secondary)
                                 .frame(width: 7, height: 7)
                             Text(name).font(.caption).lineLimit(1)
                             Text(features[name] == true ? "开" : "关")
                                 .font(.caption.bold())
                                 .foregroundStyle(features[name] == true
-                                    ? Color.green : Color.secondary)
+                                    ? NexusPalette.statusGreen : Color.secondary)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(NexusPalette.inset, in: Capsule())
@@ -645,7 +645,7 @@ struct SurgeControlView: View {
                     }
                     Spacer()
                     HStack(spacing: 4) {
-                        Circle().fill(Color.green).frame(width: 7, height: 7)
+                        Circle().fill(NexusPalette.statusGreen).frame(width: 7, height: 7)
                         Text("实时").font(.caption.bold())
                             .foregroundStyle(.secondary)
                     }
@@ -733,14 +733,14 @@ struct SurgeControlView: View {
                   ? "hand.raised.fill"
                   : (failed ? "xmark.circle.fill" : "checkmark.circle.fill"))
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(rejected ? Color.orange
-                                 : (failed ? Color.red : Color.green))
+                .foregroundStyle(rejected ? NexusPalette.statusOrange
+                                 : (failed ? NexusPalette.statusRed : NexusPalette.statusGreen))
                 .frame(width: 24)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(request.remoteHost.isEmpty ? "（未知域名）" : request.remoteHost)
                     .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                    .foregroundStyle(failed ? Color.red : Color.primary)
+                    .foregroundStyle(failed ? NexusPalette.statusRed : Color.primary)
                     .lineLimit(1)
                 Text(requestDetail(request, rejected: rejected, failed: failed))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -843,13 +843,13 @@ struct SurgeMCPConfigEditView: View {
                 if let issue = endpointIssue ?? keyIssue {
                     Section {
                         Label(issue, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange).font(.footnote)
+                            .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
                     }
                 } else if trimmedEndpoint.lowercased().hasPrefix("http://") {
                     Section {
                         Label("这是明文 http 地址，Key 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。",
                               systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange).font(.footnote)
+                            .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
                     }
                 }
                 if hasSavedKey {

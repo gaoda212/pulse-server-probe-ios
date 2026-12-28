@@ -81,15 +81,15 @@ enum AlertEngine {
         guard s.alertsEnabled else { return [] }
         if !m.online { return [AlertIssue(key: "offline", message: "离线")] }
         var out: [AlertIssue] = []
-        if let v = m.cpu, v > s.cpuAlert { out.append(.init(key: "cpu", message: "CPU \(Int(v))%")) }
-        if let v = m.memory, v > s.memAlert { out.append(.init(key: "memory", message: "内存 \(Int(v))%")) }
-        if let v = m.disk, v > s.diskAlert { out.append(.init(key: "disk", message: "磁盘 \(Int(v))%")) }
-        if s.swapAlert > 0, let v = m.swap, v > s.swapAlert { out.append(.init(key: "swap", message: "Swap \(Int(v))%")) }
+        if let v = m.cpu, v > s.cpuAlert { out.append(.init(key: "cpu", message: "CPU \(pct(v))")) }
+        if let v = m.memory, v > s.memAlert { out.append(.init(key: "memory", message: "内存 \(pct(v))")) }
+        if let v = m.disk, v > s.diskAlert { out.append(.init(key: "disk", message: "磁盘 \(pct(v))")) }
+        if s.swapAlert > 0, let v = m.swap, v > s.swapAlert { out.append(.init(key: "swap", message: "Swap \(pct(v))")) }
         if s.loadAlert > 0, let v = m.load1, v > s.loadAlert {
             out.append(.init(key: "load", message: "负载 \(String(format: "%.2f", v))"))
         }
         if s.latencyAlertMs > 0, let v = m.latencyMs, v > Double(s.latencyAlertMs) {
-            out.append(.init(key: "latency", message: "延迟 \(Int(v)) ms"))
+            out.append(.init(key: "latency", message: "延迟 \(Int(min(max(v, 0), 600_000))) ms"))
         }
         return out
     }
@@ -111,6 +111,9 @@ struct AlertDebouncer: Codable, Equatable {
 
     mutating func process(issues: [AlertIssue], confirmCount: Int) -> Events {
         let need = max(confirmCount, 1)
+        // 持久化计数被污染（Int.max 等）时先钳住，+1 不溢出崩溃。
+        pending = pending.mapValues { min(max($0, 0), need) }
+        recovering = recovering.mapValues { min(max($0, 0), need) }
         var events = Events()
         let currentKeys = Set(issues.map(\.key))
         let isOffline = currentKeys.contains("offline")
@@ -215,7 +218,7 @@ enum MetricsParser {
             guard let v = num(d, keys), v.isFinite else { return nil }
             return v
         }
-        func nonNegative(_ keys: [String]) -> Double? { n(keys).map { max($0, 0) } }
+        func nonNegative(_ keys: [String]) -> Double? { n(keys).map { min(max($0, 0), 9.0e15) } }
         func percent(_ value: Double?) -> Double? {
             guard let value, value.isFinite else { return nil }
             // 自己的 Agent 返回的就是 0–100 百分比：0.8 是 0.8%，不能当比例放大成 80%。
@@ -246,13 +249,13 @@ enum MetricsParser {
         // 负载可能是 load1/load5/load15，也可能是 load: [1, 5, 15] 数组
         var load1 = n(["load1", "load_1"]), load5 = n(["load5", "load_5"]), load15 = n(["load15", "load_15"])
         if load1 == nil, let arr = d["load"] as? [Any] {
-            let values = arr.compactMap { ($0 as? NSNumber)?.doubleValue }
+            let values = arr.compactMap { ($0 as? NSNumber)?.doubleValue }.filter(\.isFinite)
             if values.count > 0 { load1 = values[0] }
             if values.count > 1 { load5 = values[1] }
             if values.count > 2 { load15 = values[2] }
         }
         if load1 == nil { load1 = n(["load"]) }
-        load1 = load1.map { max($0, 0) }; load5 = load5.map { max($0, 0) }; load15 = load15.map { max($0, 0) }
+        load1 = load1.map { min(max($0, 0), 1_000_000) }; load5 = load5.map { min(max($0, 0), 1_000_000) }; load15 = load15.map { min(max($0, 0), 1_000_000) }
 
         let online: Bool
         if let b = d["online"] as? Bool { online = b }
@@ -389,8 +392,8 @@ enum MetricsParser {
         peer.active = bool(d, ["active"])
         peer.relay = str(d, ["relay", "derp", "relay_region"])
         peer.curAddr = str(d, ["cur_addr", "curAddr", "current_addr", "endpoint"])
-        peer.rxBytes = num(d, ["rx_bytes", "rxBytes", "rx"]).map { max($0, 0) }
-        peer.txBytes = num(d, ["tx_bytes", "txBytes", "tx"]).map { max($0, 0) }
+        peer.rxBytes = num(d, ["rx_bytes", "rxBytes", "rx"]).flatMap { $0.isFinite ? min(max($0, 0), 9.0e15) : nil }
+        peer.txBytes = num(d, ["tx_bytes", "txBytes", "tx"]).flatMap { $0.isFinite ? min(max($0, 0), 9.0e15) : nil }
         peer.lastSeen = parseTailscaleDate(d["last_seen"] ?? d["lastSeen"])
         peer.latencyMs = num(d, ["latency_ms", "latencyMs", "latency"])
             .flatMap { $0.isFinite ? min(max($0, 0), 600_000) : nil }
@@ -586,7 +589,8 @@ enum ChartAggregation: String, CaseIterable, Identifiable {
 
 enum HistoryStats {
     static func percentile(_ values: [Double], _ p: Double) -> Double? {
-        let v = values.sorted()
+        guard p.isFinite else { return nil }
+        let v = values.filter(\.isFinite).sorted()
         guard !v.isEmpty else { return nil }
         let idx = min(v.count - 1, max(0, Int((p * Double(v.count)).rounded(.up)) - 1))
         return v[idx]
@@ -594,6 +598,7 @@ enum HistoryStats {
     /// 把点聚合到最多 maxBuckets 个桶；average/p95 按桶，ewma 逐点平滑后抽稀。
     static func aggregate(_ points: [HistoryPoint], mode: ChartAggregation,
                           maxBuckets: Int = 120) -> [HistoryPoint] {
+        let maxBuckets = max(maxBuckets, 2)
         let pts = points.sorted { $0.date < $1.date }
         if mode == .ewma {
             var out: [HistoryPoint] = []
@@ -633,6 +638,7 @@ enum HistoryStats {
         return (0..<maxBuckets).map { pts[Int((Double($0) * step).rounded())] }
     }
     static func summary(_ values: [Double]) -> (min: Double, avg: Double, p95: Double, max: Double)? {
+        let values = values.filter(\.isFinite).map { min(max($0, -9.0e15), 9.0e15) }
         guard !values.isEmpty else { return nil }
         return (values.min()!, values.reduce(0, +) / Double(values.count),
                 percentile(values, 0.95) ?? 0, values.max()!)

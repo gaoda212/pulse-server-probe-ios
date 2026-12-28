@@ -31,6 +31,7 @@ struct ContentView: View {
                 .environmentObject(store)
                 .tag(PulseTab.r2s)
             NavigationStack { TailscaleView() }
+                .environmentObject(store)
                 .tag(PulseTab.tailscale)
             NavigationStack { MCPCommandsView() }
                 .environmentObject(surgeStore)
@@ -161,6 +162,8 @@ struct DetailView: View {
                     }
                     .chartYScale(domain: 0...100)
                     .frame(height: 180)
+                    Text("强调色 CPU · 灰调内存 · 灰色磁盘")
+                        .font(.caption2).foregroundStyle(.secondary)
                     if let cpuSummaryText {
                         Text(cpuSummaryText)
                             .font(.caption2).foregroundStyle(.secondary)
@@ -257,14 +260,14 @@ struct DetailView: View {
             }
             if let metrics, !metrics.online, !metrics.message.isEmpty {
                 Label(metrics.message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.red).lineLimit(2)
+                    .font(.caption).foregroundStyle(NexusPalette.statusRed).lineLimit(2)
             }
             if let metrics {
                 let issues = AlertEngine.issues(server: live, metrics: metrics)
                 if !issues.isEmpty {
                     Label(issues.map(\.message).joined(separator: " · "),
                           systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.bold()).foregroundStyle(.orange)
+                        .font(.caption.bold()).foregroundStyle(NexusPalette.statusOrange)
                         .lineLimit(2)
                 }
             }
@@ -409,7 +412,7 @@ struct EditView: View {
                     Section {
                         ForEach(issues, id: \.self) { issue in
                             Label(issue, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange).font(.footnote)
+                                .foregroundStyle(NexusPalette.statusOrange).font(.footnote)
                         }
                     }
                 }
@@ -444,7 +447,7 @@ struct EditView: View {
                     if !server.token.isEmpty,
                        (try? ProbeURL.build(server))?.scheme == "http" {
                         Text("当前是明文 http，Token 会明文发送；只建议在局域网/tailnet 内用，公网请用 https。")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(NexusPalette.statusOrange)
                     } else {
                         Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
                     }
@@ -465,7 +468,7 @@ struct EditView: View {
                     .disabled(testing || !issues.isEmpty)
                     if !testResult.isEmpty {
                         Text(testResult).font(.footnote)
-                            .foregroundStyle(testResult.hasPrefix("连接成功") ? .green : .red)
+                            .foregroundStyle(testResult.hasPrefix("连接成功") ? NexusPalette.statusGreen : NexusPalette.statusRed)
                     }
                 }
                 Section("告警") {
@@ -551,35 +554,39 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 10)
                 Divider()
-                HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("强调色").font(.body)
-                    Spacer()
-                    ForEach(PulseTheme.allCases) { theme in
-                        Button {
-                            themeRaw = theme.rawValue
-                        } label: {
-                            Circle()
-                                .fill(theme.swatch)
-                                .frame(width: 26, height: 26)
-                                .overlay {
-                                    if themeRaw == theme.rawValue {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11,
-                                                          weight: .bold))
-                                            .foregroundStyle(.white)
+                    // 7 色点 ×44 命中区一行放不下（卡内约 366pt），
+                    // 标签单独一行、色点 7 列网格均分，不溢出不重叠。
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7),
+                              spacing: 4) {
+                        ForEach(PulseTheme.allCases) { theme in
+                            Button {
+                                themeRaw = theme.rawValue
+                            } label: {
+                                Circle()
+                                    .fill(theme.swatch)
+                                    .frame(width: 26, height: 26)
+                                    .overlay {
+                                        if themeRaw == theme.rawValue {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11,
+                                                              weight: .bold))
+                                                .foregroundStyle(.white)
+                                        }
                                     }
-                                }
-                                .overlay(Circle().stroke(
-                                    themeRaw == theme.rawValue
-                                        ? Color.primary : Color.clear,
-                                    lineWidth: 2))
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
+                                    .overlay(Circle().stroke(
+                                        themeRaw == theme.rawValue
+                                            ? Color.primary : Color.clear,
+                                        lineWidth: 2))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("强调色 \(theme.rawValue)")
+                            .accessibilityAddTraits(themeRaw == theme.rawValue
+                                ? [.isButton, .isSelected] : [.isButton])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("强调色 \(theme.rawValue)")
-                        .accessibilityAddTraits(themeRaw == theme.rawValue
-                            ? [.isButton, .isSelected] : [.isButton])
                     }
                 }
             }

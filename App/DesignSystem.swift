@@ -31,6 +31,18 @@ enum NexusPalette {
         dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.08),
         light: UIColor(red: 0, green: 0, blue: 0, alpha: 0.06))
 
+    /// 状态色：浅色深一档压白卡（小字对比度 ≥4.5），深色亮一档。
+    /// 系统绿/橙在白卡上只有约 2.2:1，小字看不清，不能直接用。
+    static let statusGreen = dynamic(
+        dark: UIColor(red: 0.188, green: 0.820, blue: 0.345, alpha: 1),
+        light: UIColor(red: 0.043, green: 0.478, blue: 0.333, alpha: 1))
+    static let statusOrange = dynamic(
+        dark: UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1),
+        light: UIColor(red: 0.737, green: 0.322, blue: 0.031, alpha: 1))
+    static let statusRed = dynamic(
+        dark: UIColor(red: 1, green: 0.271, blue: 0.227, alpha: 1),
+        light: UIColor(red: 0.784, green: 0.118, blue: 0.118, alpha: 1))
+
     static func dynamic(dark: UIColor, light: UIColor) -> Color {
         Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
@@ -383,14 +395,14 @@ struct StatusPill: View, Equatable {
     let online: Bool
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(online ? Color.green : Color.red)
+            Circle().fill(online ? NexusPalette.statusGreen : NexusPalette.statusRed)
                 .frame(width: 7, height: 7)
             Text(online ? "在线" : "离线")
         }
         .font(.caption2.bold())
-        .foregroundStyle(online ? Color.green : Color.red)
+        .foregroundStyle(online ? NexusPalette.statusGreen : NexusPalette.statusRed)
         .padding(.horizontal, 9).padding(.vertical, 4)
-        .background((online ? Color.green : Color.red).opacity(0.14), in: Capsule())
+        .background((online ? NexusPalette.statusGreen : NexusPalette.statusRed).opacity(0.14), in: Capsule())
     }
 }
 
@@ -406,7 +418,7 @@ struct RingGauge: View {
             ZStack {
                 Circle().stroke(NexusPalette.inset, lineWidth: 8)
                 Circle()
-                    .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
+                    .trim(from: 0, to: value?.isFinite == true ? min(max((value ?? 0) / 100, 0), 1) : 0)
                     .stroke(gaugeColor,
                             style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -423,8 +435,8 @@ struct RingGauge: View {
     }
     private var gaugeColor: Color {
         let v = value ?? 0
-        if v > 90 { return .red }
-        if v > 70 { return .orange }
+        if v > 90 { return NexusPalette.statusRed }
+        if v > 70 { return NexusPalette.statusOrange }
         return theme.accent
     }
 }

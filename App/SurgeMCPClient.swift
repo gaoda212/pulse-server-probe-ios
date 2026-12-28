@@ -58,11 +58,11 @@ enum SurgeMCPError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "还没填 Surge MCP 的 Key，去设置里填一下就能连 Apple TV 上的 Surge。"
+            return "还没填 Surge MCP 的 Key，在 Surge 页填一下就能连 Apple TV 上的 Surge。"
         case .badEndpoint:
-            return "Surge MCP 地址格式不对，检查一下设置里的地址。"
+            return "Surge MCP 地址格式不对，检查一下 Surge 页连接设置里的地址。"
         case .unauthorized:
-            return "Key 不对或没权限（401），检查设置里填的 Surge MCP Key。"
+            return "Key 不对或没权限（401），检查 Surge 页连接设置里填的 Key。"
         case .httpStatus(let code):
             return "Surge MCP 服务返回 HTTP \(code)，稍后再试或检查 Apple TV 上的 Surge 是否在运行。"
         case .rpcError(let message):
@@ -249,7 +249,11 @@ struct SurgeMCPClient {
     /// 保存 / 清除 Key（空字符串 = 清除）。保存后自动刷新一次。
     func setKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        KeychainHelper.save(trimmed, key: SurgeMCPConfig.keychainKey)
+        // 保存失败不能假报已配置：重启后 Key 没了界面却说连着。
+        guard KeychainHelper.save(trimmed, key: SurgeMCPConfig.keychainKey) else {
+            lastError = "Key 没存进钥匙串，解锁手机后再试一次。"
+            return
+        }
         cachedKey = trimmed.isEmpty ? nil : trimmed
         isConfigured = !trimmed.isEmpty
         if isConfigured {
@@ -599,12 +603,14 @@ struct SurgeMCPClient {
     }
 
     nonisolated private static func trimmed(_ d: Double) -> String {
+        guard d.isFinite else { return "—" }
         if d == d.rounded(), abs(d) < 1e15 { return String(Int(d)) }
         return String(format: "%.2f", d)
     }
 
     nonisolated private static func durationText(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds))
+        guard seconds.isFinite else { return "—" }
+        let total = Int(min(max(0, seconds), 86400 * 36500))
         let days = total / 86400, hours = total % 86400 / 3600
         let minutes = total % 3600 / 60
         if days > 0 { return "\(days) 天 \(hours) 小时" }
@@ -614,6 +620,7 @@ struct SurgeMCPClient {
     }
 
     nonisolated private static func bytesText(_ bytes: Double) -> String {
+        guard bytes.isFinite else { return "—" }
         let units = ["B", "KB", "MB", "GB", "TB"]
         var value = abs(bytes), unit = 0
         while value >= 1024, unit < units.count - 1 {

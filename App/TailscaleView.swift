@@ -221,7 +221,7 @@ struct TailscaleView: View {
                 }
                 if let apiError, agent == nil {
                     Label(apiError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote).foregroundStyle(.orange)
+                        .font(.footnote).foregroundStyle(NexusPalette.statusOrange)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(PulseLayout.cardPadding)
                         .plainCard()
@@ -453,10 +453,11 @@ struct TailscalePeerRow: View {
     }
 
     private var connectionColor: Color {
+        // 离线优先于本机：本机离线不能被强调色掩盖成正常。
+        if !peer.online { return NexusPalette.statusRed }
         if peer.isSelf { return theme.accent }
-        if !peer.online { return .red }
-        if peer.isDirect { return .green }
-        if peer.isRelayed { return .orange }
+        if peer.isDirect { return NexusPalette.statusGreen }
+        if peer.isRelayed { return NexusPalette.statusOrange }
         return .secondary
     }
 
@@ -468,7 +469,7 @@ struct TailscalePeerRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(peer.displayName).font(.headline).lineLimit(1)
-                        if peer.exitNode { BadgePill(title: "出口节点", color: .orange) }
+                        if peer.exitNode { BadgePill(title: "出口节点", color: NexusPalette.statusOrange) }
                     }
                     Text(subtitle)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -481,8 +482,8 @@ struct TailscalePeerRow: View {
                     if let latency = peer.latencyMs, peer.online, !peer.isSelf {
                         Text("\(Int(latency.rounded())) ms")
                             .font(.caption.bold()).monospacedDigit()
-                            .foregroundStyle(latency < 50 ? Color.green
-                                             : latency < 150 ? Color.orange : Color.red)
+                            .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
+                                             : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)
                     }
                 }
             }
@@ -505,7 +506,7 @@ struct TailscalePeerRow: View {
                         Text("最后在线 \(Self.relativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))")
                             .lineLimit(1)
                     } else if peer.active && !peer.isSelf {
-                        Text("活跃连接").foregroundStyle(.green)
+                        Text("活跃连接").foregroundStyle(NexusPalette.statusGreen)
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()

@@ -375,4 +375,40 @@ final class PulseTests: XCTestCase {
         XCTAssertEqual(groups.count, 1)
         XCTAssertEqual(groups.first?.options.count, 1)
     }
+    func testAuditRound2Hardening() throws {
+        // 异常大数值封顶，不让界面 Int 转换崩溃
+        let m = MetricsParser.parse(
+            data: Data(#"{"online":true,"process_count":1e20,"cpu_cores":1e20,"connections":1e20,"load":[1e20,2,3]}"#.utf8),
+            kind: .customJSON, host: "")
+        XCTAssertLessThanOrEqual(m.processCount ?? 0, 9.0e15)
+        XCTAssertLessThanOrEqual(m.cpuCores ?? 0, 9.0e15)
+        XCTAssertLessThanOrEqual(m.load1 ?? 0, 1_000_000)
+        // 字典形测速结果延迟同样钳制
+        let results = try JSONDecoder().decode(
+            SurgePolicyTestResultList.self, from: Data(#"{"node":1e20}"#.utf8))
+        XCTAssertEqual(results.results.first?.latencyMs, 600_000)
+        // MCP 人话时长异常值不崩
+        XCTAssertTrue(SurgeMCPStore.renderResult(Data(#"{"uptime":1e20}"#.utf8)).contains("天"))
+        // 旧阈值/历史数值清洗
+        let server = try JSONDecoder().decode(
+            ServerNode.self,
+            from: Data(#"{"name":"x","cpuAlert":1e20,"port":99999,"latencyAlertMs":-5}"#.utf8))
+        XCTAssertEqual(server.cpuAlert, 100)
+        XCTAssertEqual(server.port, 65535)
+        XCTAssertEqual(server.latencyAlertMs, 0)
+        let point = try JSONDecoder().decode(
+            HistoryPoint.self,
+            from: Data(#"{"cpu":1e20,"memory":50,"netIn":1e20,"netOut":0,"latencyMs":1e20}"#.utf8))
+        XCTAssertEqual(point.cpu, 100)
+        XCTAssertEqual(point.latencyMs, 600_000)
+        // 聚合异常桶数不除零
+        XCTAssertEqual(HistoryStats.aggregate([point], mode: .average, maxBuckets: 0).count, 1)
+        XCTAssertNil(HistoryStats.percentile([1, 2], .nan))
+        // MCP 参数中文名全覆盖
+        for command in MCPCommandCatalog.all {
+            for param in command.params {
+                XCTAssertNotEqual(param.title, param.name, param.name)
+            }
+        }
+    }
 }

@@ -245,8 +245,36 @@ import WidgetKit
                 probe.latencyMs = old.latencyMs
                 probe.uptime = old.uptime
                 if var ts = probe.tailscale, let oldTs = old.tailscale {
-                    ts.peers = oldTs.peers
+                    // 只抹易变字段（延迟/流量/最后在线/活跃），在线与
+                    // 直连/中继变化必须发布；整表换旧值会把设备上下线吞掉。
+                    func normalized(_ peers: [TailscalePeer]) -> [TailscalePeer] {
+                        peers.map { peer in
+                            var p = peer
+                            p.latencyMs = nil; p.rxBytes = nil; p.txBytes = nil
+                            p.lastSeen = nil; p.active = false
+                            return p
+                        }
+                    }
+                    ts.peers = normalized(ts.peers)
+                    var oldNormalized = oldTs
+                    oldNormalized.peers = normalized(oldTs.peers)
+                    if var selfPeer = ts.selfPeer {
+                        selfPeer.latencyMs = nil; selfPeer.rxBytes = nil
+                        selfPeer.txBytes = nil; selfPeer.lastSeen = nil
+                        selfPeer.active = false
+                        ts.selfPeer = selfPeer
+                    }
+                    if var oldSelf = oldNormalized.selfPeer {
+                        oldSelf.latencyMs = nil; oldSelf.rxBytes = nil
+                        oldSelf.txBytes = nil; oldSelf.lastSeen = nil
+                        oldSelf.active = false
+                        oldNormalized.selfPeer = oldSelf
+                    }
                     probe.tailscale = ts
+                    var oldProbe = old
+                    oldProbe.tailscale = oldNormalized
+                    if probe == oldProbe { filteredMetrics[id] = old }
+                    continue
                 }
                 if probe == old { filteredMetrics[id] = old }
             }

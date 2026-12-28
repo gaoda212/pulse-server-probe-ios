@@ -96,14 +96,20 @@ struct ServerNode: Identifiable, Codable, Equatable {
         } else {
             token = KeychainHelper.load(key: tokenKeychainKey) ?? ""
         }
-        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
-        cpuAlert = try c.decodeIfPresent(Double.self, forKey: .cpuAlert) ?? 90
-        memAlert = try c.decodeIfPresent(Double.self, forKey: .memAlert) ?? 90
-        diskAlert = try c.decodeIfPresent(Double.self, forKey: .diskAlert) ?? 90
+        port = min(max(try c.decodeIfPresent(Int.self, forKey: .port) ?? 22, 1), 65535)
+        // 旧数据阈值清洗：NaN/超大值进 Stepper/Int 转换会崩或污染比较。
+        func pctThreshold(_ key: CodingKeys, _ fallback: Double) throws -> Double {
+            let v = try c.decodeIfPresent(Double.self, forKey: key) ?? fallback
+            return v.isFinite ? min(max(v, 0), 100) : fallback
+        }
+        cpuAlert = try pctThreshold(.cpuAlert, 90)
+        memAlert = try pctThreshold(.memAlert, 90)
+        diskAlert = try pctThreshold(.diskAlert, 90)
         alertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .alertsEnabled) ?? true
-        latencyAlertMs = try c.decodeIfPresent(Int.self, forKey: .latencyAlertMs) ?? 0
-        loadAlert = try c.decodeIfPresent(Double.self, forKey: .loadAlert) ?? 0
-        swapAlert = try c.decodeIfPresent(Double.self, forKey: .swapAlert) ?? 0
+        latencyAlertMs = min(max(try c.decodeIfPresent(Int.self, forKey: .latencyAlertMs) ?? 0, 0), 600_000)
+        let rawLoad = try c.decodeIfPresent(Double.self, forKey: .loadAlert) ?? 0
+        loadAlert = rawLoad.isFinite ? min(max(rawLoad, 0), 1_000_000) : 0
+        swapAlert = try pctThreshold(.swapAlert, 0)
         region = try c.decodeIfPresent(String.self, forKey: .region) ?? ""
     }
     func encode(to encoder: Encoder) throws {
@@ -164,16 +170,21 @@ struct HistoryPoint: Identifiable, Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
-        cpu = try c.decodeIfPresent(Double.self, forKey: .cpu) ?? 0
-        memory = try c.decodeIfPresent(Double.self, forKey: .memory) ?? 0
-        netIn = try c.decodeIfPresent(Double.self, forKey: .netIn) ?? 0
-        netOut = try c.decodeIfPresent(Double.self, forKey: .netOut) ?? 0
-        trafficIn = try c.decodeIfPresent(Double.self, forKey: .trafficIn) ?? 0
-        trafficOut = try c.decodeIfPresent(Double.self, forKey: .trafficOut) ?? 0
-        disk = try c.decodeIfPresent(Double.self, forKey: .disk) ?? 0
-        latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
-        load1 = try c.decodeIfPresent(Double.self, forKey: .load1) ?? 0
-        swap = try c.decodeIfPresent(Double.self, forKey: .swap) ?? 0
+        // 旧历史数值清洗：NaN/超大值进图表摘要 Int 转换会崩、整份编码也会失败。
+        func clean(_ key: CodingKeys, _ cap: Double) throws -> Double {
+            let v = try c.decodeIfPresent(Double.self, forKey: key) ?? 0
+            return v.isFinite ? min(max(v, 0), cap) : 0
+        }
+        cpu = try clean(.cpu, 100)
+        memory = try clean(.memory, 100)
+        netIn = try clean(.netIn, 9.0e15)
+        netOut = try clean(.netOut, 9.0e15)
+        trafficIn = try clean(.trafficIn, 9.0e15)
+        trafficOut = try clean(.trafficOut, 9.0e15)
+        disk = try clean(.disk, 100)
+        latencyMs = try clean(.latencyMs, 600_000)
+        load1 = try clean(.load1, 1_000_000)
+        swap = try clean(.swap, 100)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)

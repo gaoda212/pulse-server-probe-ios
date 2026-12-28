@@ -62,6 +62,30 @@ struct MCPParam: Identifiable, Hashable {
         case "explain": return "解释过程"
         case "port": return "端口"
         case "protocol": return "协议"
+        case "addKeywords": return "新增关键词"
+        case "removeKeywords": return "移除关键词"
+        case "disableKeywords": return "禁用关键词"
+        case "enableKeywords": return "启用关键词"
+        case "keywords": return "关键词"
+        case "client_mac": return "客户端 MAC"
+        case "device_name": return "设备名"
+        case "engine": return "引擎"
+        case "hideAppleRequests": return "隐藏 Apple 请求"
+        case "hideCrashReporterRequests": return "隐藏崩溃报告请求"
+        case "hideUDP": return "隐藏 UDP"
+        case "httpOnly": return "只看 HTTP"
+        case "http_host": return "HTTP 主机名"
+        case "include_size": return "包含大小"
+        case "is_local": return "本地请求"
+        case "listen_port": return "监听端口"
+        case "process_path": return "进程路径"
+        case "size_mib": return "大小（MiB）"
+        case "sni": return "SNI 域名"
+        case "source_address": return "来源地址"
+        case "source_port": return "来源端口"
+        case "timeout": return "超时"
+        case "user_agent": return "User-Agent"
+        case "value": return "值"
         default: return name
         }
     }
@@ -337,7 +361,7 @@ struct MCPCommandsView: View {
                 .font(.caption).foregroundStyle(.secondary)
             if !store.isConfigured {
                 Text("还没填 Key：去 Surge 页填一次。")
-                    .font(.caption.bold()).foregroundStyle(.orange)
+                    .font(.caption.bold()).foregroundStyle(NexusPalette.statusOrange)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,7 +373,7 @@ struct MCPCommandsView: View {
         HStack(spacing: 12) {
             IconBadge(systemImage: cmd.destructive ? "exclamationmark.triangle"
                       : cmd.readOnly ? "eye" : "pencil.line",
-                      color: cmd.destructive ? Color.red
+                      color: cmd.destructive ? NexusPalette.statusRed
                           : cmd.readOnly ? Color.secondary : nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(cmd.title).font(.body).foregroundStyle(.primary).lineLimit(1)
@@ -359,7 +383,7 @@ struct MCPCommandsView: View {
             }
             Spacer(minLength: 8)
             BadgePill(title: cmd.badge,
-                      color: cmd.destructive ? Color.red
+                      color: cmd.destructive ? NexusPalette.statusRed
                           : cmd.readOnly ? Color.secondary : nil)
             Image(systemName: "chevron.right")
                 .font(.caption.bold()).foregroundStyle(.tertiary)
@@ -387,7 +411,7 @@ struct MCPCommandDetailView: View {
     private var missingRequired: [String] {
         command.params.filter { param in
             guard param.required else { return false }
-            if param.kind == "boolean" { return !boolTouched.contains(param.name) }
+            if param.kind == "boolean" { return false } // 开关默认关且显示状态，关也是有效值
             return (textValues[param.name] ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }.map(\.title)
@@ -409,7 +433,7 @@ struct MCPCommandDetailView: View {
                          ? "只读命令，不会改动 Surge。"
                          : "写操作：执行前会先确认。")
                         .font(.caption.bold())
-                        .foregroundStyle(command.destructive ? Color.red
+                        .foregroundStyle(command.destructive ? NexusPalette.statusRed
                                          : command.readOnly ? Color.secondary
                                          : theme.accent)
                 }
@@ -429,6 +453,9 @@ struct MCPCommandDetailView: View {
                     } label: {
                         Text("可选参数（\(optionalParams.count) 个，不填用默认）")
                             .font(.body)
+                            .frame(maxWidth: .infinity, minHeight: PulseLayout.iconButtonSize,
+                                   alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .padding(.horizontal, PulseLayout.cardPadding)
                     .padding(.vertical, 6)
@@ -445,7 +472,7 @@ struct MCPCommandDetailView: View {
 
                 if let errorText {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("执行失败").font(.subheadline.bold()).foregroundStyle(.red)
+                        Text("执行失败").font(.subheadline.bold()).foregroundStyle(NexusPalette.statusRed)
                         Text(errorText).font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -484,10 +511,10 @@ struct MCPCommandDetailView: View {
             VStack(spacing: 6) {
                 if !missingRequired.isEmpty {
                     Text("还缺必填参数：\(missingRequired.joined(separator: "、"))")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(NexusPalette.statusOrange)
                 } else if !store.isConfigured {
                     Text("还没连接 MCP：去 Surge 页填 Key。")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(NexusPalette.statusOrange)
                 }
                 Button {
                     if command.readOnly { run() } else { confirming = true }
@@ -547,17 +574,22 @@ struct MCPCommandDetailView: View {
                         .foregroundStyle(.secondary)
                 }
                 if param.required {
-                    Text("必填").font(.caption2.bold()).foregroundStyle(.orange)
+                    Text("必填").font(.caption2.bold()).foregroundStyle(NexusPalette.statusOrange)
                 }
                 Spacer()
                 Text(param.kindTitle).font(.caption2).foregroundStyle(.secondary)
             }
             if param.kind == "boolean" {
-                Toggle(param.name, isOn: Binding(
-                    get: { boolValues[param.name] ?? false },
-                    set: { boolValues[param.name] = $0; boolTouched.insert(param.name) }))
-                    .labelsHidden()
-                    .frame(minHeight: PulseLayout.iconButtonSize)
+                HStack(spacing: 12) {
+                    Toggle(param.name, isOn: Binding(
+                        get: { boolValues[param.name] ?? false },
+                        set: { boolValues[param.name] = $0; boolTouched.insert(param.name) }))
+                        .labelsHidden()
+                    Text(boolValues[param.name] == true ? "开" : "关")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
             } else if param.kind == "array" || param.kind == "object"
                         || param.name == "content" || param.name == "code" {
                 // 数组参数即使带枚举选项（如 watch_events 的 events）
@@ -606,7 +638,7 @@ struct MCPCommandDetailView: View {
         var args: [String: Any] = [:]
         for param in command.params {
             if param.kind == "boolean" {
-                if boolTouched.contains(param.name) {
+                if boolTouched.contains(param.name) || param.required {
                     args[param.name] = boolValues[param.name] ?? false
                 }
                 continue

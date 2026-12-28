@@ -292,7 +292,7 @@ struct SurgePolicyTestResultList: Decodable {
         // 也可能是 { "节点名": 延迟毫秒 } 这样的字典。
         if let single = try? decoder.singleValueContainer(),
            let dict = try? single.decode([String: Double].self), !dict.isEmpty {
-            results = dict.map { SurgePolicyTestResult(name: $0.key, latencyMs: $0.value, success: true) }
+            results = dict.map { SurgePolicyTestResult(name: $0.key, latencyMs: $0.value.isFinite ? min(max($0.value, 0), 600_000) : nil, success: $0.value.isFinite) }
                 .sorted { $0.name < $1.name }
             return
         }

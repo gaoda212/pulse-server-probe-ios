@@ -27,6 +27,11 @@ struct PulseWidgetView: View {
     var entry: PulseEntry
 
     var body: some View {
+        contentBody
+            .padding(family == .accessoryCircular || family == .accessoryRectangular ? 2 : 12)
+    }
+
+    @ViewBuilder private var contentBody: some View {
         // 当前站点为空但选中了别的站点的服务器时也要显示选中的，不能只看 totalCount。
         // shown 只算一次往下传，不在 body/content 里反复重算。
         if let snap = entry.snapshot,
@@ -35,7 +40,7 @@ struct PulseWidgetView: View {
             content(snap, shown: shown)
         } else {
             VStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
+                Image(systemName: "waveform.path.ecg").foregroundStyle(.secondary)
                 Text("打开 Nexus 刷新").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -68,7 +73,7 @@ struct PulseWidgetView: View {
         let total = picked.isEmpty ? snap.totalCount : picked.count
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "waveform.path.ecg").foregroundStyle(.green)
+                Image(systemName: "waveform.path.ecg").foregroundStyle(.secondary)
                 Text(picked.isEmpty ? (snap.siteName.isEmpty ? "Nexus" : snap.siteName) : "Nexus 选中")
                     .font(.caption.bold()).lineLimit(1)
                 Spacer()
@@ -76,7 +81,7 @@ struct PulseWidgetView: View {
                      ? "数据可能过期" : snap.updatedAt.formatted(date: .omitted, time: .shortened))
                     .font(.caption2)
                     .foregroundStyle(Date().timeIntervalSince(snap.updatedAt) > 3600
-                                     ? Color.orange : Color.secondary)
+                                     ? Color.primary : Color.secondary)
                 Text("\(online)/\(total)").font(.caption.bold())
             }
             if family == .systemSmall {
@@ -104,10 +109,12 @@ struct PulseWidgetView: View {
 struct PulseWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "PulseWidget", provider: PulseProvider()) { entry in
+            // 内边距统一在视图内按 family 给（见下），两分支不再各写一套：
+            // iOS 17 的 containerBackground 不加 padding，只写它会贴边。
             if #available(iOS 17.0, *) {
                 PulseWidgetView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
             } else {
-                PulseWidgetView(entry: entry).padding()
+                PulseWidgetView(entry: entry)
             }
         }
         .configurationDisplayName("Nexus 服务器")
