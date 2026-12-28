@@ -65,9 +65,12 @@ struct SurgeStatus: Decodable, Equatable {
         deviceName = SurgeDecode.firstString(c, keys: [.deviceName, .deviceNameCamel, .deviceNameSnake])
         // features 封顶 200：异常响应几万键会让状态详情
         // 网格渲染爆炸；正常功能开关远小于此。
-        features = Dictionary(
+        // 字典元素是带标签元组 (key:value:)，直接喂 Dictionary
+        // 推断不出 Key/Value 类型（编译红）；map 成无标签元组并写明类型。
+        features = Dictionary<String, Bool>(
             SurgeDecode.flexibleBoolDict(c, forKey: .features)
-                .sorted { $0.key < $1.key }.prefix(200),
+                .sorted { $0.key < $1.key }.prefix(200)
+                .map { ($0.key, $0.value) },
             uniquingKeysWith: { first, _ in first })
     }
 }

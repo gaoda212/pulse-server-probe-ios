@@ -458,7 +458,7 @@ struct SurgeMCPClient {
             // 节点改名/换订阅后旧名字会一直留在字典里，封顶：
             // 超了只保留本轮结果，旧的整批丢掉。
             if merged.count > Self.maxTestResults {
-                merged = Dictionary(
+                merged = Dictionary<String, SurgePolicyTestResult>(
                     results.filter { !$0.name.isEmpty }.map { ($0.name, $0) },
                     uniquingKeysWith: { _, last in last })
             }

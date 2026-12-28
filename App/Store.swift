@@ -81,7 +81,8 @@ import Foundation
         history = HistoryPolicy.pruneGlobal(
             history.filter { liveIDs.contains($0.key) }
                 .mapValues { HistoryPolicy.prune($0) })
-        lastSavedServerTokens = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0.token) })
+        lastSavedServerTokens = Dictionary<UUID, String>(
+            uniqueKeysWithValues: servers.map { ($0.id, $0.token) })
         // 旧 JSON 明文 token 已在解码时迁移进 Keychain；逐个回读验证都对得上，
         // 才立刻重写 JSON 清掉明文。验证不过（如设备未解锁 Keychain 读不到）
         // 就保留旧 JSON，下次启动再迁，不冒险丢 token。
@@ -189,8 +190,9 @@ import Foundation
         var historyChanged = false
         // 当前配置按 id 建表：逐台 first(where:) 线性扫 + 全字段比对
         // 是 O(n²)，设备多时每轮刷新都白扫。
-        let currentByID = Dictionary(servers.map { ($0.id, $0) },
-                                     uniquingKeysWith: { first, _ in first })
+        let currentByID = Dictionary<UUID, ServerNode>(
+            servers.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
         for server in targets {
             guard let result = results[server.id] else { continue }
             // 刷新期间被编辑/删除的服务器丢弃本轮结果，避免旧配置的指标
