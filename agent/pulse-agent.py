@@ -884,6 +884,9 @@ if __name__ == "__main__":
             raise ValueError
     except ValueError:
         raise SystemExit("PULSE_PORT 不对，要在 1-65535")
+    if not os.environ.get("PULSE_ALLOW_CIDRS"):
+        print("警告：没设 PULSE_ALLOW_CIDRS，全部私网段免 token；"
+              "建议收窄到自家局域网/tailnet 网段。", flush=True)
     if not os.environ.get("PULSE_TOKEN"):
         print("警告：没设 PULSE_TOKEN，只放行局域网/tailnet 来源，"
               "公网拒绝。建议设 PULSE_TOKEN。", flush=True)

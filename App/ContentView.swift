@@ -436,6 +436,11 @@ struct EditView: View {
                        !CredentialSafety.allowsCredential(built) {
                         Text("公网明文 http 不会发送 Token（会被拦截）；请改用 https，或只在局域网/tailnet 内用 http。")
                             .foregroundStyle(NexusPalette.statusOrange)
+                    } else if !server.token.isEmpty,
+                              let built = try? ProbeURL.build(server),
+                              CredentialSafety.isPlaintextLAN(built) {
+                        Text("局域网 http 会明文发送 Token，同网段设备可嗅探。自建 Agent 私网免 Token，建议清空 Token；要带 Token 请走 tailnet 或 https。")
+                            .foregroundStyle(NexusPalette.statusOrange)
                     } else {
                         Text("只用自己的连接：自建 Agent 拉指标，HTTP / TCP 只探活。")
                     }

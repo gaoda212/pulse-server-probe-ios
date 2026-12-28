@@ -498,6 +498,21 @@ enum CredentialSafety {
         return isPrivateHost(host)
     }
 
+    /// 局域网明文 http：私网但非 tailnet（100.64/10 经 WireGuard
+    /// 加密）、非环回。Token 在同网段明文可被嗅探，编辑页要提示；
+    /// 自建 Agent 私网免 Token，默认不填就没有这个问题。
+    static func isPlaintextLAN(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http",
+              let host = url.host?.lowercased() else { return false }
+        if host == "localhost" || host == "::1" { return false }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4, parts[0] == 100, (64...127).contains(parts[1]) {
+            return false  // tailnet，WireGuard 加密
+        }
+        if parts.count == 4, parts[0] == 127 { return false }
+        return isPrivateHost(host)
+    }
+
     static func isPrivateHost(_ rawHost: String) -> Bool {
         let host = rawHost.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))

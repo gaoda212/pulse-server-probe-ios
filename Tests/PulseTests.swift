@@ -386,4 +386,16 @@ final class PulseTests: XCTestCase {
         XCTAssertNil(MetricsParser.parseTailscaleDate(NSNumber(value: 1e20)))
         XCTAssertNotNil(MetricsParser.parseTailscaleDate(NSNumber(value: 1_700_000_000)))
     }
+    func testRedactionAndPlaintextLAN() {
+        let uuid = "123e4567-e89b-12d3-a456-426614174000"
+        XCTAssertFalse(SurgeMCPStore.redactText("uuid=\(uuid)").contains(uuid))
+        XCTAssertFalse(SurgeMCPStore.redactText("node \(uuid) end").contains(uuid))
+        XCTAssertFalse(SurgeMCPStore.redactText("username=alice").contains("alice"))
+        XCTAssertTrue(CredentialSafety.isPlaintextLAN(
+            URL(string: "http://192.168.5.10:9100/metrics")!))
+        XCTAssertFalse(CredentialSafety.isPlaintextLAN(
+            URL(string: "http://100.94.109.120:9100/metrics")!))
+        XCTAssertFalse(CredentialSafety.isPlaintextLAN(
+            URL(string: "https://192.168.5.10:9100/metrics")!))
+    }
 }

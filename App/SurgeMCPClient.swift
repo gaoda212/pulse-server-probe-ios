@@ -723,7 +723,7 @@ struct SurgeMCPClient {
     nonisolated private static let sensitiveKeys = ["password", "passwd", "psk", "secret",
                                         "token", "apikey", "api_key",
                                         "private", "credential", "auth",
-                                        "session", "passphrase", "preshared",
+                                        "session", "passphrase", "preshared", "uuid", "username",
                                         "authorization", "cookie"]
     nonisolated private static func isSensitive(_ key: String) -> Bool {
         let lower = key.lowercased()
@@ -739,15 +739,20 @@ struct SurgeMCPClient {
             // 只遮第一段会留凭据本体）。
             "(?i)(authorization|cookie)(\\s*[:=]\\s*)[^\\n]+",
             "(?i)(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+",
-            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key|preshared[-_]?key|passphrase|x[-_]?key|auth|session|sig)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+            "(?i)(password|passwd|psk|secret|token|api[-_]?key|private[-_]?key|preshared[-_]?key|passphrase|x[-_]?key|auth|session|sig|uuid|username|user[-_]?name)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
             // 任意 scheme://userinfo@（vless://uuid@、trojan://pass@）
             "(://)[^/@\\s]+@",
+            // 裸 UUID（无键名时也遮：VMess/VLESS 的 uuid 本体）
+            "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b",
+            // 裸 JWT
+            "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let range = NSRange(out.startIndex..., in: out)
             let template = pattern.hasPrefix("(://)") ? "$1•••@"
-                : pattern.hasPrefix("(?i)(bearer") ? "•••" : "$1$2•••"
+                : pattern.hasPrefix("(?i)(bearer") || pattern.hasPrefix("\\b")
+                    ? "•••" : "$1$2•••"
             out = regex.stringByReplacingMatches(
                 in: out, range: range, withTemplate: template)
         }

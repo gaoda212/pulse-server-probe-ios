@@ -60,6 +60,20 @@ class TestAgent(unittest.TestCase):
         good = FakeHeaders({"X-API-Key": "s3cret"})
         self.assertTrue(agent.request_allowed(good, "s3cret", "203.0.113.9"))
 
+    def test_allow_cidrs_narrows_private(self):
+        import os
+        from unittest import mock
+        h = FakeHeaders()
+        env = {"PULSE_ALLOW_CIDRS": "192.168.5.0/24,100.64.0.0/10,127.0.0.0/8,::1/128"}
+        with mock.patch.dict(os.environ, env):
+            self.assertTrue(agent.request_allowed(h, "s3cret", "192.168.5.20"))
+            self.assertTrue(agent.request_allowed(h, "s3cret", "100.94.1.2"))
+            self.assertTrue(agent.request_allowed(h, "s3cret", "127.0.0.1"))
+            # 其它私网段无 token 拒绝（收窄前是放行的）
+            self.assertFalse(agent.request_allowed(h, "s3cret", "192.168.1.20"))
+            self.assertFalse(agent.request_allowed(h, "s3cret", "10.0.0.5"))
+            self.assertFalse(agent.request_allowed(h, "s3cret", "172.16.0.5"))
+
     def test_collect_metrics_shape(self):
         m = agent.collect_metrics()
         for key in ("online", "cpu", "memory", "disk", "swap", "load1", "load5", "load15",
