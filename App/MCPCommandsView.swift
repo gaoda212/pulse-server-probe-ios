@@ -166,6 +166,7 @@ enum MCPCommandCatalog {
 
 struct MCPCommandsView: View {
     @EnvironmentObject private var store: SurgeMCPStore
+    @Environment(\.nexusTheme) private var theme
     @State private var query = ""
     @State private var filter = "全部"
     @State private var expandedGroups: Set<String> = []
@@ -301,7 +302,7 @@ struct MCPCommandsView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "eye")
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(NexusPalette.accent)
+                                .foregroundStyle(theme.accent)
                             Text(cmd.title).font(.subheadline.bold())
                                 .foregroundStyle(.primary).lineLimit(1)
                             Spacer(minLength: 0)
@@ -349,7 +350,7 @@ struct MCPCommandsView: View {
             IconBadge(systemImage: cmd.destructive ? "exclamationmark.triangle"
                       : cmd.readOnly ? "eye" : "pencil.line",
                       color: cmd.destructive ? Color.red
-                          : cmd.readOnly ? Color.secondary : NexusPalette.accent)
+                          : cmd.readOnly ? Color.secondary : nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(cmd.title).font(.body).foregroundStyle(.primary).lineLimit(1)
                 Text(cmd.name)
@@ -359,7 +360,7 @@ struct MCPCommandsView: View {
             Spacer(minLength: 8)
             BadgePill(title: cmd.badge,
                       color: cmd.destructive ? Color.red
-                          : cmd.readOnly ? Color.secondary : NexusPalette.accent)
+                          : cmd.readOnly ? Color.secondary : nil)
             Image(systemName: "chevron.right")
                 .font(.caption.bold()).foregroundStyle(.tertiary)
         }
@@ -372,6 +373,7 @@ struct MCPCommandsView: View {
 
 struct MCPCommandDetailView: View {
     @EnvironmentObject private var store: SurgeMCPStore
+    @Environment(\.nexusTheme) private var theme
     let command: MCPCommand
     @State private var textValues: [String: String] = [:]
     @State private var boolValues: [String: Bool] = [:]
@@ -409,7 +411,7 @@ struct MCPCommandDetailView: View {
                         .font(.caption.bold())
                         .foregroundStyle(command.destructive ? Color.red
                                          : command.readOnly ? Color.secondary
-                                         : NexusPalette.accent)
+                                         : theme.accent)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(PulseLayout.cardPadding)

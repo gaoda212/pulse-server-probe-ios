@@ -2,18 +2,7 @@ import SwiftUI
 import Charts
 import UIKit
 
-/// 本地主题：强调色 + 深浅色，设置页「外观」可换。
-enum PulseTheme: String, CaseIterable, Identifiable {
-    case nexus = "靛蓝青", emerald = "翡翠绿", ocean = "海洋蓝", violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉", graphite = "石墨灰"
-    var id: String { rawValue }
-    var color: Color {
-        switch self {
-        case .nexus: return NexusPalette.accent
-        case .emerald: return .green; case .ocean: return .blue; case .violet: return .purple
-        case .sunset: return .orange; case .rose: return .pink; case .graphite: return .gray
-        }
-    }
-}
+/// 本地外观：深浅色，设置页「通用」可换。强调色 PulseTheme 在 DesignSystem。
 enum PulseAppearance: String, CaseIterable, Identifiable {
     case system = "跟随系统", light = "浅色", dark = "深色"
     var id: String { rawValue }
@@ -29,6 +18,7 @@ struct ContentView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .surge
+    private var theme: PulseTheme { PulseTheme(rawValue: themeRaw) ?? .nexus }
     @State private var keyboardVisible = false
 
     var body: some View {
@@ -71,7 +61,8 @@ struct ContentView: View {
             for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
-        .tint((PulseTheme(rawValue: themeRaw) ?? .nexus).color)
+        .environment(\.nexusTheme, theme)
+        .tint(theme.accent)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
         .task {
             await store.refresh()
@@ -134,6 +125,7 @@ struct R2SPageView: View {
 
 struct DetailView: View {
     @EnvironmentObject var store: ServerStore
+    @Environment(\.nexusTheme) private var theme
     @State private var range: HistoryRange = .h1
     @State private var aggregation: ChartAggregation = .raw
     @State private var editing = false
@@ -161,9 +153,9 @@ struct DetailView: View {
                 chartCard("CPU / 内存 / 磁盘 %", history: history) { points in
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date), y: .value("CPU", point.cpu))
-                            .foregroundStyle(NexusPalette.accent)
+                            .foregroundStyle(theme.accent)
                         LineMark(x: .value("时间", point.date), y: .value("内存", point.memory))
-                            .foregroundStyle(NexusPalette.chartSecondary)
+                            .foregroundStyle(theme.chartSecondary)
                         LineMark(x: .value("时间", point.date), y: .value("磁盘", point.disk))
                             .foregroundStyle(Color.secondary)
                     }
@@ -178,10 +170,10 @@ struct DetailView: View {
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(NexusPalette.accent)
+                            .foregroundStyle(theme.accent)
                         AreaMark(x: .value("时间", point.date),
                                  y: .value("延迟", point.latencyMs))
-                            .foregroundStyle(NexusPalette.accent.opacity(0.12))
+                            .foregroundStyle(theme.accent.opacity(0.12))
                     }
                     .frame(height: 120)
                     if let latencySummaryText {
@@ -193,13 +185,13 @@ struct DetailView: View {
                     Chart(points) { point in
                         LineMark(x: .value("时间", point.date),
                                  y: .value("负载", point.load1))
-                            .foregroundStyle(NexusPalette.accent)
+                            .foregroundStyle(theme.accent)
                         LineMark(x: .value("时间", point.date),
                                  y: .value("Swap", point.swap))
-                            .foregroundStyle(NexusPalette.chartSecondary)
+                            .foregroundStyle(theme.chartSecondary)
                     }
                     .frame(height: 120)
-                    Text("蓝负载 · 灰蓝 Swap").font(.caption2).foregroundStyle(.secondary)
+                    Text("强调色负载 · 灰调 Swap").font(.caption2).foregroundStyle(.secondary)
                 }
                 infoCard
             }
@@ -277,9 +269,9 @@ struct DetailView: View {
                 }
             }
             HStack(spacing: 8) {
-                RingGauge(title: "CPU", value: metrics?.cpu, size: 84).equatable()
-                RingGauge(title: "Memory", value: metrics?.memory, size: 84).equatable()
-                RingGauge(title: "Disk", value: metrics?.disk, size: 84).equatable()
+                RingGauge(title: "CPU", value: metrics?.cpu, size: 84)
+                RingGauge(title: "Memory", value: metrics?.memory, size: 84)
+                RingGauge(title: "Disk", value: metrics?.disk, size: 84)
             }
             Divider()
             HStack(spacing: 16) {
@@ -567,8 +559,16 @@ struct SettingsView: View {
                             themeRaw = theme.rawValue
                         } label: {
                             Circle()
-                                .fill(theme.color)
+                                .fill(theme.swatch)
                                 .frame(width: 26, height: 26)
+                                .overlay {
+                                    if themeRaw == theme.rawValue {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11,
+                                                          weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
                                 .overlay(Circle().stroke(
                                     themeRaw == theme.rawValue
                                         ? Color.primary : Color.clear,

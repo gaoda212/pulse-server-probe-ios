@@ -2,7 +2,6 @@ import Foundation
 import Security
 
 /// 通用钥匙串存取（字符串值），供服务器 Token、Surge MCP Key 等敏感信息使用。
-/// 与 SSH 的 `SSHKeychain`（service = com.example.pulse.ssh）分开，互不影响。
 /// 敏感信息只存这里，不明文落 UserDefaults / 文件。
 enum KeychainHelper {
     private static let service = "com.example.pulse"

@@ -5,18 +5,15 @@ import UIKit
 //
 // 方向（先定方向再写组件）：真实内容、克制配色、层级靠字号/字重/间距。
 // 1. 中性画布 + 白/近白卡片（深色为中性炭灰），弱边框、轻阴影分层；
-//    全 App 只用一个主色蓝（主操作/选中），绿=在线、红=危险/离线、
-//    橙=警告只作状态反馈，不用多色渐变抢层级。
+//    全 App 只用一个强调色（设置里可换，主操作/选中/图标/图表全跟随），
+//    绿=在线、红=危险/离线、橙=警告只作状态反馈，不跟强调色混，
+//    不用多色渐变抢层级。
 // 2. 卡片平涂：去掉点阵、辉光、环境光与渐变描边（真机像脏点且费电）；
 //    玻璃只留底部药丸（iOS 26 原生，低版本材质回退）。
-// 3. 按钮胶囊：主（蓝填充）、次（浅灰填充）、图标（44×44），命中区 ≥44pt。
+// 3. 按钮胶囊：主（强调色填充）、次（浅灰填充）、图标（44×44），命中区 ≥44pt。
 // 4. 间距 4 的倍数：页边距 16、卡间距 12、卡内边距 16、行内 8。
 
 enum NexusPalette {
-    /// 唯一主色：主操作、选中态、链接。克制，不再多色环境光。
-    static let accent = Color(red: 0.11, green: 0.38, blue: 0.92)
-    /// 图表第二序列：中性灰蓝，与主色拉开但不抢眼。
-    static let chartSecondary = Color(red: 0.42, green: 0.48, blue: 0.60)
     /// 页面底：浅色浅灰画布，深色中性近黑。
     static let pageBackground = dynamic(
         dark: UIColor(red: 0.055, green: 0.059, blue: 0.067, alpha: 1),
@@ -34,10 +31,97 @@ enum NexusPalette {
         dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.08),
         light: UIColor(red: 0, green: 0, blue: 0, alpha: 0.06))
 
-    private static func dynamic(dark: UIColor, light: UIColor) -> Color {
+    static func dynamic(dark: UIColor, light: UIColor) -> Color {
         Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
         })
+    }
+}
+
+// MARK: - 强调色（全局驱动）
+//
+// 设置里选的强调色经 Environment 注入根视图，五页所有主操作、
+// 选中态、药丸滑块、图标徽章、图表主序列全跟随，不再写死蓝。
+// 每套配三色：accent（文字/图标/线条，浅色深一档、深色亮一档，
+// 对卡面对比度浅色 ≥4.8、深色 ≥7.3）、fill（主按钮/芯片填充，
+// 白字对比度 ≥4.8，深浅模式同色）、chartSecondary（图表第二
+// 序列，带同色相的灰调，与主色协调但不抢眼）。浅底一律用
+// accent 透明度叠卡面，深浅模式自动适配。状态色（绿/红/橙）
+// 不进这里，永远只作反馈。
+
+enum PulseTheme: String, CaseIterable, Identifiable {
+    case nexus = "靛蓝青", emerald = "翡翠绿", ocean = "海洋蓝",
+         violet = "紫罗兰", sunset = "落日橙", rose = "樱花粉",
+         graphite = "石墨灰"
+    var id: String { rawValue }
+
+    /// 文字/图标/线条色：浅色用深档压白卡，深色用亮档压炭灰卡。
+    var accent: Color {
+        switch self {
+        case .nexus: return Self.dynamic(0x1B5BD8, 0x7FB0FF)
+        case .emerald: return Self.dynamic(0x0B7A55, 0x4ADE9E)
+        case .ocean: return Self.dynamic(0x00709E, 0x4CC3E6)
+        case .violet: return Self.dynamic(0x6D4AC8, 0xB79CFF)
+        case .sunset: return Self.dynamic(0xBC5208, 0xFFAB6B)
+        case .rose: return Self.dynamic(0xBE2A61, 0xFF8FB3)
+        case .graphite: return Self.dynamic(0x3F4756, 0xC3CAD6)
+        }
+    }
+
+    /// 填充色：主按钮/选中芯片，配白字。深浅模式同色，
+    /// 不随 accent 变亮，白字对比度不掉。
+    var fill: Color {
+        switch self {
+        case .nexus: return Self.rgb(0x1F63DC)
+        case .emerald: return Self.rgb(0x0B7A55)
+        case .ocean: return Self.rgb(0x00709E)
+        case .violet: return Self.rgb(0x6D4AC8)
+        case .sunset: return Self.rgb(0xBC5208)
+        case .rose: return Self.rgb(0xBE2A61)
+        case .graphite: return Self.rgb(0x454E5E)
+        }
+    }
+
+    /// 图表第二序列：同色相灰调，与 accent 一组不打架。
+    var chartSecondary: Color {
+        switch self {
+        case .nexus: return Self.dynamic(0x7A8CA8, 0x93A5C0)
+        case .emerald: return Self.dynamic(0x7FA08F, 0x9DB8A9)
+        case .ocean: return Self.dynamic(0x7FA3B0, 0x9DBBC6)
+        case .violet: return Self.dynamic(0x9A8FB8, 0xB3A8CC)
+        case .sunset: return Self.dynamic(0xB08D7A, 0xC4A892)
+        case .rose: return Self.dynamic(0xB08A99, 0xC4A3B1)
+        case .graphite: return Self.dynamic(0x8A93A3, 0xA6AEBD)
+        }
+    }
+
+    /// 设置页色点：用填充色，所见即按钮色。
+    var swatch: Color { fill }
+
+    private static func rgb(_ hex: Int) -> Color {
+        Color(red: Double((hex >> 16) & 0xFF) / 255,
+              green: Double((hex >> 8) & 0xFF) / 255,
+              blue: Double(hex & 0xFF) / 255)
+    }
+    private static func dynamic(_ light: Int, _ dark: Int) -> Color {
+        func ui(_ hex: Int) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255,
+                    green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        return NexusPalette.dynamic(dark: ui(dark), light: ui(light))
+    }
+}
+
+private struct NexusThemeKey: EnvironmentKey {
+    static let defaultValue = PulseTheme.nexus
+}
+
+extension EnvironmentValues {
+    /// 当前强调色，根视图注入；换色整树跟随。
+    var nexusTheme: PulseTheme {
+        get { self[NexusThemeKey.self] }
+        set { self[NexusThemeKey.self] = newValue }
     }
 }
 
@@ -89,12 +173,13 @@ private struct NexusCardModifier: ViewModifier {
 /// 主按钮：高 52、全宽、主色胶囊。每页至多一个（保存/连接/添加）。
 struct PulsePrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.nexusTheme) private var theme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: PulseLayout.primaryHeight)
             .foregroundStyle(Color.white)
-            .background(NexusPalette.accent.opacity(isEnabled ? 1 : 0.35), in: Capsule())
+            .background(theme.fill.opacity(isEnabled ? 1 : 0.35), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .contentShape(Capsule())
@@ -135,6 +220,7 @@ struct PulseIconButton: View {
 
 /// 筛选芯片：高 36、命中区补到 44，选中为主色胶囊，未选浅灰。
 struct PulseChip: View {
+    @Environment(\.nexusTheme) private var theme
     let title: String
     let selected: Bool
     var action: () -> Void
@@ -148,7 +234,7 @@ struct PulseChip: View {
                 .foregroundStyle(selected ? Color.white : Color.primary)
                 .background {
                     if selected {
-                        Capsule().fill(NexusPalette.accent)
+                        Capsule().fill(theme.fill)
                     } else {
                         Capsule().fill(NexusPalette.inset)
                     }
@@ -190,29 +276,35 @@ struct SectionHeader: View {
 /// 统一图标徽章：38×38 浅色底 + 17pt 图标，五页行首全用它，
 /// 不再各页自定尺寸/圆角/透明度。
 struct IconBadge: View {
+    @Environment(\.nexusTheme) private var theme
     let systemImage: String
-    var color: Color = NexusPalette.accent
+    /// nil = 跟随强调色；状态类图标才传固定色（红/灰）。
+    var color: Color?
+    private var resolved: Color { color ?? theme.accent }
     var body: some View {
         Image(systemName: systemImage)
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(color)
+            .foregroundStyle(resolved)
             .frame(width: 38, height: 38)
-            .background(color.opacity(0.10),
+            .background(resolved.opacity(0.10),
                         in: RoundedRectangle(cornerRadius: 11))
     }
 }
 
 /// 统一小徽标：状态/类型胶囊，五页同一字号内边距。
 struct BadgePill: View {
+    @Environment(\.nexusTheme) private var theme
     let title: String
-    var color: Color = NexusPalette.accent
+    /// nil = 跟随强调色；状态类徽标才传固定色（橙/红/灰）。
+    var color: Color?
+    private var resolved: Color { color ?? theme.accent }
     var body: some View {
         Text(title)
             .font(.caption2.bold())
-            .foregroundStyle(color)
+            .foregroundStyle(resolved)
             .lineLimit(1)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(color.opacity(0.12), in: Capsule())
+            .background(resolved.opacity(0.12), in: Capsule())
     }
 }
 
@@ -255,6 +347,7 @@ struct MetricTile: View, Equatable {
 
 /// 空状态卡：浅色图标 + 标题 + 说明 + 可选主按钮。
 struct EmptyStateCard: View {
+    @Environment(\.nexusTheme) private var theme
     let systemImage: String
     let title: String
     let message: String
@@ -265,9 +358,9 @@ struct EmptyStateCard: View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(NexusPalette.accent)
+                .foregroundStyle(theme.accent)
                 .frame(width: 64, height: 64)
-                .background(NexusPalette.accent.opacity(0.10),
+                .background(theme.accent.opacity(0.10),
                             in: RoundedRectangle(cornerRadius: 18))
             Text(title).font(.headline)
             Text(message)
@@ -301,8 +394,10 @@ struct StatusPill: View, Equatable {
     }
 }
 
-/// 环形仪表：CPU / Memory / Disk，主色实线，超阈值橙/红。Equatable。
-struct RingGauge: View, Equatable {
+/// 环形仪表：CPU / Memory / Disk，强调色实线，超阈值橙/红。
+/// 不做 Equatable：强调色在 Environment 里，换色必须重绘。
+struct RingGauge: View {
+    @Environment(\.nexusTheme) private var theme
     let title: String
     let value: Double?
     var size: CGFloat = 76
@@ -330,7 +425,7 @@ struct RingGauge: View, Equatable {
         let v = value ?? 0
         if v > 90 { return .red }
         if v > 70 { return .orange }
-        return NexusPalette.accent
+        return theme.accent
     }
 }
 
@@ -389,6 +484,7 @@ enum PulseTab: String, CaseIterable, Identifiable {
 }
 
 struct PulsePillTabBar: View {
+    @Environment(\.nexusTheme) private var theme
     @Binding var selection: PulseTab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 滑块定版（2026-12-27 多轮真机反馈后推倒重写）：
@@ -429,9 +525,9 @@ struct PulsePillTabBar: View {
             ZStack(alignment: .leading) {
                 // 滑块：左边缘对齐，offset 钳在栏内。
                 Capsule()
-                    .fill(NexusPalette.accent.opacity(0.16))
+                    .fill(theme.accent.opacity(0.16))
                     .overlay(Capsule().stroke(
-                        NexusPalette.accent.opacity(0.35), lineWidth: 1))
+                        theme.accent.opacity(0.35), lineWidth: 1))
                     .frame(width: itemWidth, height: itemHeight)
                     .offset(x: min(max(effectivePosition * step, 0),
                                    max(innerWidth - itemWidth, 0)))
@@ -470,7 +566,7 @@ struct PulsePillTabBar: View {
                               weight: highlighted ? .semibold : .regular))
                 .lineLimit(1)
         }
-        .foregroundStyle(highlighted ? NexusPalette.accent : Color.secondary)
+        .foregroundStyle(highlighted ? theme.accent : Color.secondary)
         .frame(width: width, height: itemHeight)
         .contentShape(Capsule())
         .accessibilityElement(children: .ignore)

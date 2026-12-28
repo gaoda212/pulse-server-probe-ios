@@ -42,6 +42,7 @@ private struct PendingPolicySelection {
 
 struct SurgeControlView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.nexusTheme) private var theme
     @ObservedObject private var store: SurgeMCPStore
 
     @State private var editingConfig = false
@@ -543,7 +544,7 @@ struct SurgeControlView: View {
                 Image(systemName: option.isGroup
                       ? "folder" : (isSelected ? "checkmark.circle.fill" : "circle"))
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isSelected ? NexusPalette.accent : Color.secondary)
+                    .foregroundStyle(isSelected ? theme.accent : Color.secondary)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.name)
@@ -562,7 +563,7 @@ struct SurgeControlView: View {
                         .monospacedDigit()
                 }
                 if isSelected {
-                    Text("当前").font(.caption.bold()).foregroundStyle(NexusPalette.accent)
+                    Text("当前").font(.caption.bold()).foregroundStyle(theme.accent)
                 } else if !option.enabled {
                     Text("已停用").font(.caption).foregroundStyle(.secondary)
                 } else if option.isGroup {

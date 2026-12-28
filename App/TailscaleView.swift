@@ -314,7 +314,7 @@ struct TailscaleView: View {
                     ForEach(Array(offlinePeers.enumerated()),
                             id: \.element.id) { index, peer in
                         if index > 0 { Divider().padding(.leading, 50) }
-                        TailscalePeerRow(peer: peer).equatable()
+                        TailscalePeerRow(peer: peer)
                     }
                 }
                 .padding(.top, 4)
@@ -344,7 +344,7 @@ struct TailscaleView: View {
             VStack(spacing: 0) {
                 ForEach(Array(peers.enumerated()), id: \.element.id) { index, peer in
                     if index > 0 { Divider().padding(.leading, 50) }
-                    TailscalePeerRow(peer: peer).equatable()
+                    TailscalePeerRow(peer: peer)
                 }
             }
             .padding(.horizontal, PulseLayout.cardPadding)
@@ -428,7 +428,9 @@ struct TailscaleView: View {
 
 // MARK: - 设备行
 
-struct TailscalePeerRow: View, Equatable {
+/// 不做 Equatable：本机/在线图标跟强调色（Environment），换色必须重绘。
+struct TailscalePeerRow: View {
+    @Environment(\.nexusTheme) private var theme
     let peer: TailscalePeer
 
     private static let relativeFormatter: RelativeDateTimeFormatter = {
@@ -451,7 +453,7 @@ struct TailscalePeerRow: View, Equatable {
     }
 
     private var connectionColor: Color {
-        if peer.isSelf { return NexusPalette.accent }
+        if peer.isSelf { return theme.accent }
         if !peer.online { return .red }
         if peer.isDirect { return .green }
         if peer.isRelayed { return .orange }
@@ -462,7 +464,7 @@ struct TailscalePeerRow: View, Equatable {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 IconBadge(systemImage: osIcon,
-                          color: peer.online ? NexusPalette.accent : Color.secondary)
+                          color: peer.online ? nil : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(peer.displayName).font(.headline).lineLimit(1)
