@@ -106,7 +106,7 @@ struct TailscaleView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("tailnet").font(.title3.bold())
+                    Text("tailnet").font(.system(size: 28, weight: .bold))
                     Text("数据来源：\(sourceText)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -123,16 +123,29 @@ struct TailscaleView: View {
                 if loadingDefault { ProgressView() }
             }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: 8) {
-                MetricTile("直连", "\(direct) 台").equatable()
-                MetricTile("DERP 中继", "\(relayed) 台").equatable()
-                MetricTile("离线", "\(offline) 台").equatable()
-                MetricTile("出口节点", "\(exitNodes) 台").equatable()
+                      spacing: 12) {
+                StatCard(icon: "bolt.horizontal.circle.fill",
+                         iconColor: .green, title: "直连",
+                         value: "\(direct)", unit: "台")
+                StatCard(icon: "arrow.triangle.branch",
+                         iconColor: .orange, title: "DERP 中继",
+                         value: "\(relayed)", unit: "台")
+                StatCard(icon: "moon.zzz.fill",
+                         iconColor: .gray, title: "离线",
+                         value: "\(offline)", unit: "台")
+                StatCard(icon: "globe",
+                         iconColor: .teal, title: "出口节点",
+                         value: "\(exitNodes)", unit: "台")
             }
+            RankingBar(label: "在线占比",
+                       valueText: "\(online)/\(total)",
+                       ratio: total > 0
+                           ? Double(online) / Double(total) : 0)
+                .padding(.horizontal, PulseLayout.cardPadding)
+                .padding(.vertical, 12)
+                .plainCard()
         }
-        .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
     }
 
     // MARK: 设备分组（本机 / 在线 / 离线）

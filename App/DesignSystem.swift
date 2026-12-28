@@ -137,9 +137,9 @@ extension EnvironmentValues {
 
 enum PulseLayout {
     static let page: CGFloat = 16
-    static let cardSpacing: CGFloat = 12
-    static let cardPadding: CGFloat = 16
-    static let cardRadius: CGFloat = 18
+    static let cardSpacing: CGFloat = 16
+    static let cardPadding: CGFloat = 14
+    static let cardRadius: CGFloat = 16
     static let insetRadius: CGFloat = 12
     static let primaryHeight: CGFloat = 52
     static let secondaryHeight: CGFloat = 48
@@ -176,8 +176,12 @@ private struct NexusCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(NexusPalette.card,
-                        in: RoundedRectangle(cornerRadius: PulseLayout.cardRadius))
-            .overlay(RoundedRectangle(cornerRadius: PulseLayout.cardRadius)
+                        in: RoundedRectangle(
+                            cornerRadius: PulseLayout.cardRadius,
+                            style: .continuous))
+            .overlay(RoundedRectangle(
+                        cornerRadius: PulseLayout.cardRadius,
+                        style: .continuous)
                 .stroke(NexusPalette.stroke, lineWidth: 1))
     }
 }
@@ -271,7 +275,7 @@ struct SectionHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.headline)
+                Text(title).font(.system(size: 15, weight: .semibold))
                 if let subtitle {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 }
@@ -334,28 +338,6 @@ struct FactItem: View {
                 .minimumScaleFactor(0.7).monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 指标块：标签在上、数值在下、左对齐内嵌底。R2S 核心指标与
-/// Tailscale 总览共用，数值没变不重绘。
-struct MetricTile: View, Equatable {
-    let title: String
-    let value: String
-    init(_ title: String, _ value: String) {
-        self.title = title
-        self.value = value
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Text(value).font(.subheadline.bold()).lineLimit(1)
-                .minimumScaleFactor(0.7).monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(NexusPalette.inset,
-                    in: RoundedRectangle(cornerRadius: PulseLayout.insetRadius))
     }
 }
 
@@ -455,6 +437,159 @@ struct InfoRow: View {
         }
         .font(.subheadline)
         .frame(minHeight: 44)
+    }
+}
+
+
+// MARK: - 品牌头 / 统计卡 / 排行条（学 Surge Panel Pro 的效果，自写实现）
+//
+// 精髓：页首不是导航标题复读，而是大号粗体名 + 状态点同行、
+// 副标题交代更新时间/地址、右侧版本；指标是两列统计卡网格，
+// 图标+小标题在上、22pt 粗体数值+单位、副标题/徽标在下；
+// 统一间距字号 token、16pt 连续圆角卡。只学布局与层级，
+// 不搬其代码/资源；卡面保留 Nexus 白卡与全局强调色口径，
+// 指标图标用系统色区分（内存紫/下载蓝/上传绿/连接橙/DNS 青）。
+
+/// 页首品牌头：大名 + 状态点/文案 + 副标题 + 右侧附注。
+struct BrandHeader: View {
+    let title: String
+    var statusText: String?
+    var statusColor: Color = NexusPalette.statusGreen
+    var subtitle: String?
+    var trailing: String?
+    var trailingSubtitle: String?
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 28, weight: .bold))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    if let statusText {
+                        HStack(spacing: 4) {
+                            Circle().fill(statusColor)
+                                .frame(width: 8, height: 8)
+                            Text(statusText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(statusColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if trailing != nil || trailingSubtitle != nil {
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let trailing {
+                        Text(trailing)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if let trailingSubtitle {
+                        Text(trailingSubtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 统计卡：图标+标题 / 大数值+单位 / 副标题+徽标，两列网格用。
+struct StatCard: View {
+    let icon: String
+    let iconColor: Color
+    let title: String
+    let value: String
+    var unit: String?
+    var subtitle: String?
+    var badge: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                Text(title)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.system(size: 22, weight: .bold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .monospacedDigit()
+                if let unit {
+                    Text(unit)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            if subtitle != nil || badge != nil {
+                HStack(spacing: 6) {
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 0)
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(NexusPalette.statusRed)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 12)
+        .plainCard()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 排行条：标签+数值一行，下方 10pt 比例条（轨道浅灰、
+/// 填充强调色实色，不用渐变，保持去 AI 味口径）。
+struct RankingBar: View {
+    @Environment(\.nexusTheme) private var theme
+    let label: String
+    let valueText: String
+    let ratio: Double
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(label).font(.system(size: 14))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 8)
+                Text(valueText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(NexusPalette.inset)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(theme.accent)
+                        .frame(width: max(10, geo.size.width
+                            * min(max(ratio, 0.02), 1)))
+                }
+            }
+            .frame(height: 10)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

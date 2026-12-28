@@ -146,6 +146,20 @@ struct DetailView: View {
         let pointCount = store.history[server.id]?.count ?? 0
         return ScrollView {
             LazyVStack(spacing: PulseLayout.cardSpacing) {
+                BrandHeader(
+                    title: live.name,
+                    statusText: metrics?.online == true ? "在线" : "离线",
+                    statusColor: metrics?.online == true
+                        ? NexusPalette.statusGreen : NexusPalette.statusRed,
+                    subtitle: [live.region,
+                               live.host.isEmpty
+                                   ? URLCredentials.stripURLCredentials(live.url)
+                                   : live.host]
+                        .filter { !$0.isEmpty }.joined(separator: " · "),
+                    trailing: metrics?.os,
+                    trailingSubtitle: metrics?.updatedAt.map {
+                        "更新于 \($0.formatted(date: .omitted, time: .shortened))"
+                    })
                 header
                 coreMetrics
                 SectionHeader(title: "历史趋势", subtitle: "保留 30 天，范围越大自动聚合")
@@ -293,33 +307,65 @@ struct DetailView: View {
     @ViewBuilder
     var coreMetrics: some View {
         let m = metrics
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "核心指标")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: 8) {
-                MetricTile("CPU 温度", m?.cpuTemp.map {
-                    String(format: "%.0f°C", $0) } ?? "—")
-                MetricTile("负载 1/5/15 分钟", [m?.load1, m?.load5, m?.load15]
-                    .map { $0.map { String(format: "%.2f", $0) } ?? "—" }
-                    .joined(separator: " / "))
-                MetricTile("内存用量", usageText(m?.memUsed, m?.memTotal))
-                MetricTile("磁盘用量", usageText(m?.diskUsed, m?.diskTotal))
-                MetricTile("Swap", pct(m?.swap) + " · "
-                    + usageText(m?.swapUsed, m?.swapTotal))
-                MetricTile("连接数", m?.connections.map { "\(Int($0))" } ?? "—")
-                MetricTile("进程数", m?.processCount.map { "\(Int($0))" } ?? "—")
-                MetricTile("Docker 容器",
-                           m?.dockerContainers.map { "\(Int($0)) 个" } ?? "—")
-                MetricTile("下行速率", m?.netIn.map { bytes($0) + "/s" } ?? "—")
-                MetricTile("上行速率", m?.netOut.map { bytes($0) + "/s" } ?? "—")
+                      spacing: 12) {
+                StatCard(icon: "thermometer.medium", iconColor: .orange,
+                         title: "CPU 温度",
+                         value: m?.cpuTemp.map {
+                             String(format: "%.0f", $0) } ?? "—",
+                         unit: m?.cpuTemp == nil ? nil : "°C",
+                         subtitle: m?.cpuModel)
+                StatCard(icon: "gauge.with.needle", iconColor: .purple,
+                         title: "负载 1/5/15",
+                         value: [m?.load1, m?.load5, m?.load15]
+                             .map { $0.map { String(format: "%.2f", $0) }
+                                 ?? "—" }
+                             .joined(separator: " / "),
+                         subtitle: m?.cpuCores.map { "\(Int($0)) 核" })
+                StatCard(icon: "memorychip.fill", iconColor: .purple,
+                         title: "内存用量",
+                         value: usageText(m?.memUsed, m?.memTotal),
+                         subtitle: "占用 " + pct(m?.memory))
+                StatCard(icon: "internaldrive.fill", iconColor: .teal,
+                         title: "磁盘用量",
+                         value: usageText(m?.diskUsed, m?.diskTotal),
+                         subtitle: "占用 " + pct(m?.disk))
+                StatCard(icon: "arrow.left.arrow.right", iconColor: .gray,
+                         title: "Swap",
+                         value: pct(m?.swap),
+                         subtitle: usageText(m?.swapUsed, m?.swapTotal))
+                StatCard(icon: "link.circle.fill", iconColor: .orange,
+                         title: "连接数",
+                         value: m?.connections.map { "\(Int($0))" } ?? "—",
+                         subtitle: "TCP 连接")
+                StatCard(icon: "list.bullet.rectangle", iconColor: .blue,
+                         title: "进程数",
+                         value: m?.processCount.map { "\(Int($0))" } ?? "—")
+                StatCard(icon: "shippingbox.fill", iconColor: .teal,
+                         title: "Docker 容器",
+                         value: m?.dockerContainers.map { "\(Int($0))" }
+                             ?? "—",
+                         unit: m?.dockerContainers == nil ? nil : "个")
+                StatCard(icon: "arrow.down.circle.fill", iconColor: .blue,
+                         title: "下行速率",
+                         value: m?.netIn.map { bytes($0) } ?? "—",
+                         unit: m?.netIn == nil ? nil : "/s",
+                         subtitle: "全部物理接口")
+                StatCard(icon: "arrow.up.circle.fill", iconColor: .green,
+                         title: "上行速率",
+                         value: m?.netOut.map { bytes($0) } ?? "—",
+                         unit: m?.netOut == nil ? nil : "/s",
+                         subtitle: "全部物理接口")
                 if let gpuPercent = m?.gpuPercent {
-                    MetricTile("GPU 占用", pct(gpuPercent))
+                    StatCard(icon: "cpu.fill", iconColor: .purple,
+                             title: "GPU 占用", value: pct(gpuPercent),
+                             subtitle: m?.gpu)
                 }
             }
         }
-        .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
     }
 
     private func usageText(_ used: Double?, _ total: Double?) -> String {
@@ -516,6 +562,8 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: PulseLayout.cardSpacing) {
+                BrandHeader(title: "设置",
+                            subtitle: "外观、强调色与运行日志")
                 SectionHeader(title: "通用")
                 generalCard
                 SectionHeader(title: "运行日志", subtitle: "闪退/连不上时导出发我定位")

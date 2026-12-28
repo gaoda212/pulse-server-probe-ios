@@ -349,24 +349,27 @@ struct MCPCommandsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                StatusPill(online: store.isConfigured).equatable()
-                Text(URLCredentials.stripURLCredentials(store.config.endpoint))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-                Text("\(MCPCommandCatalog.all.count) 个命令")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            }
-            Text("点任意一条填参数执行。只读命令不会改动 Surge；写操作执行前会先确认。")
-                .font(.caption).foregroundStyle(.secondary)
+            BrandHeader(
+                title: "MCP",
+                statusText: store.isConfigured ? "已连接" : "未填 Key",
+                statusColor: store.isConfigured
+                    ? NexusPalette.statusGreen
+                    : NexusPalette.statusOrange,
+                subtitle: URLCredentials
+                    .stripURLCredentials(store.config.endpoint),
+                trailing: "\(MCPCommandCatalog.all.count) 个命令",
+                trailingSubtitle: "只读 \(MCPCommandCatalog.readOnlyCount)"
+                    + " · 写 \(MCPCommandCatalog.writeCount)")
+            Text("点任意一条填参数执行。只读命令不会改动 Surge；"
+                 + "写操作执行前会先确认。")
+                .font(.system(size: 13)).foregroundStyle(.secondary)
             if !store.isConfigured {
                 Text("还没填 Key：去 Surge 页填一次。")
-                    .font(.caption.bold()).foregroundStyle(NexusPalette.statusOrange)
+                    .font(.caption.bold())
+                    .foregroundStyle(NexusPalette.statusOrange)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(PulseLayout.cardPadding)
-        .plainCard()
     }
 
     private func commandRow(_ cmd: MCPCommand) -> some View {

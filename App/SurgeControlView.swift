@@ -225,34 +225,34 @@ struct SurgeControlView: View {
     // MARK: 顶部状态卡（本页唯一玻璃功能层）
 
     private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(statusTitle).font(.title3.bold()).lineLimit(1)
-                    Text(statusSubtitle)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                if store.isLoading {
-                    ProgressView()
-                        .frame(width: PulseLayout.iconButtonSize,
-                               height: PulseLayout.iconButtonSize)
-                        .accessibilityLabel("正在刷新")
-                } else {
-                    StatusPill(online: store.status != nil).equatable()
-                }
-            }
-            Divider()
-            HStack(spacing: 16) {
-                FactItem(title: "模式", value: currentMode.title)
-                FactItem(title: "配置", value: display(store.status?.profile))
-                FactItem(title: "版本", value: display(store.status?.version))
-                FactItem(title: "已运行", value: store.status?.uptimeText ?? "—")
+        VStack(alignment: .leading, spacing: 12) {
+            BrandHeader(
+                title: statusTitle,
+                statusText: store.status != nil ? "运行中"
+                    : (store.isLoading ? "连接中" : "未连接"),
+                statusColor: store.status != nil
+                    ? NexusPalette.statusGreen
+                    : (store.isLoading ? .secondary
+                       : NexusPalette.statusRed),
+                subtitle: statusSubtitle,
+                trailing: store.status?.version.map { "v\($0)" },
+                trailingSubtitle: store.status?.profile)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                      spacing: 12) {
+                StatCard(icon: "arrow.triangle.branch", iconColor: .blue,
+                         title: "出站模式", value: currentMode.title)
+                StatCard(icon: "doc.text.fill", iconColor: .teal,
+                         title: "配置",
+                         value: display(store.status?.profile))
+                StatCard(icon: "clock.fill", iconColor: .green,
+                         title: "已运行",
+                         value: store.status?.uptimeText ?? "—")
+                StatCard(icon: "bolt.shield.fill", iconColor: .purple,
+                         title: "Surge 版本",
+                         value: display(store.status?.version))
             }
         }
-        .padding(PulseLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
     }
 
     private var statusTitle: String {
