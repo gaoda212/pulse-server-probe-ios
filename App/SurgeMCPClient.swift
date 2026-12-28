@@ -372,6 +372,9 @@ struct SurgeMCPClient {
         defer { loadingTask.cancel() }
         // 旧代次结束不能把新一轮的 loading 关掉。
         defer { if generation == refreshGeneration { isLoading = false } }
+        // 面包屑（同步落盘）：打开约 3 秒闪退时，日志停在哪行
+        // 就能区分崩在请求中/解析/发布渲染哪一步。
+        AppLog.log("Surge刷新", "开始拉状态与策略组")
         do {
             // 状态与策略组并行拉，不串行等两轮往返。
             async let fetchedStatus = client.call(SurgeStatus.self, tool: "get_status")
@@ -380,7 +383,10 @@ struct SurgeMCPClient {
             // 两份都拿到才一起发布：一份成功一份失败时不把新状态
             // 配旧策略组展示（模式/选中会互相矛盾）。
             let newStatus = try await fetchedStatus
+            AppLog.log("Surge刷新", "状态已回来")
             let newGroups = Self.sanitizedGroups(try await fetchedGroups.groups)
+            AppLog.log("Surge刷新",
+                       "策略组已回来（\(newGroups.count) 组），准备发布")
             // 期间换了 Key/地址：旧配置结果丢弃，不覆盖新状态。
             guard generation == refreshGeneration, !Task.isCancelled else { return }
             // 内容没变不发布：uptime 每轮都变，忽略它比对，
@@ -401,6 +407,7 @@ struct SurgeMCPClient {
                 || Date().timeIntervalSince(lastUpdatedAt!) >= 60 {
                 lastUpdatedAt = Date()
             }
+            AppLog.log("Surge刷新", "发布完成")
         } catch {
             if !Task.isCancelled, generation == refreshGeneration {
                 lastError = SurgeMCPStore.friendly(error)
@@ -444,6 +451,9 @@ struct SurgeMCPClient {
             guard generation == requestsGeneration else { return }
             // 3 秒轮询内容没变不发布，整页不跟着重绘。
             let capped = Array(list.prefix(Self.maxRequests))
+            if !silent {
+                AppLog.log("Surge请求", "请求列表已回来（\(capped.count) 条）")
+            }
             if capped != requests { requests = capped }
             if lastError != nil { lastError = nil }
         } catch {

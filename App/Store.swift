@@ -135,6 +135,7 @@ import Foundation
                 }
                 self.history = HistoryPolicy.pruneGlobal(merged)
                 self.historyLoaded = true
+                AppLog.log("启动", "历史数据加载完成（\(merged.values.reduce(0) { $0 + $1.count }) 点）")
                 self.persistHistory()
             }
         }
@@ -222,6 +223,10 @@ import Foundation
 
     private func performRefresh() async {
         let started = Date()
+        let isFirstRefresh = lastRefreshAt == nil
+        if isFirstRefresh {
+            AppLog.log("R2S刷新", "首次刷新开始（\(servers.count) 台）")
+        }
         let targets = servers
         var results: [UUID: Metrics] = [:]
         // 并发封顶 8：设备多时一轮全并发会把连接池和电量一起打满，
@@ -325,6 +330,11 @@ import Foundation
                 newHistory.filter { liveIDs.contains($0.key) })
         }
         if historyChanged { persistHistory() }
+        if isFirstRefresh {
+            let onlineCount = filteredMetrics.values.filter(\.online).count
+            AppLog.log("R2S刷新",
+                       "首次刷新完成：在线 \(onlineCount)/\(targets.count)")
+        }
         lastRefreshAt = Date()
         // 日志只记异常轮次：离线/慢/首轮。正常 15 秒一轮
         // 全记会把日志刷满，定位闪退反而找不到关键行。

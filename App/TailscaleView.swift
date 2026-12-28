@@ -307,7 +307,7 @@ struct TailscalePeerRow: View {
                         .font(.caption.bold()).foregroundStyle(connectionColor)
                         .lineLimit(1)
                     if let latency = peer.latencyMs, peer.online, !peer.isSelf {
-                        Text("\(Int(latency.rounded())) ms")
+                        Text("\(safeInt(latency)) ms")
                             .font(.caption.bold()).monospacedDigit()
                             .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
                                              : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)

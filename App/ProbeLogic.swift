@@ -33,6 +33,13 @@ enum JSONGuard {
 
 // MARK: - 格式化（纯函数，可单测）
 
+/// 服务端数值转 Int 显示：NaN/无穷/超大值直接 Int() 会运行时
+/// 陷阱崩溃（延迟、连接数等都来自网络数据），统一钳到安全范围。
+func safeInt(_ v: Double) -> Int {
+    guard v.isFinite else { return 0 }
+    return Int(min(max(v, -9.0e15), 9.0e15).rounded())
+}
+
 func pct(_ v: Double?) -> String {
     // 异常值（NaN/超大）不能让 Int 转换崩掉界面。
     guard let v, v.isFinite else { return "—" }

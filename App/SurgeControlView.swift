@@ -464,7 +464,7 @@ struct SurgeControlView: View {
                     if let selected = group.selected,
                        let result = store.testResults[selected],
                        let latency = result.latencyMs {
-                        Text("\(Int(latency.rounded())) ms")
+                        Text("\(safeInt(latency)) ms")
                             .font(.caption.bold())
                             .foregroundStyle(latency < 50 ? NexusPalette.statusGreen
                                              : latency < 150 ? NexusPalette.statusOrange : NexusPalette.statusRed)
@@ -581,7 +581,7 @@ struct SurgeControlView: View {
 
     private func resultText(_ result: SurgePolicyTestResult) -> String {
         if let latency = result.latencyMs {
-            return "\(Int(latency.rounded())) ms"
+            return "\(safeInt(latency)) ms"
         }
         if result.isReachable { return "已测通" }
         if let message = result.message, !message.isEmpty {

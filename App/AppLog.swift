@@ -5,11 +5,23 @@ import UIKit
 /// 结果/错误/写操作），不记请求内容；写入前统一脱敏
 /// （复用 MCP 打码：token/key/password/uuid 等整值遮掉），
 /// 凭据不进日志文件。文件封顶 512KB，超了保留后一半。
-/// 设置页「运行日志」可查看/导出/清空。
+///
+/// 2026-12-29 闪退教训（v0.12.45 打开约 3 秒崩、连日志都
+/// 看不到）后改造：
+/// 1. 同步落盘：旧版 queue.async 异步写，进程崩掉时最后几行
+///    还在队列里没落盘，日志停在崩溃前很久、定位不了。
+///    日志量本来就小（只记关键事件），同步写成本可忽略。
+/// 2. 双份镜像：Application Support 一份 + Documents 一份
+///    （「文件」App 里能直接看到/分享，App 打不开也能拿日志）。
+/// 3. 异常退出标记：上次没正常退后台，下次启动首页横幅
+///    提示并可一键导出，不用进设置找。
 enum AppLog {
-    private static let queue = DispatchQueue(label: "nexus.applog")
+    private static let lock = NSLock()
     private static let maxBytes = 512 * 1024
     private static let sessionKey = "appLog.sessionRunning"
+
+    /// 上次会话是否异常退出（start 时判定，首页横幅用）。
+    private(set) static var crashedLastSession = false
 
     private static var fileURL: URL {
         let base = FileManager.default.urls(
@@ -21,6 +33,15 @@ enum AppLog {
         return dir.appendingPathComponent("app.log")
     }
 
+    /// Documents 镜像：「文件」App 里可见（Info.plist 已开
+    /// UIFileSharingEnabled）。App 闪退打不开时也能导出。
+    private static var documentsURL: URL {
+        let base = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("Nexus运行日志.txt")
+    }
+
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM-dd HH:mm:ss"
@@ -29,10 +50,10 @@ enum AppLog {
     }()
 
     /// 启动时调用：上次没正常退到后台就标记异常退出，
-    /// 下次闪退后导出日志能直接看出崩在哪一步之后。
+    /// 首页横幅提示导出；日志同步落盘，崩在哪一步看最后一行。
     static func start() {
         let defaults = UserDefaults.standard
-        let crashed = defaults.bool(forKey: sessionKey)
+        crashedLastSession = defaults.bool(forKey: sessionKey)
         defaults.set(true, forKey: sessionKey)
         installExceptionHandler()
         let version = Bundle.main.object(
@@ -40,7 +61,7 @@ enum AppLog {
         let build = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         log("启动", "Nexus \(version)（\(build)）iOS \(UIDevice.current.systemVersion)")
-        if crashed {
+        if crashedLastSession {
             log("启动", "⚠️ 上次可能异常退出（闪退/被系统杀），看上一条日志停在哪")
         }
     }
@@ -50,29 +71,34 @@ enum AppLog {
         UserDefaults.standard.set(false, forKey: sessionKey)
     }
 
+    /// 同步写：返回时已落盘。崩溃前最后一行面包屑不丢。
     static func log(_ category: String, _ message: String) {
         let clean = SurgeMCPStore.redactText(message)
             .replacingOccurrences(of: "\n", with: " ")
         let line = "[\(formatter.string(from: Date()))] [\(category)] "
             + String(clean.prefix(500)) + "\n"
-        queue.async { append(line) }
+        lock.lock()
+        appendLocked(line)
+        lock.unlock()
     }
 
     static func error(_ category: String, _ message: String) {
         log(category, "❌ " + message)
     }
 
-    private static func append(_ line: String) {
-        let url = fileURL
+    /// 持锁写双份。调用方负责加锁（异常路径用 tryLock 兜底）。
+    private static func appendLocked(_ line: String) {
         guard let data = line.data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: url)
+        for url in [fileURL, documentsURL] {
+            if let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+            rotateIfNeeded(url)
         }
-        rotateIfNeeded(url)
     }
 
     private static func rotateIfNeeded(_ url: URL) {
@@ -88,33 +114,40 @@ enum AppLog {
     }
 
     /// 未捕获异常先落日志再崩：异常名+原因+调用栈前几帧。
+    /// tryLock：异常若发生在持锁写日志的线程上，硬等锁会
+    /// 死锁到看门狗杀进程、日志也丢；抢不到就无锁直写一份。
     private static func installExceptionHandler() {
         NSSetUncaughtExceptionHandler { exception in
             let frames = exception.callStackSymbols.prefix(8)
                 .joined(separator: " | ")
-            AppLog.appendSync(
-                "[异常] \(exception.name.rawValue) "
-                + "\(exception.reason ?? "") \(frames)\n")
+            let line = "[\(formatter.string(from: Date()))] [异常] "
+                + "\(exception.name.rawValue) "
+                + "\(exception.reason ?? "") \(frames)\n"
+            let clean = SurgeMCPStore.redactText(line)
+            if lock.try() {
+                appendLocked(clean)
+                lock.unlock()
+            } else if let data = clean.data(using: .utf8),
+                      let handle = try? FileHandle(
+                        forWritingTo: documentsURL) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            }
         }
-    }
-
-    /// 崩溃路径同步写：异步队列在进程死前来不及落盘。
-    fileprivate static func appendSync(_ line: String) {
-        let clean = SurgeMCPStore.redactText(line)
-        let stamped = "[\(formatter.string(from: Date()))] " + clean
-        queue.sync { append(stamped) }
     }
 
     static func readAll() -> String {
-        queue.sync {
-            (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-        }
+        lock.lock()
+        defer { lock.unlock() }
+        return (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
     }
 
     static func clear() {
-        queue.async {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
+        lock.lock()
+        try? FileManager.default.removeItem(at: fileURL)
+        try? FileManager.default.removeItem(at: documentsURL)
+        lock.unlock()
         log("日志", "已清空")
     }
 

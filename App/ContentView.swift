@@ -17,6 +17,10 @@ struct ContentView: View {
     @AppStorage("pulseTheme") private var themeRaw = PulseTheme.nexus.rawValue
     @AppStorage("pulseAppearance") private var appearanceRaw = PulseAppearance.system.rawValue
     @State private var tab: PulseTab = .surge
+    /// 上次异常退出横幅：首页直接提示+一键导出日志，
+    /// 不用进设置找（闪退后连日志都看不到是明确痛点）。
+    @State private var showCrashBanner = AppLog.crashedLastSession
+    @State private var crashLogURL: URL?
     private var theme: PulseTheme { PulseTheme(rawValue: themeRaw) ?? .nexus }
 
     var body: some View {
@@ -43,12 +47,58 @@ struct ContentView: View {
         .environment(\.nexusTheme, theme)
         .tint(theme.accent)
         .preferredColorScheme((PulseAppearance(rawValue: appearanceRaw) ?? .system).scheme)
+        .overlay(alignment: .top) {
+            if showCrashBanner { crashBanner }
+        }
+        .onAppear {
+            // 面包屑：首帧已渲染。日志停在「启动」没这行 =
+            // 崩在首帧前；有这行没刷新行 = 崩在首次刷新。
+            AppLog.log("启动", "首页首帧已渲染")
+            if showCrashBanner { crashLogURL = AppLog.exportURL() }
+        }
         .task {
             await store.refresh()
             if surgeStore.isConfigured, surgeStore.status == nil {
                 await surgeStore.refresh()
             }
         }
+    }
+
+    private var crashBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(NexusPalette.statusOrange)
+                .font(.system(size: 17, weight: .semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("上次可能闪退了").font(.subheadline.bold())
+                Text("把运行日志导出发我，能定位崩在哪一步。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if let crashLogURL {
+                ShareLink(item: crashLogURL) {
+                    Text("导出日志").font(.subheadline.bold())
+                }
+                .frame(minHeight: PulseLayout.iconButtonSize)
+            }
+            Button {
+                showCrashBanner = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: PulseLayout.iconButtonSize,
+                   height: PulseLayout.iconButtonSize)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.horizontal, PulseLayout.cardPadding)
+        .padding(.vertical, 6)
+        .background(NexusPalette.statusOrange.opacity(0.14),
+                    in: RoundedRectangle(
+                        cornerRadius: PulseLayout.cardRadius,
+                        style: .continuous))
+        .padding(.horizontal, PulseLayout.page)
+        .padding(.top, 8)
     }
 
     @ViewBuilder
@@ -240,10 +290,10 @@ struct DetailView: View {
                 () -> (points: [HistoryPoint], cpu: String?, latency: String?) in
                 let aggregated = HistoryStats.aggregate(r.filter(points), mode: mode)
                 let cpu = HistoryStats.summary(aggregated.map(\.cpu)).map {
-                    "CPU 最低 \(Int($0.min))% · 平均 \(Int($0.avg))% · P95 \(Int($0.p95))% · 最高 \(Int($0.max))%"
+                    "CPU 最低 \(safeInt($0.min))% · 平均 \(safeInt($0.avg))% · P95 \(safeInt($0.p95))% · 最高 \(safeInt($0.max))%"
                 }
                 let latency = HistoryStats.summary(aggregated.map(\.latencyMs)).map {
-                    "平均 \(Int($0.avg)) ms · P95 \(Int($0.p95)) ms · 最高 \(Int($0.max)) ms"
+                    "平均 \(safeInt($0.avg)) ms · P95 \(safeInt($0.p95)) ms · 最高 \(safeInt($0.max)) ms"
                 }
                 return (aggregated, cpu, latency)
             }.value
@@ -289,7 +339,7 @@ struct DetailView: View {
             Divider()
             HStack(spacing: 16) {
                 FactItem(title: "延迟",
-                         value: metrics?.latencyMs.map { "\(Int($0)) ms" } ?? "—")
+                         value: metrics?.latencyMs.map { "\(safeInt($0)) ms" } ?? "—")
                 FactItem(title: "已运行", value: formatUptime(metrics?.uptime))
                 FactItem(title: "更新",
                          value: metrics?.updatedAt.formatted(
@@ -321,7 +371,7 @@ struct DetailView: View {
                              .map { $0.map { String(format: "%.2f", $0) }
                                  ?? "—" }
                              .joined(separator: " / "),
-                         subtitle: m?.cpuCores.map { "\(Int($0)) 核" })
+                         subtitle: m?.cpuCores.map { "\(safeInt($0)) 核" })
                 StatCard(icon: "memorychip.fill", iconColor: .purple,
                          title: "内存用量",
                          value: usageText(m?.memUsed, m?.memTotal),
@@ -336,14 +386,14 @@ struct DetailView: View {
                          subtitle: usageText(m?.swapUsed, m?.swapTotal))
                 StatCard(icon: "link.circle.fill", iconColor: .orange,
                          title: "连接数",
-                         value: m?.connections.map { "\(Int($0))" } ?? "—",
+                         value: m?.connections.map { "\(safeInt($0))" } ?? "—",
                          subtitle: "TCP 连接")
                 StatCard(icon: "list.bullet.rectangle", iconColor: .blue,
                          title: "进程数",
-                         value: m?.processCount.map { "\(Int($0))" } ?? "—")
+                         value: m?.processCount.map { "\(safeInt($0))" } ?? "—")
                 StatCard(icon: "shippingbox.fill", iconColor: .teal,
                          title: "Docker 容器",
-                         value: m?.dockerContainers.map { "\(Int($0))" }
+                         value: m?.dockerContainers.map { "\(safeInt($0))" }
                              ?? "—",
                          unit: m?.dockerContainers == nil ? nil : "个")
                 StatCard(icon: "arrow.down.circle.fill", iconColor: .blue,
@@ -416,9 +466,9 @@ struct DetailView: View {
             if let m, !m.hostname.isEmpty { InfoRow(label: "主机名", value: m.hostname) }
             if let m, !m.cpuModel.isEmpty {
                 InfoRow(label: "CPU",
-                        value: m.cpuModel + (m.cpuCores.map { " · \(Int($0)) 核" } ?? ""))
+                        value: m.cpuModel + (m.cpuCores.map { " · \(safeInt($0)) 核" } ?? ""))
             } else if let cores = m?.cpuCores {
-                InfoRow(label: "CPU 核数", value: "\(Int(cores)) 核")
+                InfoRow(label: "CPU 核数", value: "\(safeInt(cores)) 核")
             }
             if let m, !m.kernel.isEmpty { InfoRow(label: "内核", value: m.kernel) }
             if let m, !m.arch.isEmpty { InfoRow(label: "架构", value: m.arch) }
@@ -500,7 +550,7 @@ struct EditView: View {
                         Task {
                             let m = await ProbeClient.fetch(server)
                             testResult = m.online
-                                ? "连接成功\(m.latencyMs.map { "，延迟 \(Int($0)) ms" } ?? "")\(m.cpu.map { "，CPU \(Int($0))%" } ?? "")"
+                                ? "连接成功\(m.latencyMs.map { "，延迟 \(safeInt($0)) ms" } ?? "")\(m.cpu.map { "，CPU \(safeInt($0))%" } ?? "")"
                                 : "连接失败：\(m.message.isEmpty ? "离线" : m.message)"
                             testing = false
                         }

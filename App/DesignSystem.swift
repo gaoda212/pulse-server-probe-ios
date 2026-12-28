@@ -579,8 +579,11 @@ struct RankingBar: View {
                         .fill(NexusPalette.inset)
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(theme.accent)
+                        // ratio 来自网络数据：NaN 时 min/max 钳不住，
+                        // NaN 宽度进布局会崩，先判有限再钳。
                         .frame(width: max(10, geo.size.width
-                            * min(max(ratio, 0.02), 1)))
+                            * (ratio.isFinite
+                               ? min(max(ratio, 0.02), 1) : 0.02)))
                 }
             }
             .frame(height: 10)
