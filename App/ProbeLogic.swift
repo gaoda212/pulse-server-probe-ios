@@ -118,11 +118,17 @@ enum HistoryPolicy {
     /// 按时间排序，丢掉超过保留期的点，再截到上限。离线零点由调用方不写入。
     static func prune(_ points: [HistoryPoint], now: Date = Date()) -> [HistoryPoint] {
         let cutoff = now.addingTimeInterval(-maxAgeDays * 86400)
-        var kept = points.filter { $0.date >= cutoff }
-        // 正常写入是追加、天然有序：有序时跳过全量排序
-        // （每台至多 6000 点、每 15 秒一轮，主线程成本可省）。
-        let alreadySorted = zip(kept, kept.dropFirst()).allSatisfy { $0.date <= $1.date }
-        if !alreadySorted { kept.sort { $0.date < $1.date } }
+        // 清洗 + 丢未来点 + 同时间戳去重（保留最后一点）：
+        // 0.12.49 下午历史从上午 0 点涨到 12-13 点后约 3 秒
+        // 闪退，重复/未来时间戳进 Charts 是嫌疑之一，先隔离。
+        var byDate: [Date: HistoryPoint] = [:]
+        byDate.reserveCapacity(min(points.count, maxPoints))
+        for point in points where point.date >= cutoff {
+            if let clean = point.sanitized(now: now) {
+                byDate[clean.date] = clean
+            }
+        }
+        var kept = byDate.values.sorted { $0.date < $1.date }
         if kept.count > maxPoints { kept.removeFirst(kept.count - maxPoints) }
         return kept
     }
@@ -329,9 +335,13 @@ enum MetricsParser {
         }
         if let peerList = d["peers"] as? [Any] {
             // 与 agent 侧同口径封顶 1000 台，列表渲染不无界。
+            // 按 id 去重且剔除与 self 重复的一台：新 Agent 若把
+            // 本机同时放进 peers，ForEach 重复 id 会让列表串行/崩。
+            var seen = Set<String>()
+            if let selfPeer = status.selfPeer { seen.insert(selfPeer.id) }
             status.peers = peerList.prefix(1000).compactMap {
                 ($0 as? [String: Any]).map { parseTailscalePeer($0, isSelf: false) }
-            }
+            }.filter { seen.insert($0.id).inserted }
         }
         return status.isEmpty ? nil : status
     }
@@ -684,7 +694,13 @@ enum HistoryStats {
     static func aggregate(_ points: [HistoryPoint], mode: ChartAggregation,
                           maxBuckets: Int = 120) -> [HistoryPoint] {
         let maxBuckets = max(maxBuckets, 2)
-        let pts = points.sorted { $0.date < $1.date }
+        // 图表数据清洗：有限值钳制 + 同时间戳去重 + 排序，
+        // 坏点不进 Charts 的 monotone 插值。
+        var byDate: [Date: HistoryPoint] = [:]
+        for point in points {
+            if let clean = point.sanitized() { byDate[clean.date] = clean }
+        }
+        let pts = byDate.values.sorted { $0.date < $1.date }
         if mode == .ewma {
             var out: [HistoryPoint] = []
             var cpu: Double?, mem: Double?, netIn: Double?, netOut: Double?, lat: Double?
@@ -718,7 +734,9 @@ enum HistoryStats {
     static func downsample(_ pts: [HistoryPoint], maxBuckets: Int) -> [HistoryPoint] {
         guard pts.count > maxBuckets, maxBuckets > 1 else { return pts }
         let step = Double(pts.count - 1) / Double(maxBuckets - 1)
-        return (0..<maxBuckets).map { pts[Int((Double($0) * step).rounded())] }
+        return (0..<maxBuckets).map {
+            pts[min(pts.count - 1, max(0, Int((Double($0) * step).rounded())))]
+        }
     }
     static func summary(_ values: [Double]) -> (min: Double, avg: Double, p95: Double, max: Double)? {
         let values = values.filter(\.isFinite).map { min(max($0, -9.0e15), 9.0e15) }

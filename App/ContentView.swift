@@ -312,7 +312,11 @@ struct DetailView: View {
             }
         }
         .refreshable { await store.refresh() }
+        .onChange(of: cachedHistory.count) { count in
+            AppLog.log("R2S渲染", "图表数据已上屏（\(count) 点）")
+        }
         .task(id: "\(pointCount)-\(range.rawValue)-\(aggregation.rawValue)") {
+            AppLog.log("R2S图表", "开始准备图表数据（历史 \(pointCount) 点）")
             let points = store.history[server.id] ?? []
             let r = range; let mode = aggregation
             let result = await Task.detached(priority: .userInitiated) {
@@ -329,6 +333,7 @@ struct DetailView: View {
             // detached 不随 .task 取消：范围/聚合已切换时旧结果
             // 不能盖掉新结果。
             if !Task.isCancelled {
+                AppLog.log("R2S图表", "图表数据准备完成（\(result.points.count) 点），准备发布")
                 cachedHistory = result.points
                 cpuSummaryText = result.cpu
                 latencySummaryText = result.latency

@@ -104,7 +104,17 @@ final class PulseTests: XCTestCase {
         }
         let pruned = HistoryPolicy.prune(many, now: now.addingTimeInterval(6120))
         XCTAssertEqual(pruned.count, HistoryPolicy.maxPoints)
-        XCTAssertEqual(pruned.first?.cpu, 120)
+        // cpu 超 100 的点清洗时钳到 100（图表数据防御）。
+        XCTAssertEqual(pruned.first?.cpu, 100)
+        // 同时间戳去重保留最后一点，未来点丢弃。
+        let dup = HistoryPolicy.prune([
+            HistoryPoint(cpu: 1, memory: 0, netIn: 0, netOut: 0, date: now),
+            HistoryPoint(cpu: 2, memory: 0, netIn: 0, netOut: 0, date: now),
+            HistoryPoint(cpu: 3, memory: 0, netIn: 0, netOut: 0,
+                         date: now.addingTimeInterval(86400)),
+        ], now: now)
+        XCTAssertEqual(dup.count, 1)
+        XCTAssertEqual(dup.first?.cpu, 2)
     }
     func testFormatting() {
         XCTAssertEqual(pct(nil), "—")

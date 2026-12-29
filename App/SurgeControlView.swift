@@ -100,7 +100,10 @@ struct SurgeControlView: View {
         .task {
             guard !didInitialLoad else { return }
             didInitialLoad = true
-            if store.isConfigured { await reloadAll() }
+            if store.isConfigured {
+                await reloadAll()
+                AppLog.log("Surge渲染", "Surge 首轮加载完成")
+            }
         }
         // 面包屑：策略组发布后界面真渲染到哪一步。
         // 只在组数变化时记（首轮 0→11 一行），不刷日志。

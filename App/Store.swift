@@ -192,6 +192,7 @@ import Foundation
         timer?.invalidate()
         let interval = Self.refreshInterval
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            AppLog.log("定时器", "15 秒刷新触发")
             Task { await self?.refresh() }
         }
         // 给系统合并唤醒的余地，省电且不影响秒级精度需求。
@@ -324,10 +325,14 @@ import Foundation
                 if probe == old { filteredMetrics[id] = old }
             }
         }
-        if filteredMetrics != metrics { metrics = filteredMetrics }
+        if filteredMetrics != metrics {
+            metrics = filteredMetrics
+            AppLog.log("R2S刷新", "指标已发布（在线 \(filteredMetrics.values.filter(\.online).count)/\(targets.count)）")
+        }
         if historyChanged {
             history = HistoryPolicy.pruneGlobal(
                 newHistory.filter { liveIDs.contains($0.key) })
+            AppLog.log("历史", "历史已追加发布（共 \(history.values.reduce(0) { $0 + $1.count }) 点）")
         }
         if historyChanged { persistHistory() }
         if isFirstRefresh {
@@ -356,6 +361,7 @@ import Foundation
     private func persistHistory() {
         guard historyLoaded else { return }
         let snapshot = history
+        AppLog.log("历史", "历史落盘排队（共 \(snapshot.values.reduce(0) { $0 + $1.count }) 点）")
         Self.historyQueue.async {
             if snapshot.isEmpty {
                 UserDefaults.standard.removeObject(forKey: "history")

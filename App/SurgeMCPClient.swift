@@ -785,8 +785,9 @@ struct SurgeMCPClient {
     }
     /// 配置文本打码：password= / psk= / token= 等整行值遮掉，
     /// 以及 URL 里的 user:pass@。只遮值，保留结构方便看。
-    nonisolated static func redactText(_ text: String) -> String {
-        var out = text
+    /// 打码正则只编译一次：AppLog 每行面包屑都调 redactText，
+    /// 每行现编译 6 条正则纯属主线程白耗。
+    nonisolated private static let redactRegexes: [(NSRegularExpression, String)] = {
         let patterns = [
             // Authorization/Cookie 整行遮（Basic/Digest/多 cookie
             // 只遮第一段会留凭据本体）。
@@ -800,12 +801,19 @@ struct SurgeMCPClient {
             // 裸 JWT
             "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
         ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let range = NSRange(out.startIndex..., in: out)
+        return patterns.compactMap { pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern)
+            else { return nil }
             let template = pattern.hasPrefix("(://)") ? "$1•••@"
                 : pattern.hasPrefix("(?i)(bearer") || pattern.hasPrefix("\\b")
                     ? "•••" : "$1$2•••"
+            return (regex, template)
+        }
+    }()
+    nonisolated static func redactText(_ text: String) -> String {
+        var out = text
+        for (regex, template) in redactRegexes {
+            let range = NSRange(out.startIndex..., in: out)
             out = regex.stringByReplacingMatches(
                 in: out, range: range, withTemplate: template)
         }

@@ -119,6 +119,21 @@ struct HistoryPoint: Identifiable, Codable {
         load1 = try clean(.load1, 1_000_000)
         swap = try clean(.swap, 100)
     }
+    /// 图表/落盘前清洗：新 Agent 字段变化或旧历史损坏时，
+    /// NaN/超大值/未来时间戳不进 Charts（重复时间戳由
+    /// HistoryPolicy 去重）。内存构造的点也走同一口径。
+    func sanitized(now: Date = Date()) -> HistoryPoint? {
+        guard date.timeIntervalSince1970.isFinite,
+              date <= now.addingTimeInterval(300) else { return nil }
+        func clean(_ v: Double, _ cap: Double) -> Double {
+            v.isFinite ? min(max(v, 0), cap) : 0
+        }
+        return HistoryPoint(cpu: clean(cpu, 100), memory: clean(memory, 100),
+                            netIn: clean(netIn, 9.0e15), netOut: clean(netOut, 9.0e15),
+                            disk: clean(disk, 100), latencyMs: clean(latencyMs, 600_000),
+                            load1: clean(load1, 1_000_000), swap: clean(swap, 100),
+                            date: date)
+    }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         // id 只供 SwiftUI 图表标识，落盘不写：每台至多 6000 点、
